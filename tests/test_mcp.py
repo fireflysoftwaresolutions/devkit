@@ -473,6 +473,85 @@ class StatusTests(unittest.TestCase):
             self.assertEqual((s["installed"], s["installed_version"], s["current"], s["enabled"]),
                              (True, "26.10.0", core.VERSION == "26.10.0", True))
             self.assertEqual(s["signature"], "unsigned")
+            self.assertEqual((s["installed_hash"], s["build_matches"]), (None, None))  # an old entry has no hash
+
+
+class DesktopEntryShapeTests(unittest.TestCase):
+    """Claude Desktop 18.57950.2 writes no `version` or `manifest` in extensions-installations.json, only `id`, `hash`
+    (the SHA-256 of the installed .mcpb), `installedAt`, `signatureInfo` and `source`; the version is in the unpacked
+    Claude Extensions/<id>/manifest.json. devkit compares the hash with this version's own bundle only."""
+
+    def setUp(self):
+        from unittest import mock
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base, self.dist = Path(tmp.name) / "Claude", Path(tmp.name) / "dist"
+        self.dist.mkdir()
+        for p in (mock.patch.object(desktop, "dist_dir", lambda: self.dist),
+                  mock.patch.object(core, "VERSION", "26.11.28")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def write_mcpb(self, version: str, data: bytes, mtime: float) -> str:
+        import hashlib
+        f = self.dist / f"devkit-{version}.mcpb"
+        f.write_bytes(data)
+        os.utime(f, (mtime, mtime))
+        return hashlib.sha256(data).hexdigest()
+
+    def write_installation(self, digest: str, version: str, ext_id: str = desktop.EXT_ID):
+        """The entry as Claude Desktop 18.57950.2 writes it, and the manifest it unpacks."""
+        (self.base / "Claude Extensions" / ext_id).mkdir(parents=True)
+        (self.base / "extensions-installations.json").write_text(json.dumps({"extensions": {ext_id: {
+            "id": ext_id, "hash": digest, "installedAt": "2026-11-24T14:32:45.339Z",
+            "signatureInfo": {"status": "unsigned"}, "source": "local"}}}))
+        (self.base / "Claude Extensions" / ext_id / "manifest.json").write_text(json.dumps(
+            {"manifest_version": "0.4", "name": "devkit", "display_name": "devkit", "version": version}))
+
+    def test_the_unpacked_manifest_gives_the_version_and_this_versions_bundle_the_build(self):
+        digest = self.write_mcpb("26.11.28", b"bundle of 26.11.28", 1000)
+        self.write_mcpb("26.12.0", b"bundle of 26.12.0", 2000)  # a newer pack in another checkout, newest file
+        self.write_installation(digest, "26.11.28")
+        s = desktop.status(self.base)
+        self.assertEqual((s["installed"], s["installed_version"], s["installed_hash"], s["build_matches"],
+                          s["current"]), (True, "26.11.28", digest, True, True))
+        self.assertEqual(desktop.installed_text(s), "26.11.28")
+
+    def test_the_same_version_from_another_build_is_not_current_and_says_so(self):
+        self.write_mcpb("26.11.28", b"bundle of 26.11.28", 1000)
+        self.write_installation("0" * 64, "26.11.28")
+        s = desktop.status(self.base)
+        self.assertEqual((s["installed_version"], s["build_matches"], s["current"]), ("26.11.28", False, False))
+        self.assertEqual(desktop.installed_text(s),
+                         f"26.11.28, a different build than {core.tilde(self.dist / 'devkit-26.11.28.mcpb')}")
+
+    def test_an_older_install_whose_bundle_is_the_newest_file_is_not_current(self):
+        from unittest import mock
+        self.write_mcpb("26.12.0", b"bundle of 26.12.0", 1000)
+        older = self.write_mcpb("26.11.28", b"bundle of 26.11.28", 2000)
+        self.write_installation(older, "26.11.28")
+        with mock.patch.object(core, "VERSION", "26.12.0"):
+            s = desktop.status(self.base)
+        self.assertEqual((s["installed_version"], s["build_matches"], s["current"]), ("26.11.28", False, False))
+        self.assertEqual(desktop.installed_text(s), "26.11.28 (this checkout is 26.12.0)")
+
+    def test_another_id_is_found_by_its_unpacked_manifest_name(self):
+        digest = self.write_mcpb("26.11.28", b"bundle of 26.11.28", 1000)
+        self.write_installation(digest, "26.11.28", ext_id="local.mcpb.someone-else.devkit")
+        s = desktop.status(self.base)
+        self.assertEqual((s["installed"], s["id"], s["current"]), (True, "local.mcpb.someone-else.devkit", True))
+
+    def test_an_id_that_is_a_path_is_never_read(self):
+        for ext_id in ("../outside", "sub/folder", ".."):
+            with self.subTest(ext_id=ext_id):
+                (self.base / "extensions-installations.json").unlink(missing_ok=True)
+                manifest = self.base / "Claude Extensions" / ext_id / "manifest.json"
+                manifest.parent.mkdir(parents=True, exist_ok=True)
+                manifest.write_text(json.dumps({"name": "devkit", "version": "26.11.28"}))
+                (self.base / "extensions-installations.json").write_text(json.dumps({"extensions": {ext_id: {
+                    "id": ext_id, "hash": "0" * 64, "source": "local"}}}))
+                s = desktop.status(self.base)
+                self.assertEqual((s["installed"], s["installed_version"]), (False, None))
 
 
 if __name__ == "__main__":

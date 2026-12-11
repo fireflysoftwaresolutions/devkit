@@ -182,21 +182,71 @@ def bypass_mode(base: Path = None):
     return False, f"off: turn on {BYPASS_SWITCH} in Claude Desktop"
 
 
+def _one_folder(ext_id) -> bool:
+    """An extension id devkit reads: one folder name (no `/`, not `.` or `..`), since the id picks the manifest it reads
+    and the launcher it runs under Claude Extensions/."""
+    return isinstance(ext_id, str) and ext_id not in ("", ".", "..") and "/" not in ext_id and "\0" not in ext_id
+
+
+def _unpacked_manifest(base: Path, ext_id: str) -> dict:
+    """The manifest.json Claude Desktop unpacked for `ext_id`, or {}."""
+    m = core.read_json(base / "Claude Extensions" / ext_id / "manifest.json", {})
+    return m if isinstance(m, dict) else {}
+
+
+def _file_sha256(path: Path):
+    """The SHA-256 of a file, read in blocks; None when it cannot be read."""
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def own_bundle() -> Path:
+    """The bundle of this devkit version, the one an installed extension's hash is compared with."""
+    return dist_dir() / f"devkit-{core.VERSION}.mcpb"
+
+
 def status(base: Path = None) -> dict:
-    """What Claude Desktop has installed, read from its settings folder (nothing is changed)."""
+    """What Claude Desktop has installed, read from its settings folder (nothing is changed). Desktop 18.57950.2 and
+    later write only `id`, `hash` (the SHA-256 of the installed .mcpb), `installedAt`, `signatureInfo` and `source` in
+    extensions-installations.json, so the version comes from the manifest it unpacked; older builds wrote `version`
+    and `manifest` in the entry, which are still read. `current` is whether the hash equals this version's own
+    bundle (another checkout's newer bundle in the same folder says nothing), or the version when either is missing."""
     base = Path(base or claude_dir())
     exts = (core.read_json(base / "extensions-installations.json", {}) or {}).get("extensions") or {}
-    ext_id = EXT_ID if EXT_ID in exts else next(
-        (k for k, e in exts.items() if ((e or {}).get("manifest") or {}).get("name") == "devkit"), None)
+    exts = {k: e for k, e in exts.items() if _one_folder(k) and isinstance(e, dict)} if isinstance(exts, dict) else {}
+
+    def named_devkit(k):  # the unpacked manifest's name, or the entry's own manifest (older Desktop builds)
+        m = exts[k].get("manifest")
+        return _unpacked_manifest(base, k).get("name") == "devkit" or (isinstance(m, dict) and m.get("name") == "devkit")
+    ext_id = EXT_ID if EXT_ID in exts else next((k for k in sorted(exts) if named_devkit(k)), None)
     ext = exts.get(ext_id) or {}
+    unpacked = _unpacked_manifest(base, ext_id) if ext_id else {}
+    entry_manifest = ext.get("manifest") if isinstance(ext.get("manifest"), dict) else {}
+    installed_version = unpacked.get("version") or ext.get("version") or entry_manifest.get("version") or None
+    digest = ext.get("hash")
+    installed_hash = digest.lower() if isinstance(digest, str) and len(digest) == 64 and \
+        all(c in "0123456789abcdefABCDEF" for c in digest) else None
+    own = own_bundle()
+    build_matches = None
+    if ext_id and installed_hash and own.is_file():
+        built = _file_sha256(own)
+        build_matches = None if built is None else built == installed_hash
     settings = core.read_json(base / "Claude Extensions Settings" / f"{ext_id}.json", {}) if ext_id else {}
     settings = settings if isinstance(settings, dict) else {}
     home_setting = ((settings.get("userConfig") or {}).get("devkit_home") or "")
     dist = dist_dir()
     bundles = sorted(dist.glob("devkit-*.mcpb"), key=lambda p: p.stat().st_mtime) if dist.exists() else []
     out = {"claude_desktop": base.exists(), "installed": bool(ext_id), "id": ext_id or EXT_ID,
-           "installed_version": ext.get("version"), "version": core.VERSION,
-           "current": bool(ext_id) and ext.get("version") == core.VERSION,
+           "installed_version": installed_version, "version": core.VERSION,
+           "current": bool(ext_id) and (build_matches if build_matches is not None
+                                        else installed_version == core.VERSION),
+           "installed_hash": installed_hash, "build_matches": build_matches,
            "enabled": settings.get("isEnabled") if ext_id else None, "installed_at": ext.get("installedAt"),
            "signature": (ext.get("signatureInfo") or {}).get("status"), "devkit_home_setting": home_setting,
            "bundle": str(bundles[-1]) if bundles else None, "launcher": None}
@@ -211,6 +261,17 @@ def status(base: Path = None) -> dict:
     return out
 
 
+def installed_text(s: dict) -> str:
+    """The installed extension in words, as `dev desktop status`, `dev doctor` and `dev install` say it: the version;
+    when it is this version from another build, which bundle it differs from; else the version this checkout is."""
+    v = s.get("installed_version") or "an unknown version"
+    if s.get("current"):
+        return f"{v}"
+    if s.get("build_matches") is False and s.get("installed_version") == s.get("version"):
+        return f"{v}, a different build than {tilde(own_bundle())}"
+    return f"{v} (this checkout is {s.get('version')})"
+
+
 def _print_status(s: dict):
     print(ui.section("Claude Desktop extension · devkit"))
     if not s["claude_desktop"]:
@@ -220,10 +281,10 @@ def _print_status(s: dict):
         first = f"open {tilde(s['bundle'])}" if s["bundle"] else "build it with `dev desktop pack`, then open the .mcpb"
         print(ui.dim(f"  install: {first} (double-click) or drag it onto Claude Desktop → Settings → Extensions"))
         return
-    version = f"{ui.OK} {s['installed_version']}"
+    version = f"{ui.OK} {installed_text(s)}"
     if not s["current"]:
         again = tilde(s["bundle"]) if s["bundle"] else "the bundle from `dev desktop pack`"
-        version = f"{ui.WARN} {s['installed_version']}  (this checkout is {s['version']}: install {again})"
+        version = f"{ui.WARN} {installed_text(s)}: install {again}"
     print(ui.kv("installed", version, 12))
     enabled = {True: f"{ui.OK} yes", False: f"{ui.WARN} no (Settings → Extensions → devkit)"}.get(s["enabled"],
                                                                                               "unknown")

@@ -149,6 +149,38 @@ class DesktopProfilesTests(unittest.TestCase):
         rows = self.app_rows({"claude": False, "codex": True})
         self.assertFalse([row for row in rows if row[0] == "Claude Desktop"], rows)
 
+    def test_doctor_and_install_name_another_build_of_the_same_version_alike(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            st = {"installed": True, "installed_version": core.VERSION, "version": core.VERSION, "current": False,
+                  "build_matches": False, "enabled": True, "launcher": {}}
+            said = f"{core.VERSION}, a different build than {core.tilde(Path(tmp) / f'devkit-{core.VERSION}.mcpb')}"
+            with mock.patch.object(desktop, "dist_dir", lambda: Path(tmp)), \
+                    mock.patch.object(desktop, "status", return_value=st):
+                rows = self.app_rows_with(st, {"claude": True, "codex": False})
+                with mock.patch.dict(core.CFG, {"agents": {"claude": True, "codex": False}}), \
+                        mock.patch.object(setup, "CLAUDE_APP", Path(tmp)), \
+                        mock.patch.object(desktop, "pack", return_value={"bundle": str(Path(tmp) / "x.mcpb")}), \
+                        mock.patch.object(sys.stdin, "isatty", return_value=False), \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    setup.setup_desktop()
+        extension = next(row for row in rows if row[1] == "devkit extension")
+        self.assertFalse(extension[2])
+        self.assertTrue(extension[3].startswith(said), extension[3])
+        self.assertIn(said, output.getvalue())
+
+    def app_rows_with(self, st, agents):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp)
+            with mock.patch.dict(core.CFG, {"agents": agents}), \
+                    mock.patch.object(setup, "CLAUDE_APP", app), \
+                    mock.patch.object(setup, "CHATGPT_APP", app), \
+                    mock.patch.object(setup, "CHATGPT_CODEX", app / "absent"), \
+                    mock.patch.object(setup, "_surface_sessions", return_value=[]), \
+                    mock.patch.object(canary, "by_surface", return_value={}), \
+                    mock.patch.object(desktop, "status", return_value=st), \
+                    mock.patch.object(desktop, "bypass_mode", return_value=(None, "")):
+                return setup.app_checks()
+
     def test_selected_claude_desktop_missing_extension_still_fails(self):
         rows = self.app_rows({"claude": True, "codex": False})
         extension = next(row for row in rows if row[1] == "devkit extension")

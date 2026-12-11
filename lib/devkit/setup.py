@@ -1077,8 +1077,7 @@ def app_checks(codex_plugins=None) -> list:
             if not st.get("installed"):
                 detail = "not installed: devkit's tools for Desktop chat and Cowork"
             else:
-                detail = f"{st.get('installed_version')}" + ("" if st.get("current") else f" (this checkout is "
-                                                                                          f"{st.get('version')})")
+                detail = desktop.installed_text(st)  # the same words as dev desktop status and dev install
                 detail += "; turned off in Settings → Extensions" if st.get("enabled") is False else ", enabled"
                 lc = st.get("launcher") or {}
                 rt = core.runtime_home()
@@ -2574,12 +2573,12 @@ def setup_desktop():
     bundle = rep["bundle"]
     # no terminal, a scheduled job, or a devkit in a test sandbox (core.sandbox_path), whose `open` would show the
     # installer on the developer's screen: say how to open it
+    has = f" (it has devkit {desktop.installed_text(st)})" if st.get("installed") else ""
     if not sys.stdin.isatty() or os.environ.get("DEVKIT_JOB") or core.sandbox_path():
-        note(f"open {tilde(bundle)} to {'update' if st.get('installed') else 'install'} it in Claude Desktop")
+        note(f"open {tilde(bundle)} to {'update' if st.get('installed') else 'install'} it in Claude Desktop{has}")
         return
     sh(["open", "-a", "Claude", bundle], timeout=30)
-    done(f"opened {tilde(bundle)} in Claude Desktop: click Install"
-         + (f" (replaces {st.get('installed_version')})" if st.get("installed") else ""))
+    done(f"opened {tilde(bundle)} in Claude Desktop: click Install{has}")
 
 
 # --------------------------------------------------------------------------- the prompt segment
