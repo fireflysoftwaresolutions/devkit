@@ -700,11 +700,16 @@ def _same_repository(here, cwd) -> bool:
         return True
     if not os.path.isdir(a) or not os.path.isdir(b):
         return False
+    ca = _common_dir(a)
+    return bool(ca) and ca == _common_dir(b)
 
-    def common(folder):
-        found = core.gitout(folder, "rev-parse", "--git-common-dir")
-        return os.path.realpath(os.path.join(folder, found)) if found else ""
-    return bool(common(a)) and common(a) == common(b)
+
+@functools.lru_cache(maxsize=256)
+def _common_dir(folder: str) -> str:
+    """The git folder `folder`'s repository shares with its worktrees, '' outside one: asked once per folder in a
+    process (a stop judges many proof commands in the same few folders)."""
+    found = core.gitout(folder, "rev-parse", "--git-common-dir")
+    return os.path.realpath(os.path.join(folder, found)) if found else ""
 
 
 def _unproven(receipt, evidence, fix="alone"):
