@@ -12,3 +12,5 @@
 - Only one `dev config repair` runs at a time: the next one waits for it, then repairs only what is
   still different. One that waits more than two minutes changes nothing and says to run
   `dev config repair` again.
+- With Claude Code or Codex turned off in `dev setup`, `dev config` no longer lists every skill as
+  removed from that agent, and `dev config repair` no longer reinstalls every skill each time it runs.

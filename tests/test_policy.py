@@ -84,6 +84,27 @@ def _hold(path, ready, release):
         release.wait(30)
 
 
+class SkillsDriftTests(unittest.TestCase):
+    """diff_skills: the skills devkit linked that an agent turned on in `dev setup` no longer has. A turned-off agent
+    has none: devkit took its links out and the skills step links nothing there, so a drift would never clear and
+    every repair would reinstall every skill."""
+
+    def test_only_an_agent_turned_on_has_missing_skills(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        claude, agents = root / ".claude", root / ".agents"
+        (root / "state").mkdir()
+        (root / "state" / "skills-managed.json").write_text('{"kept": ["claude", "codex"], "gone": ["claude", "codex"]}')
+        (claude / "skills" / "kept").mkdir(parents=True)
+        (claude / "skills" / "kept" / "SKILL.md").write_text("---\nname: kept\n---\n")
+        with mock.patch.object(policy, "STATE", root / "state"), mock.patch.object(policy, "CLAUDE_HOME", claude), \
+                mock.patch.object(policy, "AGENTS_HOME", agents), \
+                mock.patch.dict(core.CFG, {"agents": {"claude": True, "codex": False}}):
+            drift = policy.diff_skills()
+        self.assertEqual([(d.target, d.key) for d in drift], [("skills", f"{core.tilde(claude / 'skills')}/gone")])
+
+
 class RepairTurnTests(unittest.TestCase):
     """One `dev config repair` at a time: a session start, a settings change and the repair job each start one, and
     two that write the same files at once crashed (a backup another one rotated away, a skill folder it removed)."""
