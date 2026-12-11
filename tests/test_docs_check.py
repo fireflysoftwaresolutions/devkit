@@ -3,6 +3,7 @@
 """dev docs check never reports success when it cannot read a checker's output (lesson: hidden failures)."""
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
@@ -214,6 +216,65 @@ class SvgTests(unittest.TestCase):
                     self.assertEqual((rc != 0, "no <title>" in out.getvalue()), (failing, failing), out.getvalue())
         finally:
             core.have = saved
+
+
+def _recording_tool(path: Path, log: Path, output: str = ""):
+    """A checker on PATH that writes each argument it gets on a line of `log`, then prints `output`."""
+    path.write_text(f'#!/bin/sh\nfor a in "$@"; do printf \'%s\\n\' "$a" >> "{log}"; done\nprintf \'%s\' \'{output}\'\n')
+    path.chmod(0o755)
+
+
+class CommandLineTests(unittest.TestCase):
+    """markdownlint-cli2, lychee and Vale get the Markdown files as arguments. A checkout with more files than one
+    command line holds (macOS: 1 MB with the environment, kern.argmax) is checked in several runs, and a checker the
+    system cannot start fails the check with its fix: dev docs stopped with OSError on both."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.root, self.bin = self.tmp / "repo", self.tmp / "bin"
+        self.root.mkdir()
+        self.bin.mkdir()
+        path = mock.patch.dict(os.environ, {"PATH": f"{self.bin}:/usr/bin:/bin"})  # only this test's checkers
+        path.start()
+        self.addCleanup(path.stop)
+
+    def check(self, prose=False):
+        with redirect_stdout(io.StringIO()) as out:
+            rc = docs.check(self.root, prose=prose)
+        return rc, out.getvalue()
+
+    def checked(self, log: Path) -> list:
+        return sorted(a for a in log.read_text().splitlines() if a.endswith(".md"))
+
+    def test_more_files_than_one_command_line_holds_are_all_checked(self):
+        names = [f"{i:05d}-{'x' * 200}.md" for i in range(5500)]  # about 1.2 MB of arguments
+        for name in names:
+            (self.root / name).write_text("# Title\n")
+        (self.root / ".vale.ini").write_text("StylesPath = styles\n")
+        _recording_tool(self.bin / "markdownlint-cli2", self.tmp / "markdownlint.log")
+        _recording_tool(self.bin / "vale", self.tmp / "vale.log", "{}")
+        rc, out = self.check(prose=True)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.checked(self.tmp / "markdownlint.log"), names)
+        self.assertEqual(self.checked(self.tmp / "vale.log"), names)
+
+    def test_a_checker_the_system_cannot_start_fails_the_check_with_its_fix(self):
+        (self.root / "README.md").write_text("# Title\n")
+        (self.root / ".vale.ini").write_text("StylesPath = styles\n")
+        for name, fix in (("markdownlint-cli2", "npm i -g markdownlint-cli2"), ("lychee", "brew reinstall lychee"),
+                          ("vale", "brew reinstall vale")):
+            with self.subTest(checker=name):
+                tool = self.bin / name
+                tool.write_text("not a program\n")  # executable, with no interpreter line: Exec format error
+                tool.chmod(0o755)
+                try:
+                    rc, out = self.check(prose=True)
+                finally:
+                    tool.unlink()
+                self.assertEqual(rc, 1)
+                self.assertIn(f"{name} could not run (OSError: Exec format error): reinstall it ({fix})", out)
 
 
 if __name__ == "__main__":

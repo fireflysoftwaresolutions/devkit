@@ -14,3 +14,6 @@
   `dev config repair` again.
 - With Claude Code or Codex turned off in `dev setup`, `dev config` no longer lists every skill as
   removed from that agent, and `dev config repair` no longer reinstalls every skill each time it runs.
+- `dev docs` no longer stops with OSError in a checkout with thousands of Markdown files, or when you
+  run it outside a checkout: each checker now gets the files in runs that each fit on one command
+  line. A checker the system cannot start fails the check and names the command that reinstalls it.

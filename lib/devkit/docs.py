@@ -103,9 +103,40 @@ def _vale_stops(stderr: str):
     return stops, "".join(rest)
 
 
-def _run(args, cwd):
-    p = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
-    return p.returncode, (p.stdout + p.stderr).strip()
+# Bytes of file arguments in one checker run. macOS starts no program whose arguments and environment pass 1 MB
+# (kern.argmax): a checkout with thousands of Markdown files, or `dev docs` run outside one, stopped with
+# OSError: Argument list too long.
+ARG_BUDGET = 256 * 1024
+
+
+def _batches(files, budget=ARG_BUDGET):
+    """`files` in order, in runs whose arguments fit in `budget` bytes (each with its NUL and its pointer)."""
+    batch, size = [], 0
+    for f in files:
+        n = len(os.fsencode(f)) + 9
+        if batch and size + n > budget:
+            yield batch
+            batch, size = [], 0
+        batch.append(f)
+        size += n
+    if batch:
+        yield batch
+
+
+def _run(args, files, cwd):
+    """Run a checker over `files` in as many runs as keep each command line within ARG_BUDGET -> (the first nonzero
+    exit code, or 0; the output of every run). Raises OSError when the system cannot start the checker."""
+    rc, out = 0, []
+    for batch in _batches(files):
+        p = subprocess.run(args + batch, cwd=cwd, capture_output=True, text=True)
+        rc = rc or p.returncode
+        out.append((p.stdout + p.stderr).strip())
+    return rc, "\n".join(o for o in out if o)
+
+
+def _cannot_run(tool: str, e: OSError, install: str) -> str:
+    """The line for a checker on PATH that the system cannot start (a broken install, Exec format error)."""
+    return f"  {ui.FAIL} {tool} could not run ({type(e).__name__}: {e.strerror or e}): reinstall it ({install})"
 
 
 def check(root: Path, paths=None, online=False, fix=False, prose=True) -> int:
@@ -122,12 +153,17 @@ def check(root: Path, paths=None, online=False, fix=False, prose=True) -> int:
         args = ["markdownlint-cli2"] + (["--fix"] if fix else [])
         if not own:
             args += ["--config", str(DEVKIT_HOME / "config" / "docs" / "markdownlint.jsonc")]
-        rc, out = _run(args + rel, root)
-        issues = [ln for ln in out.splitlines() if ":" in ln and ("MD" in ln)]
-        print(f"  {ui.OK if rc == 0 else ui.FAIL} {len(issues)} issue(s)" + (" (after --fix)" if fix else ""))
-        for ln in issues[:40]:
-            print(f"    {ui.dim(ln)}")
-        failed |= rc != 0
+        try:
+            rc, out = _run(args, rel, root)
+        except OSError as e:
+            print(_cannot_run("markdownlint-cli2", e, "npm i -g markdownlint-cli2"))
+            failed = 1
+        else:
+            issues = [ln for ln in out.splitlines() if ":" in ln and ("MD" in ln)]
+            print(f"  {ui.OK if rc == 0 else ui.FAIL} {len(issues)} issue(s)" + (" (after --fix)" if fix else ""))
+            for ln in issues[:40]:
+                print(f"    {ui.dim(ln)}")
+            failed |= rc != 0
     else:
         print(f"  {ui.WARN} markdownlint-cli2 not installed (npm i -g markdownlint-cli2)")
 
@@ -136,12 +172,18 @@ def check(root: Path, paths=None, online=False, fix=False, prose=True) -> int:
         args = ["lychee", "--no-progress", "--include-fragments", "--format", "compact"]
         if not online:
             args.append("--offline")
-        rc, out = _run(args + rel, root)
-        bad = [ln for ln in out.splitlines() if ln.strip().startswith(("[ERROR]", "✗", "[404]", "[ERR]")) or "Error" in ln]
-        print(f"  {ui.OK if rc == 0 else ui.FAIL} " + ("all links resolve" if rc == 0 else f"{len(bad)} broken"))
-        for ln in bad[:40]:
-            print(f"    {ui.dim(ln.strip())}")
-        failed |= rc != 0
+        try:
+            rc, out = _run(args, rel, root)
+        except OSError as e:
+            print(_cannot_run("lychee", e, "brew reinstall lychee"))
+            failed = 1
+        else:
+            bad = [ln for ln in out.splitlines()
+                   if ln.strip().startswith(("[ERROR]", "✗", "[404]", "[ERR]")) or "Error" in ln]
+            print(f"  {ui.OK if rc == 0 else ui.FAIL} " + ("all links resolve" if rc == 0 else f"{len(bad)} broken"))
+            for ln in bad[:40]:
+                print(f"    {ui.dim(ln.strip())}")
+            failed |= rc != 0
     else:
         print(f"  {ui.WARN} lychee not installed (brew install lychee)")
 
@@ -150,15 +192,24 @@ def check(root: Path, paths=None, online=False, fix=False, prose=True) -> int:
         own_ini = root / ".vale.ini"
         if core.have("vale") and (own_ini.exists() or ensure_vale()):
             cfg = str(own_ini if own_ini.exists() else VALE_INI)
-            p = subprocess.run(["vale", "--config", cfg, "--output", "JSON", "--minAlertLevel", "warning"] + rel,
-                               cwd=root, capture_output=True, text=True)
             errors, warnings = [], []  # (file, line) each; the tool's own errors have no file
+            data, stderr = {}, []  # every run's alerts by file, and its stderr
             try:
-                data = json.loads(p.stdout or "{}")
-            except ValueError:
-                data = {}
-                errors.append(("", "vale output could not be read: " + (p.stdout or p.stderr).strip()[:200]))
-            stops, rest = _vale_stops(p.stderr or "")  # e.g. E201 front matter that is not YAML: Vale skipped the file
+                for batch in _batches(rel):
+                    p = subprocess.run(["vale", "--config", cfg, "--output", "JSON", "--minAlertLevel", "warning"]
+                                       + batch, cwd=root, capture_output=True, text=True)
+                    stderr.append(p.stderr or "")
+                    try:
+                        got = json.loads(p.stdout or "{}")
+                    except ValueError:
+                        errors.append(("", "vale output could not be read: " + (p.stdout or p.stderr).strip()[:200]))
+                        continue
+                    if isinstance(got, dict):
+                        data.update(got)
+            except OSError as e:  # counted with Vale's own errors, so the check fails and says why
+                errors.append(("", f"vale could not run ({type(e).__name__}: {e.strerror or e}): reinstall it "
+                                   f"(brew reinstall vale)"))
+            stops, rest = _vale_stops("".join(stderr))  # e.g. E201 front matter that is not YAML: Vale skipped the file
             errors += [(s.get("Path") or "", f"{s.get('Path') or '?'}:{s.get('Line') or 1}: vale {s.get('Code')}: "
                         f"{str(s.get('Text') or '').strip()[:200]}") for s in stops]
             for ln in rest.splitlines():
