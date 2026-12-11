@@ -15,6 +15,14 @@
   Compose stability advice.
 - The OpenTelemetry skills move to dash0hq/agent-skills tag v1.5.0, which
   adds AWS Lambda and Rust instrumentation and Collector guidance for Lambda.
+- Agent sessions and the devkit shell turn off more usage data, so these
+  tools send nothing from your machine unasked: `DISABLE_TELEMETRY=1` stops
+  modern-web-guidance's usage events and Claude Code's own telemetry, and
+  devkit also turns off impeccable's sign-in offer and the Chrome DevTools
+  MCP server's update check and usage statistics. With `DISABLE_TELEMETRY`
+  set, Claude Code passes no claude.ai sign-in to plugins, so
+  security-guidance's model reviews, which devkit already turns off, cannot
+  run on that sign-in.
 
 ### Security
 

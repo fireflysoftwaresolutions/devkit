@@ -25,6 +25,9 @@ fi
 export NG_CLI_ANALYTICS=false
 export NEXT_TELEMETRY_DISABLED=1
 export SUPERPOWERS_DISABLE_TELEMETRY=1
+# Skills and MCP servers agents run: no usage data, no update checks, no sign-in offers.
+export DISABLE_TELEMETRY=1 IMPECCABLE_NO_SIGN_IN_OFFER=1
+export CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1 CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1
 # Security tools run by people and agents: no telemetry, no update checks.
 export TRIVY_DISABLE_TELEMETRY=true TRIVY_SKIP_VERSION_CHECK=true SEMGREP_SEND_METRICS=off
 export SYFT_CHECK_FOR_APP_UPDATE=false GRYPE_CHECK_FOR_APP_UPDATE=false CLAUDE_SECURITY_SCAN_TIP=off
