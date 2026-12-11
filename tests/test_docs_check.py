@@ -3,7 +3,6 @@
 """dev docs check never reports success when it cannot read a checker's output (lesson: hidden failures)."""
 import io
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -12,7 +11,6 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
@@ -230,6 +228,8 @@ class CommandLineTests(unittest.TestCase):
     system cannot start fails the check with its fix: dev docs stopped with OSError on both."""
 
     def setUp(self):
+        import os
+        from unittest import mock
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
