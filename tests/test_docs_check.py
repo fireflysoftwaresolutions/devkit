@@ -216,12 +216,6 @@ class SvgTests(unittest.TestCase):
             core.have = saved
 
 
-def _recording_tool(path: Path, log: Path, output: str = ""):
-    """A checker on PATH that writes each argument it gets on a line of `log`, then prints `output`."""
-    path.write_text(f'#!/bin/sh\nfor a in "$@"; do printf \'%s\\n\' "$a" >> "{log}"; done\nprintf \'%s\' \'{output}\'\n')
-    path.chmod(0o755)
-
-
 class CommandLineTests(unittest.TestCase):
     """markdownlint-cli2, lychee and Vale get the Markdown files as arguments. A checkout with more files than one
     command line holds (macOS: 1 MB with the environment, kern.argmax) is checked in several runs, and a checker the
@@ -240,12 +234,19 @@ class CommandLineTests(unittest.TestCase):
         path.start()
         self.addCleanup(path.stop)
 
-    def check(self, prose=False):
+    def run_docs_check(self, prose=False):
         with redirect_stdout(io.StringIO()) as out:
             rc = docs.check(self.root, prose=prose)
         return rc, out.getvalue()
 
-    def checked(self, log: Path) -> list:
+    def recording_tool(self, name: str, output: str = "") -> Path:
+        """A checker `name` on PATH that writes each argument it gets on a line of its log, then prints `output`."""
+        path, log = self.bin / name, self.tmp / f"{name}.log"
+        path.write_text(f'#!/bin/sh\nfor a in "$@"; do printf \'%s\\n\' "$a" >> "{log}"; done\nprintf \'%s\' \'{output}\'\n')
+        path.chmod(0o755)
+        return log
+
+    def files_logged(self, log: Path) -> list:
         return sorted(a for a in log.read_text().splitlines() if a.endswith(".md"))
 
     def test_more_files_than_one_command_line_holds_are_all_checked(self):
@@ -253,12 +254,11 @@ class CommandLineTests(unittest.TestCase):
         for name in names:
             (self.root / name).write_text("# Title\n")
         (self.root / ".vale.ini").write_text("StylesPath = styles\n")
-        _recording_tool(self.bin / "markdownlint-cli2", self.tmp / "markdownlint.log")
-        _recording_tool(self.bin / "vale", self.tmp / "vale.log", "{}")
-        rc, out = self.check(prose=True)
+        markdownlint, vale = self.recording_tool("markdownlint-cli2"), self.recording_tool("vale", "{}")
+        rc, out = self.run_docs_check(prose=True)
         self.assertEqual(rc, 0, out)
-        self.assertEqual(self.checked(self.tmp / "markdownlint.log"), names)
-        self.assertEqual(self.checked(self.tmp / "vale.log"), names)
+        self.assertEqual(self.files_logged(markdownlint), names)
+        self.assertEqual(self.files_logged(vale), names)
 
     def test_a_checker_the_system_cannot_start_fails_the_check_with_its_fix(self):
         (self.root / "README.md").write_text("# Title\n")
@@ -270,7 +270,7 @@ class CommandLineTests(unittest.TestCase):
                 tool.write_text("not a program\n")  # executable, with no interpreter line: Exec format error
                 tool.chmod(0o755)
                 try:
-                    rc, out = self.check(prose=True)
+                    rc, out = self.run_docs_check(prose=True)
                 finally:
                     tool.unlink()
                 self.assertEqual(rc, 1)
