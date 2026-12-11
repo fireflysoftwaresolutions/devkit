@@ -14,7 +14,8 @@ command does the launcher's job from devkit's own paths instead:
    that same file (device, inode, size and times) just before it starts.
 3. The engine runs with an argument list (no shell), in the caller's folder, with the environment the launcher gives
    it: IMPECCABLE_SKILL_DIR, the skill folder, and IMPECCABLE_SELF, the name it prints in the commands it suggests
-   (`dev impeccable`); plus IMPECCABLE_NO_UPDATE_CHECK=1 and IMPECCABLE_NO_TELEMETRY=1. IMPECCABLE_CRITIQUE_META, the
+   (`dev impeccable`); plus IMPECCABLE_NO_UPDATE_CHECK=1, IMPECCABLE_NO_TELEMETRY=1 and IMPECCABLE_NO_SIGN_IN_OFFER=1
+   (newer engines offer an account sign-in that devkit's pinned checksums do not cover). IMPECCABLE_CRITIQUE_META, the
    critique's scores as JSON, passes through as data. Every other IMPECCABLE_* variable is dropped: IMPECCABLE_BIN
    picks another engine, and the others move its downloads, caches and plugins.
 
@@ -33,7 +34,7 @@ from . import core, ui
 
 FIX = "dev install --only skills"
 SELF = "dev impeccable"
-SETTINGS = {"IMPECCABLE_NO_UPDATE_CHECK": "1", "IMPECCABLE_NO_TELEMETRY": "1"}
+SETTINGS = {"IMPECCABLE_NO_UPDATE_CHECK": "1", "IMPECCABLE_NO_TELEMETRY": "1", "IMPECCABLE_NO_SIGN_IN_OFFER": "1"}
 
 
 class Refused(core.Refusal):
