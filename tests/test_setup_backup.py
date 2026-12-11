@@ -3,6 +3,7 @@
 """The timestamped copies `dev install` keeps of the agents' files before it changes them (lib/devkit/setup.py,
 backup): rotation keeps the newest ones, however many were made in one second. The state folder and the files are
 temporary. Run: python3 -m unittest discover -s tests -t ."""
+import multiprocessing
 import sys
 import tempfile
 import time
@@ -45,6 +46,42 @@ class BackupRotationTests(unittest.TestCase):
             setup.backup(self.file, keep=2)
         self.assertEqual(self.kept(), [2, 3])
         self.assertFalse((self.backups / "settings.json.20261118-101500").exists())
+
+
+def _back_up(file, results):
+    """One devkit process backing up `file` five times, as a repair or an install writing it does: what it raised, or
+    "" when every copy was made."""
+    try:
+        for _ in range(5):
+            setup.backup(file, keep=3)
+        results.put("")
+    except BaseException as e:  # noqa: BLE001 - the test reports every class a backup raised
+        results.put(f"{type(e).__name__}: {e}")
+
+
+class ConcurrentBackupTests(unittest.TestCase):
+    """Two processes writing one settings file (two repairs, a repair and an install) back it up at the same time:
+    each rotation removes the same old copies, and one that another process removed first is no error."""
+
+    def test_backups_made_by_several_processes_at_once_all_succeed(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        file = root / "settings.json"
+        file.write_text('{"model": "opus"}\n')
+        fork = multiprocessing.get_context("fork")  # the children share this test's patched state folder
+        with mock.patch.object(setup, "STATE", root / "state"):
+            for _ in range(6):
+                results = fork.Queue()
+                procs = [fork.Process(target=_back_up, args=(file, results)) for _ in range(4)]
+                for p in procs:
+                    p.start()
+                raised = [r for r in (results.get(timeout=60) for _ in procs) if r]
+                for p in procs:
+                    p.join(30)
+                self.assertEqual(raised, [])
+        newest = max((root / "state" / "backups").iterdir(), key=lambda p: p.stat().st_mtime_ns)
+        self.assertEqual(newest.read_text(), '{"model": "opus"}\n')
 
 
 if __name__ == "__main__":

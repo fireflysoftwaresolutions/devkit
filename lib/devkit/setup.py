@@ -110,7 +110,7 @@ def backup(path: Path, keep: int = 10):
     else:
         raise OSError(f"no free backup name for {path.name} in {d}")
     for _, _, o in copies()[:-keep]:
-        o.unlink()
+        o.unlink(missing_ok=True)  # another process backing up the same file can rotate the same copy away first
     return dest
 
 

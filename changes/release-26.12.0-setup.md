@@ -7,3 +7,5 @@
   and says to run `dev install --only skills`.
 - A skill devkit cannot copy, such as one with a file it cannot read or on a full disk, is named with
   the reason and the fix, and the other skills are still installed.
+- `dev config repair` and `dev install` no longer stop with FileNotFoundError when two of them back up
+  the same settings file at the same time.
