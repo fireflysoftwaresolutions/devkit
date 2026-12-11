@@ -13,7 +13,11 @@
         "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": "/var/run/docker.sock",
         "NG_CLI_ANALYTICS": "false",
         "NEXT_TELEMETRY_DISABLED": "1",
-        "SUPERPOWERS_DISABLE_TELEMETRY": "1"
+        "SUPERPOWERS_DISABLE_TELEMETRY": "1",
+        "DISABLE_TELEMETRY": "1",
+        "IMPECCABLE_NO_SIGN_IN_OFFER": "1",
+        "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1",
+        "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1"
       }
     },
     "agents": {
