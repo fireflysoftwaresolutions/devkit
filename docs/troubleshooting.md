@@ -565,6 +565,16 @@ dev config edit       # remove the key, save, and close the editor
 `dev install`, `dev update`, and `dev doctor` name unknown keys too and go on with their other steps. A wrong value of a known key,
 such as `work.mode: banana`, is fixed the same way. See [Configuration](configuration.md).
 
+### `dev config repair` or `dev install` says another devkit process is running
+
+A session start, a settings change, and the `repair` job each start `dev config repair` in the background, and only
+one repair and one skills step run at a time.
+
+| Message | Fix |
+| --- | --- |
+| `another dev config repair is running … so this one changed nothing` | Wait for it to end, then run `dev config repair`; `dev config` shows what is still different |
+| `another devkit process is installing the skills … so this step changed nothing` | Wait for the other `dev install` or `dev config repair` to end, then run `dev install --only skills` |
+
 ### `dev doctor` reports a git host or cloud as not signed in
 
 The Hosts and Clouds checks cover the hosts and clouds you chose in `dev setup` (`hosts` and `clouds` in the

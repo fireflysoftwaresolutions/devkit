@@ -3,6 +3,7 @@
 """What `dev config diff` and the ConfigChange repair call drift in the agents' settings (lib/devkit/policy.py).
 Codex is a fake app-server that lists hooks as hooks/list does; nothing reads this Mac's ~/.codex.
 Run: python3 -m unittest discover -s tests -t ."""
+import multiprocessing
 import sys
 import tempfile
 import unittest
@@ -11,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from devkit import policy, setup  # noqa: E402
+from devkit import core, policy, setup  # noqa: E402
 
 # A hook the developer (or an agent) added to ~/.codex/hooks.json next to devkit's own, on the same event.
 FOREIGN = {"handlerType": "command", "command": "/usr/local/bin/my-audit", "matcher": None, "timeoutSec": 5,
@@ -70,6 +71,44 @@ class CodexHookTrustDriftTests(unittest.TestCase):
         stop = next(h for h in listed if h["eventName"] == "stop")
         stop["timeoutSec"] = 999  # same command, changed declaration: Codex hashes it as another hook
         self.assertEqual(self.hook_drift(listed), {"hooks.Stop": (policy.MISSING, "trusted")})
+
+
+FORK = multiprocessing.get_context("fork")  # the holder shares this test's patched state folder
+
+
+def _hold(path, ready, release):
+    """Another process holding devkit's lock on `path` until released."""
+    with core.file_lock(path, 5) as got:
+        if got:
+            ready.set()
+        release.wait(30)
+
+
+class RepairTurnTests(unittest.TestCase):
+    """One `dev config repair` at a time: a session start, a settings change and the repair job each start one, and
+    two that write the same files at once crashed (a backup another one rotated away, a skill folder it removed)."""
+
+    def test_a_repair_that_waits_too_long_for_another_changes_nothing_and_says_what_to_run(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        state = Path(tmp.name)
+        looked = []
+        with mock.patch.object(policy, "STATE", state):
+            ready, release = FORK.Event(), FORK.Event()
+            holder = FORK.Process(target=_hold, args=(state / "config-repair", ready, release))
+            holder.start()
+            self.addCleanup(holder.join, 30)
+            self.addCleanup(release.set)
+            self.assertTrue(ready.wait(10), "the other repair never started")
+            with mock.patch.object(policy, "REPAIR_LOCK_WAIT", 0.2, create=True), \
+                    mock.patch.object(policy, "diff", lambda **k: looked.append(k) or []), \
+                    mock.patch.object(core, "is_current_pin", lambda: False):
+                got = policy.repair(quiet=True)
+        self.assertEqual(looked, [], "it diffed the settings while another repair was writing them")
+        self.assertEqual(list(got), [])
+        self.assertEqual(len(got.left), 1)
+        self.assertIn("another dev config repair is running", got.left[0])
+        self.assertIn("run dev config repair once it ends", got.left[0])
 
 
 if __name__ == "__main__":

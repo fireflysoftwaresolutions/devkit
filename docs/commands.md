@@ -1770,7 +1770,7 @@ Previews and enforces the agent settings that devkit manages. See [Agents](agent
 | --- | --- |
 | `dev config` · `dev config diff` | A report of every difference between devkit's configuration and what is installed (Claude Code, Codex, instructions, skills, git). Each one says what it is (`+` new in this devkit version, not installed yet; `~` changed outside devkit; `−` removed outside devkit), shows its value in readable fields (a hook: what it does, its event, matcher, command and time limit), and names the fix. Exits with `0`; a broken config file exits with `2` |
 | `dev config --check` | One line and exit `1` when a setting differs, nothing and exit `0` otherwise: for scripts and `dev doctor` |
-| `dev config repair [--quiet]` | Restores the managed keys and logs what changed. Session start runs it in the background |
+| `dev config repair [--quiet]` | Restores the managed keys and logs what changed. Session start runs it in the background. One repair runs at a time: the next one waits up to two minutes, then repairs what is still different; one that waits longer changes nothing, says so, and exits `1` |
 | `dev config show` | Fresh JSON with `config_file`, `devkit`, `effective`, and `errors`; exits `1` for invalid configuration |
 | `dev config edit` | Edits a private candidate, waits for the editor, and validates before saving. Any concurrent saved-file change refuses the edit, preserves the other writer's values, and retains the private recovery candidate |
 | `dev config validate` | Checks saved settings against the shared schema and checks devkit's configuration files; exits `1` on errors. A retired `safeguards` key is no error: it prints `retired setting safeguards is ignored; the next configuration change removes it` |

@@ -9,3 +9,6 @@
   the reason and the fix, and the other skills are still installed.
 - `dev config repair` and `dev install` no longer stop with FileNotFoundError when two of them back up
   the same settings file at the same time.
+- Only one `dev config repair` runs at a time: the next one waits for it, then repairs only what is
+  still different. One that waits more than two minutes changes nothing and says to run
+  `dev config repair` again.

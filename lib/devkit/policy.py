@@ -370,14 +370,30 @@ class Repaired(list):
         self.left = list(left)
 
 
+REPAIR_LOCK_WAIT = 120  # seconds a repair waits for another one on this Mac to end
+
+
 def repair(quiet=False, include_codex=True) -> list:
     """Restore every drifted managed key. Returns the Drift that was repaired (Repaired: its `left` says what was not,
     and why). A copy older than the pinned release repairs nothing: what it would restore are its own, older values.
     The pinned release first retires the other pinned copies (core.retire_other_pins), so a session that still runs
-    one runs the pinned release instead."""
-    from . import setup
+    one runs the pinned release instead.
+
+    One repair runs at a time on this Mac: every session start, settings change and the repair job starts one, and
+    two writing the same files at once crashed. The next one diffs after the first ends, so it finds what is left;
+    one that waits REPAIR_LOCK_WAIT seconds changes nothing and says so in `left`."""
     if _older_refuses("dev config repair", quiet):
         return []
+    with core.file_lock(STATE / "config-repair", REPAIR_LOCK_WAIT) as got:
+        if not got:
+            return Repaired(left=[f"another dev config repair is running (a session start, a settings change or the "
+                                  f"repair job started it) and did not end within {REPAIR_LOCK_WAIT} seconds, so "
+                                  f"this one changed nothing: run dev config repair once it ends"])
+        return _repair(include_codex)
+
+
+def _repair(include_codex: bool) -> list:
+    from . import setup
     if core.is_current_pin():
         try:
             core.retire_other_pins()
