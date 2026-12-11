@@ -1,14 +1,13 @@
 ### Changed
 
-- The Chrome DevTools MCP server moves to 1.16.0: element-scoped
-  accessibility snapshots, the DevTools comments tools, transparent
+- The Chrome DevTools MCP server moves to 1.14.0: service worker requests
+  and console messages, computed styles in `get_css_styles`, transparent
   screenshots, and network mocks. devkit still starts it with usage
   statistics and CrUX lookups off.
-- The impeccable skill for Claude Code moves to 4.13.8 (tag
-  `skill-v4.13.8`), the version the Codex plugin runs, with design engine
-  0.1.42.
-- The modern-web-guidance skill moves to 1.0.4, and its searches run the
-  npm package 1.0.4 that matches its guides.
+- The impeccable skill for Claude Code moves to 4.11.1 (tag
+  `skill-v4.11.1`), with design engine 0.1.31.
+- The modern-web-guidance skill moves to 1.0.2, and its searches run the
+  npm package 1.0.2 that matches its guides.
 - The domain-modeling, codebase-design, improve-codebase-architecture, and
   grill-with-docs skills move to a newer mattpocock/skills commit that
   makes the ADR and glossary formats clearer.
