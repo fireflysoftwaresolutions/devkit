@@ -1,0 +1,9 @@
+### Fixed
+
+- `dev config repair` no longer stops with FileNotFoundError, FileExistsError, OSError or Exception
+  in its skills step. A session start, a settings change and the repair job each start a repair, and
+  `dev install` runs the same step, so two often ran at once and removed what the other was copying.
+  Now one skills step runs at a time on a Mac; one that waits more than two minutes changes nothing
+  and says to run `dev install --only skills`.
+- A skill devkit cannot copy, such as one with a file it cannot read or on a full disk, is named with
+  the reason and the fix, and the other skills are still installed.

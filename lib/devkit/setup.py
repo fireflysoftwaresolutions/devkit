@@ -1452,8 +1452,36 @@ def local_skills(home: Path) -> dict:
     return {d.name: d for d in sorted(root.iterdir()) if (d / "SKILL.md").exists()}
 
 
+SKILLS_LOCK_WAIT = 120  # seconds a skills step waits for another one on this Mac to end
+
+
 def _install_skills():
+    """The skills step, one at a time on this Mac: `dev config repair` starts at every session start, settings change
+    and from its job, and `dev install` runs this step too. Each removes, copies and links the same folders, so a
+    second step at the same time removed what the first copied (FileNotFoundError, FileExistsError, a folder not
+    empty). A step that waits SKILLS_LOCK_WAIT seconds for the other changes nothing and says what to run."""
     step("Skills (shared by Claude Code and Codex)")
+    with core.file_lock(SKILLS_SHARE, 0) as got:
+        if got:
+            return _install_skills_held()
+    note("another devkit process is installing the skills: waiting for it to end")
+    with core.file_lock(SKILLS_SHARE, SKILLS_LOCK_WAIT) as got:
+        if got:
+            return _install_skills_held()
+    fail(f"another devkit process is installing the skills (dev install or dev config repair) and did not end "
+         f"within {SKILLS_LOCK_WAIT} seconds, so this step changed nothing: run dev install --only skills once it ends")
+
+
+def _copy_problem(e: OSError) -> str:
+    """One line for a skill copy that failed: shutil.Error (copytree) lists each file it could not copy; the first is
+    named, with how many more."""
+    if isinstance(e, shutil.Error) and e.args and isinstance(e.args[0], list) and e.args[0]:
+        failed = e.args[0]
+        return str(failed[0][-1]) + (f", and {len(failed) - 1} more file(s)" if len(failed) > 1 else "")
+    return f"{type(e).__name__}: {e.strerror or e}" + (f": {e.filename}" if e.filename else "")
+
+
+def _install_skills_held():
     from . import ext
     manifest = {"sources": ext.effective_skill_sources()}  # skills.json, then the dev ext overlay
     wanted = local_skills(DEVKIT_HOME)  # name -> directory to link
@@ -1488,26 +1516,32 @@ def _install_skills():
                 fail(f"{name!r} from {src['repo']}: not a folder name inside {tilde(SKILLS_SHARE)}, so it is skipped "
                      f"and nothing is deleted; rename the skill in skills.json, on a branch of the devkit checkout")
                 continue
-            if out.exists():
-                shutil.rmtree(out)
-            shutil.copytree(s, out, symlinks=True)
-            pinned = ""
-            if pins:  # a pin that cannot hold installs nothing, as an invalid one does: the copy would run unpinned
-                found = pin_npx(out, pins)
-                pinned = "".join(f" pinned={pkg}@{ver}" for pkg, ver in pins.items())
-                missed = [pkg for pkg, n in found["replaced"].items() if not n]
-                for pkg in missed:
-                    fail(f"{name}: skills.json pins {pkg} to {pins[pkg]}, but the skill no longer runs {pkg}@latest; "
-                         f"check how {src['repo']}@{src['ref'][:12]} calls it and update the pin; {name} is not "
-                         f"installed")
-                if found["unpinned"]:
-                    fail(f"{name}: calls left unpinned, so {name} is not installed: "
-                         + "; ".join(found["unpinned"][:3]) + (" …" if len(found["unpinned"]) > 3 else ""))
-                if missed or found["unpinned"]:
+            try:  # a file it cannot read or write (its mode, a full or read-only disk) skips this skill, not the step
+                if out.exists():
                     shutil.rmtree(out)
-                    continue
-            (out / ".devkit-source").write_text(f"{src['repo']}@{src['ref']} {rel} license={src.get('license')}"
-                                                f"{pinned}\n")
+                shutil.copytree(s, out, symlinks=True)
+                pinned = ""
+                if pins:  # a pin that cannot hold installs nothing, as an invalid one does: the copy would run unpinned
+                    found = pin_npx(out, pins)
+                    pinned = "".join(f" pinned={pkg}@{ver}" for pkg, ver in pins.items())
+                    missed = [pkg for pkg, n in found["replaced"].items() if not n]
+                    for pkg in missed:
+                        fail(f"{name}: skills.json pins {pkg} to {pins[pkg]}, but the skill no longer runs "
+                             f"{pkg}@latest; check how {src['repo']}@{src['ref'][:12]} calls it and update the pin; "
+                             f"{name} is not installed")
+                    if found["unpinned"]:
+                        fail(f"{name}: calls left unpinned, so {name} is not installed: "
+                             + "; ".join(found["unpinned"][:3]) + (" …" if len(found["unpinned"]) > 3 else ""))
+                    if missed or found["unpinned"]:
+                        shutil.rmtree(out)
+                        continue
+                (out / ".devkit-source").write_text(f"{src['repo']}@{src['ref']} {rel} license={src.get('license')}"
+                                                    f"{pinned}\n")
+            except OSError as e:  # shutil.Error included
+                shutil.rmtree(out, ignore_errors=True)  # no half-copied skill is left for an agent to load
+                fail(f"{name}: could not be copied to {tilde(out)} ({_copy_problem(e)}), so it is not installed: fix "
+                     f"that, then run dev install --only skills")
+                continue
             if name == "impeccable":  # its launcher would download the engine at its first run, inside a session
                 install_impeccable_engine(out, src["repo"])
             wanted[name] = out
