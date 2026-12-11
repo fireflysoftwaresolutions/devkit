@@ -1156,6 +1156,43 @@ def _watch_reasons(agent: str, data: dict) -> list:
     return [(rule, why) for rule, why in (("watch", ci), ("wait", wait)) if why]
 
 
+SKILLS_BUDGET = 4.0  # seconds the required-skills check may take in a Stop or a PostToolUse checklist (10 s limits)
+_SKILL_READING = ("skills_offset", "skills_loaded", "files_changed")  # what the check read, kept even when late
+_SKILL_KEYS = _SKILL_READING + ("skills_due", "skills_nudged")
+
+
+def _skills_in_budget(agent: str, data: dict, sess: dict, preview: bool = False):
+    """skillguard.on_stop within SKILLS_BUDGET seconds, on a copy of the session record -> its answer, or None when it
+    did not end in time or broke: the turn goes on unasked (fails open). What it read is kept in `sess` either way, so
+    the next check reads on from its offset: without that, a Stop killed at its time limit, or a checklist on a copy,
+    left the next one to read the whole transcript again. `preview`: the checklist's run, which asks nothing."""
+    import threading
+    from . import skillguard
+    work, box = copy.deepcopy(sess), {}
+
+    def check():
+        try:
+            box["out"] = skillguard.on_stop(agent, data, work, preview) if preview else \
+                skillguard.on_stop(agent, data, work)
+        except Exception:
+            box["error"] = traceback.format_exc()[-300:]
+    t = threading.Thread(target=check, name="skill-check", daemon=True)  # a late one ends with the hook's process
+    t.start()
+    t.join(SKILLS_BUDGET)
+    done = not t.is_alive() and "error" not in box
+    seen = dict(work)  # one copy: the late check updates its reading in one step (skillguard.on_stop)
+    for k in _SKILL_KEYS if done else _SKILL_READING:
+        if k in seen:
+            sess[k] = seen[k]
+        elif done:
+            sess.pop(k, None)
+    if box.get("error"):
+        _log(f"skills {agent}: {box['error']}")
+    elif not done:
+        _log(f"skills {agent}: the check ran past {SKILLS_BUDGET:g} s; the turn goes on, its reading kept")
+    return box.get("out") if done else None
+
+
 def turn_checklist(agent: str, data: dict, sess: dict) -> list:
     """What the Stop gate would ask at this point of the turn, so it reaches the agent before the end
     -> [(rule, text)] still open: handoff (the developer's commits newer than the project's note),
@@ -1172,8 +1209,7 @@ def turn_checklist(agent: str, data: dict, sess: dict) -> list:
     except Exception:
         _log(f"checklist handoff: {traceback.format_exc()[-300:]}")
     try:
-        from . import skillguard
-        why = skillguard.on_stop(agent, data, copy.deepcopy(sess))  # on a copy: nothing is marked as asked
+        why = _skills_in_budget(agent, data, sess, preview=True)  # keeps its reading; marks nothing as asked
         if why:
             items.append(("skills", why.replace("devkit: ", "", 1)))
     except Exception:
@@ -1273,8 +1309,7 @@ def stop(agent: str):
         if why:
             notes.append(("you", why))
         try:
-            from . import skillguard
-            why = skillguard.on_stop(agent, data, sess) if dev_turn else None
+            why = _skills_in_budget(agent, data, sess) if dev_turn else None
             if why:
                 reasons.append(("skills", why))
         except Exception:

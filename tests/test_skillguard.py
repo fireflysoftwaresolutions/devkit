@@ -291,6 +291,41 @@ class CommandsAtStop(unittest.TestCase):
                                                    sess=sess) or "")
         self.assertIsNone(self.stop(tool_use("Bash", command='dev lesson add "z" --cause w'), sess=sess))
 
+    # a long turn runs the same commands again and again (a measured Stop read 59,642 invocations, 10,109 distinct,
+    # and spent 14 s matching them): each distinct command is matched once, and a rule word no command runs is never
+    # matched word by word
+    def test_repeated_commands_are_matched_once_and_a_rule_no_command_names_is_skipped(self):
+        commands = ["git push -u origin fix/x", "cd /repo && bin/dev test"]
+        with mock.patch.object(sg, "_has", wraps=sg._has) as has:
+            once = [(r["id"], ran) for r, ran in sg.rules_for_commands(commands)]
+        calls_once = has.call_count
+        with mock.patch.object(sg, "_has", wraps=sg._has) as has:
+            many = [(r["id"], ran) for r, ran in sg.rules_for_commands(commands * 200)]
+        self.assertEqual(many, once)
+        self.assertIn("git push", [c for _, ran in once for c in ran])
+        self.assertEqual(has.call_count, calls_once)
+        ran = {"git", "push", "-u", "origin", "x", "cd", "repo", "dev", "test"}
+        for call in has.call_args_list:
+            self.assertTrue(all(w in ran or "-" + w in ran for w in call.args[1]), call.args[1])
+
+    # a file the turn wrote five times is read once for each content rule, not five times (the Spring rule matches
+    # by name, then by content, wherever the temporary folder is)
+    def test_a_file_written_again_and_again_is_read_once_per_rule(self):
+        repo = make_repo(Path(self.tmp.name) / "repo", {"src/App.java": "import org.springframework.boot.*;\n"})
+        write = tool_use("Write", file_path=str(repo / "src" / "App.java"), content="x")
+        real, reads = Path.read_text, []
+
+        def counted(path, *args, **kwargs):
+            if path.name == "App.java":
+                reads.append(str(path))
+            return real(path, *args, **kwargs)
+        with mock.patch.object(Path, "read_text", counted):
+            self.stop(write)
+            reads_once = len(reads)
+            self.stop(*[write] * 5)
+        self.assertGreater(reads_once, 0)
+        self.assertEqual(len(reads) - reads_once, reads_once)
+
 
 
 # A spawned Codex agent's rollout, shaped like the real scout's (Codex 0.167.0, 2026-11-09,
