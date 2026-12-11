@@ -2046,6 +2046,47 @@ class AccountPluginTests(unittest.TestCase):
         self.assertEqual(r["layer"], "outside")
 
 
+class RemoteCodexPluginTests(unittest.TestCase):
+    """Codex updates the plugins of its remote catalog itself (impeccable went 4.3.1 → 4.13.8 on 2026-12-11), and
+    Codex's own answer says which plugins are remote. Their version change is shown, as kept current by Codex, without
+    failing the lock check; while Codex could not reach the catalog it is not checked."""
+
+    PID = "plugin:codex:superpowers@openai-curated-remote"
+
+    def rows(self, checked=True):
+        observed = {self.PID: {"installed": True, "version": "7.0.1", "sha": "", "remote": True,
+                               "remote_checked": checked}}
+        lock = {self.PID: {"version": "7.0.0", "sha": ""}}
+        return ext.status(ext.catalog(fixture_team(), {}, set()), observed, lock)
+
+    def test_a_version_codex_updated_itself_is_kept_current_not_changed(self):
+        r = next(r for r in self.rows() if r["id"] == self.PID)
+        self.assertEqual((r["drift"], r["host_kept"]), ([], "7.0.0 → 7.0.1, kept current by Codex"))
+
+    def test_while_the_catalog_was_unreachable_the_change_is_not_checked(self):
+        r = next(r for r in self.rows(checked=False) if r["id"] == self.PID)
+        self.assertEqual((r["drift"], r["host_kept"]), ([], "7.0.0 → 7.0.1, not checked: remote catalog unreachable"))
+
+    def test_doctors_lock_row_stays_green_and_shows_the_change(self):
+        with mock.patch.object(ext, "current_rows", return_value=self.rows()), \
+                mock.patch.dict(core.CFG, {"agents": {"claude": True, "codex": True}}), \
+                mock.patch.object(ext, "report_drift", return_value=[]):
+            got = {name: (ok, detail) for _, name, ok, detail, _ in ext.doctor_checks()}
+        self.assertEqual(got["vendor plugins match the lock"],
+                         (True, "superpowers (codex): 7.0.0 → 7.0.1, kept current by Codex"))
+
+    def test_outdated_says_codex_keeps_it_current(self):
+        observed = {self.PID: {"installed": True, "version": "7.0.1", "remote": True, "remote_checked": True}}
+        offline = ext.Upstream(run=lambda argv, timeout=15: (1, "", "no network in this test"))
+        cat = [e for e in ext.catalog(fixture_team(), {}, set()) if e.id == self.PID]
+        for checked, status, reason in ((True, "current", "kept current by Codex"),
+                                        (False, "unchecked", "not checked: remote catalog unreachable")):
+            with self.subTest(remote_checked=checked):
+                observed[self.PID]["remote_checked"] = checked
+                (r,) = ext.outdated(cat, offline, observed=observed)
+                self.assertEqual((r["status"], r["reason"]), (status, reason))
+
+
 NODE_REPL = "Contents/Resources/cua_node/bin/node_repl"
 
 

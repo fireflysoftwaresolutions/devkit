@@ -88,6 +88,8 @@ def lock_file() -> Path:
 
 ACCOUNT_FILE = "codex-account-plugins.json"
 INSTALLED_BY_DEFAULT = "INSTALLED_BY_DEFAULT"  # Codex's installPolicy for a plugin it installs for the account
+REMOTE_KEPT = "kept current by Codex"  # a remote Codex plugin's version change: Codex updates it, not someone else
+REMOTE_UNCHECKED = "not checked: remote catalog unreachable"
 
 
 def account_file() -> Path:
@@ -859,8 +861,12 @@ def status(cat: list, observed: dict, lock: dict = None, project: dict = None, r
             drift.append({"kind": "changed", "detail": UNREAD_DETAIL.format(where=o["unread"])})
         if installed and e.pin_kind == "observed" and lk:
             if (lk.get("version"), lk.get("sha") or r["sha"]) != (r["version"], r["sha"]):
-                drift.append({"kind": "changed", "detail": f"{_vs(lk)} → {_vs(r)} outside devkit",
-                              "from": _vs(lk), "to": _vs(r)})
+                if e.agent == "codex" and o.get("remote"):  # Codex updates its remote catalog's plugins itself
+                    r["host_kept"] = f"{_vs(lk)} → {_vs(r)}, " + (REMOTE_KEPT if o.get("remote_checked", True)
+                                                                  else REMOTE_UNCHECKED)
+                else:
+                    drift.append({"kind": "changed", "detail": f"{_vs(lk)} → {_vs(r)} outside devkit",
+                                  "from": _vs(lk), "to": _vs(r)})
             elif lk.get("digest") and "path" in o and content_digest(o["path"]) != lk["digest"]:
                 drift.append({"kind": "changed", "detail": f"the files of {_vs(r)} changed outside devkit (same "
                                                            f"version and SHA)", "from": _vs(lk), "to": _vs(r)})
@@ -1465,7 +1471,12 @@ def doctor_checks(cwd: str = None) -> list:
                                                                       "plugin: from the project's .claude/settings "
                                                                       "files)")):
         items = of(kind)
-        out.append((g, name, not items, names(items) if items else "none", fix))
+        detail = names(items) if items else "none"
+        if kind == "changed":  # what Codex updated itself is shown, and fails nothing
+            kept = [f"{r['name']} ({r['agent']}): {r['host_kept']}" for r in rows if r.get("host_kept")]
+            if kept:
+                detail = "; ".join(([detail] if items else []) + kept[:4])
+        out.append((g, name, not items, detail, fix))
     return out
 
 
@@ -1583,6 +1594,12 @@ def outdated(cat: list, upstream, name: str = None, agent: str = None, observed:
         cur = e.pin if e.pin_kind in ("sha", "version") else _vs(o) if e.pin_kind == "observed" else e.pin
         r = {"id": e.id, "name": e.name, "kind": e.kind, "agent": e.agent, "pin_kind": e.pin_kind,
              "current": cur, "latest": "", "link": "", "status": "", "reason": ""}
+        if e.agent == "codex" and e.pin_kind == "observed" and o.get("remote"):  # Codex keeps it current itself
+            checked = o.get("remote_checked", True)
+            r.update(status="current" if checked else "unchecked", latest=cur if checked else "",
+                     reason=REMOTE_KEPT if checked else REMOTE_UNCHECKED)
+            rows.append(r)
+            continue
         if e.pin_kind == "url":
             r.update(status="unpinned", reason=f"remote server at {e.source}: nothing local to pin")
             rows.append(r)

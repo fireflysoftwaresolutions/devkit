@@ -15,3 +15,7 @@
   Codex's own answer and lists such a plugin as installed by default for the ChatGPT account when
   Codex installed it by default at the version in its cache; any other plugin there stays outside
   devkit.
+- A Codex plugin from the remote catalog that Codex updated itself, such as impeccable 4.3.1 to
+  4.13.8, no longer fails "vendor plugins match the lock": `dev doctor` shows the change as kept
+  current by Codex, and `dev ext outdated` lists it as current. While Codex cannot reach its catalog,
+  both say it was not checked.
