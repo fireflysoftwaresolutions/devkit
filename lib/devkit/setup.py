@@ -10,6 +10,8 @@ origin has on the same commit) or a commit whose local test gate passed (`dev ci
 line, the scheduled jobs and the Desktop extension run it and never the checkout."""
 from __future__ import annotations
 
+import dataclasses
+import functools
 import hashlib
 import io
 import json
@@ -1095,14 +1097,11 @@ def app_checks(codex_plugins=None) -> list:
             pass
     if agent_on("codex") and CHATGPT_APP.exists() and CHATGPT_CODEX.exists():
         _, v, _ = sh([str(CHATGPT_CODEX), "--version"], timeout=30)
-        _, listed, _ = sh([str(CHATGPT_CODEX), "plugin", "list"], timeout=120)
-        want = codex_plugins or []
-        bad = [p for p in want if not any(ln.startswith(p + " ") and "installed, enabled" in ln
-                                          for ln in listed.splitlines())]
+        ok, detail, bad = codex_plugins_verdict(codex_plugin_list(str(CHATGPT_CODEX)), codex_plugins or [])
         recs = _surface_sessions("codex", "ChatGPT app")
-        res.append(("ChatGPT app", "Codex", not bad,
-                    f"{v.strip() or 'codex'}, same ~/.codex configuration; {len(want) - len(bad)}/{len(want)} plugins "
-                    f"enabled" + (f"; missing {', '.join(bad)}" if bad else "") +
+        res.append(("ChatGPT app", "Codex", ok,
+                    f"{v.strip() or 'codex'}, same ~/.codex configuration; plugins {detail}" +
+                    (f"; missing {', '.join(bad)}" if bad else "") +
                     (f"; {len(recs)} session(s) with devkit in 30 days" if recs else ""), "dev install --only codex"))
     return res
 
@@ -1411,14 +1410,145 @@ def chrome_mcp_check(servers: dict):
     return ("Agents", "Google Chrome for the Chrome DevTools MCP", not missing, detail, fix)
 
 
-def codex_plugin_check(listed: str) -> tuple:
-    """The `dev doctor` row for Codex's plugins: each plugin of the effective set enabled in `codex plugin list`."""
+# --------------------------------------------------------------------------- Codex's plugins
+#
+# `codex plugin list --json` (Codex 0.167.0 and later) is what devkit reads: the table it prints without --json has no
+# stable shape, and its marketplace names change when the remote catalog is unreachable. With the catalog unreachable
+# Codex still exits 0, warns on stderr and leaves the remote plugins out of its answer; a catalog that never answers
+# makes it give up after about 30 s. A list devkit could not read is reported as such, never as "0/N enabled".
+
+CODEX_LIST_TIMEOUT = 60  # seconds for one `codex plugin list --json`; a doctor run asks each binary once
+CODEX_REMOTE_DOWN = re.compile(r"remote marketplace", re.I)  # the stderr warning when the remote catalog failed
+_CODEX_TABLE_ROW = re.compile(r"^(\S+@\S+)\s+(installed, enabled|installed, disabled|not installed)(?:\s+(\S+))?")
+
+
+@dataclasses.dataclass(frozen=True)
+class CodexPlugins:
+    """What one Codex binary says its plugins are. `plugins`: {full pluginId: {"enabled", "version", "install_policy",
+    "remote"}}, keyed by the full id since one name can come from two marketplaces (visualize@openai-bundled and
+    visualize@openai-curated-remote); `remote` is Codex's own word (`source.source == "remote"`), never a guess from
+    the marketplace name. `problem`: why the list could not be read (no answer in time, an exit code, an answer that is
+    no plugin list), else None. `remote_unreachable`: Codex could not list its remote catalog, so the remote plugins
+    are missing from the answer, not from Codex."""
+    plugins: dict
+    problem: str | None = None
+    remote_unreachable: bool = False
+
+
+def _codex_json_plugins(doc):
+    """{pluginId: …} from `codex plugin list --json`, or None when it is no plugin list (parsed as data only)."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("installed"), list):
+        return None
+    out = {}
+    for e in doc["installed"]:
+        if not isinstance(e, dict) or not isinstance(e.get("pluginId"), str) or e.get("installed") is False:
+            continue
+        src = e.get("source") if isinstance(e.get("source"), dict) else {}
+        out[e["pluginId"]] = {"enabled": e.get("enabled") is True, "version": str(e.get("version") or ""),
+                              "install_policy": str(e.get("installPolicy") or ""),
+                              "remote": src.get("source") == "remote"}
+    return out
+
+
+def _codex_table_plugins(text: str) -> dict:
+    """{pluginId: …} from the table of a Codex build without --json: the installed rows only."""
+    out = {}
+    for ln in (text or "").splitlines():
+        m = _CODEX_TABLE_ROW.match(ln)
+        if m and m.group(2) != "not installed":
+            out[m.group(1)] = {"enabled": m.group(2) == "installed, enabled", "version": m.group(3) or "",
+                               "install_policy": "", "remote": False}
+    return out
+
+
+def _last_line(*texts) -> str:
+    return next((t.strip().splitlines()[-1][:160] for t in texts if t and t.strip()), "")
+
+
+@functools.lru_cache(maxsize=None)
+def codex_plugin_list(binary: str = "codex") -> CodexPlugins:
+    """What `binary plugin list --json` says, asked once per binary in a process (CODEX_LIST_TIMEOUT). A build that
+    refuses --json at once (an exit code and no JSON) is read from its table instead; after a timeout nothing is asked
+    again, since a second call would double the wait. A caller that adds or removes plugins clears the answer
+    (codex_plugin_list.cache_clear())."""
+    def run(argv):
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=CODEX_LIST_TIMEOUT, env=core.GIT_ENV,
+                           stdin=subprocess.DEVNULL)
+        return p.returncode, p.stdout, p.stderr
+    try:
+        rc, out, err = run([str(binary), "plugin", "list", "--json"])
+        try:
+            doc, is_json = json.loads(out), True
+        except ValueError:
+            doc, is_json = None, False
+        if rc != 0 and not is_json:  # a build without --json says so at once: read its table
+            rc, out, err2 = run([str(binary), "plugin", "list"])
+            if rc != 0:
+                return CodexPlugins({}, f"exit {rc}: {_last_line(err2, out) or 'no message'}")
+            return CodexPlugins(_codex_table_plugins(out), None, bool(CODEX_REMOTE_DOWN.search(f"{err}\n{err2}")))
+    except subprocess.TimeoutExpired:
+        return CodexPlugins({}, f"no answer within {CODEX_LIST_TIMEOUT} s")
+    except OSError as e:
+        return CodexPlugins({}, f"could not run {binary} ({e.strerror or e})")
+    if rc != 0:
+        return CodexPlugins({}, f"exit {rc}: {_last_line(err, out) or 'no message'}")
+    if not is_json:
+        return CodexPlugins({}, f"its answer is not JSON ({_last_line(out) or 'empty'})")
+    plugins = _codex_json_plugins(doc)
+    if plugins is None:
+        return CodexPlugins({}, "its answer has no installed list")
+    return CodexPlugins(plugins, None, bool(CODEX_REMOTE_DOWN.search(err or "")))
+
+
+def _codex_not_checked(answer: CodexPlugins, pid: str) -> bool:
+    """A wanted plugin the answer lacks because Codex could not list its remote catalog: its marketplace is absent from
+    the answer too (offline, Codex lists the curated plugins under another marketplace name)."""
+    market = pid.partition("@")[2]
+    return answer.remote_unreachable and pid not in answer.plugins and \
+        not any(p.partition("@")[2] == market for p in answer.plugins)
+
+
+def codex_plugins_verdict(answer: CodexPlugins, want) -> tuple:
+    """(ok, detail, missing) for the wanted plugins in one Codex answer: DOCTOR_WARN with "could not read" when the
+    list could not be read, DOCTOR_WARN with "not checked" for remote plugins the unreachable catalog hid, False for
+    one absent or disabled."""
+    want = list(want)
+    if answer.problem:
+        return DOCTOR_WARN, f"could not read `codex plugin list`: {answer.problem}", []
+    unchecked = [p for p in want if _codex_not_checked(answer, p)]
+    bad = [p for p in want if p not in unchecked and not (answer.plugins.get(p) or {}).get("enabled")]
+    detail = f"{len(want) - len(bad) - len(unchecked)}/{len(want)} enabled"
+    if unchecked:
+        detail += f"; not checked: remote catalog unreachable ({', '.join(unchecked)})"
+    return (False if bad else DOCTOR_WARN if unchecked else True), detail, bad
+
+
+def codex_plugins_to_add(answer: CodexPlugins, wanted) -> tuple:
+    """(to add, skipped, why) for `dev install`: each wanted plugin Codex lacks or has disabled, and devkit's own plugin
+    unless it is at this version exactly. Nothing is added when the list could not be read, and no remote plugin while
+    the catalog was unreachable; `why` says which were skipped. The ids come from devkit's configuration only."""
+    wanted = list(wanted)
+    if answer.problem:
+        return [], wanted, (f"could not read `codex plugin list` ({answer.problem}), so no plugin was added: run "
+                            f"dev install --only codex again")
+    skipped = [p for p in wanted if _codex_not_checked(answer, p)]
+    add = []
+    for p in wanted:
+        got = answer.plugins.get(p) or {}
+        current = not p.endswith("@firefly-devkit") or got.get("version") == core.VERSION
+        if p not in skipped and not (got.get("enabled") and current):
+            add.append(p)
+    why = (f"remote catalog unreachable, so {', '.join(skipped)} not added: run dev install --only codex once Codex "
+           f"can reach it") if skipped else ""
+    return add, skipped, why
+
+
+def codex_plugin_check(answer: CodexPlugins) -> tuple:
+    """The `dev doctor` row for Codex's plugins: each plugin of the effective set enabled in Codex's answer."""
     from . import ext
-    want = ext.effective_plugin_ids("codex")
-    lines = (listed or "").splitlines()
-    bad = [p for p in want if not any(ln.startswith(p + " ") and "installed, enabled" in ln for ln in lines)]
-    return ("Codex", "plugins", not bad, f"{len(want) - len(bad)}/{len(want)} enabled"
-            + (f"; missing: {', '.join(bad)}" if bad else ""), "dev install --only codex")
+    ok, detail, bad = codex_plugins_verdict(answer, ext.effective_plugin_ids("codex"))
+    return ("Codex", "plugins", ok, detail + (f"; missing: {', '.join(bad)}" if bad else ""),
+            "dev install --only codex")
 
 
 def codex_mcp_check(configured: set) -> tuple:
@@ -1429,17 +1559,22 @@ def codex_mcp_check(configured: set) -> tuple:
             (f"; missing {sorted(want - configured)}" if want - configured else ""), "dev install --only codex")
 
 
-def impeccable_codex_check(listed: str) -> tuple:
-    """The `dev doctor` row for impeccable on Codex, which gets it from its plugin: enabled in `codex plugin list`,
-    when the effective set (the team's, then the dev ext overlay) has it."""
+def impeccable_codex_check(answer: CodexPlugins) -> tuple:
+    """The `dev doctor` row for impeccable on Codex, which gets it from its plugin: enabled in Codex's answer, when the
+    effective set (the team's, then the dev ext overlay) has it."""
     from . import ext
     plugin = next((p for p in ext.effective_plugin_ids("codex") if p.split("@")[0] == "impeccable"), None)
     if plugin is None:
         return ("Codex", "impeccable plugin", True, "not in your set: removed or disabled with dev ext",
                 "dev ext ls impeccable")
-    ok = any(ln.startswith(plugin + " ") and "installed, enabled" in ln for ln in (listed or "").splitlines())
-    return ("Codex", "impeccable plugin", ok, f"{plugin} enabled" if ok else f"{plugin} not enabled in `codex plugin "
-            f"list`", "dev install --only codex")
+    ok, detail, _ = codex_plugins_verdict(answer, [plugin])
+    if ok is True:
+        detail = f"{plugin} enabled"
+    elif ok is False:
+        detail = f"{plugin} not enabled in `codex plugin list`"
+    elif not answer.problem:
+        detail = f"{plugin} not checked: remote catalog unreachable"
+    return ("Codex", "impeccable plugin", ok, detail, "dev install --only codex")
 
 
 def local_skills(home: Path) -> dict:
@@ -2019,16 +2154,17 @@ def setup_codex():
         if not row:
             rc, out, err = sh(["codex", "plugin", "marketplace", "add", src], timeout=180)
             done(f"marketplace {name} added") if rc == 0 else fail(f"marketplace {name}: {(err or out)[-200:]}")
-    _, listed, _ = sh(["codex", "plugin", "list"], timeout=120)
-    for p in plugins["plugins"]:
-        line = next((ln for ln in listed.splitlines() if ln.startswith(p + " ")), "")
-        current = p.endswith("@firefly-devkit") and core.VERSION in line
-        if "installed, enabled" in line and (current or not p.endswith("@firefly-devkit")):
-            continue
+    add, skipped, why = codex_plugins_to_add(codex_plugin_list("codex"), plugins["plugins"])
+    if why:
+        note(why)
+    for p in add:
         rc, out, err = sh(["codex", "plugin", "add", p], timeout=300)
         done(f"installed {p}") if rc == 0 else fail(f"{p}: {(err or out)[-200:]}")
+    if add:
+        codex_plugin_list.cache_clear()  # the answer is out of date now: a later check in this process asks again
     cache = CODEX_HOME / "plugins" / "cache" / "firefly-devkit" / "devkit"
     if "devkit@firefly-devkit" in plugins["plugins"] and plugin_copy_stale(cache, codex_root / "plugin"):
+        codex_plugin_list.cache_clear()
         sh(["codex", "plugin", "marketplace", "upgrade", "firefly-devkit"], timeout=180)
         sh(["codex", "plugin", "remove", "devkit@firefly-devkit"], timeout=120)
         rc, out, err = sh(["codex", "plugin", "add", "devkit@firefly-devkit"], timeout=300)
@@ -2037,7 +2173,8 @@ def setup_codex():
         else:
             n = len(list((DEVKIT_HOME / "plugin" / "commands").glob("*.md")))
             done(f"devkit plugin reinstalled from this checkout (skills, and {n} commands as skills)")
-    done(f"{len(plugins['plugins'])} plugins installed and enabled")
+    done(f"{len(plugins['plugins']) - len(skipped)} plugins installed and enabled"
+         + (f"; {len(skipped)} not checked" if skipped else ""))
     _extensions("codex")
 
 
@@ -3439,9 +3576,9 @@ def doctor() -> int:
                 check(*codex_mcp_check(set((cfg.get("mcp_servers") or {}).keys())))
         except CodexError as e:
             check("Codex", "app-server", False, str(e), "codex doctor")
-        _, listed, _ = sh(["codex", "plugin", "list"], timeout=120)
-        check(*codex_plugin_check(listed))
-        check(*impeccable_codex_check(listed))
+        answer = codex_plugin_list("codex")  # one answer for both rows (and the extension rows below)
+        check(*codex_plugin_check(answer))
+        check(*impeccable_codex_check(answer))
 
     from . import ext
     for row in app_checks(ext.effective_plugin_ids("codex") if agent_on("codex") else []):

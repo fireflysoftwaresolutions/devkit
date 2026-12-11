@@ -351,7 +351,8 @@ class DoctorVerdictTests(unittest.TestCase):
         self.assertIn("off in your configuration · Lessons: decay, merge: this does not run", line)
 
     # a usage limit reached is no setup fault: the quota row is a warning that names when it resets, it is not
-    # counted as a failed check, and a quota with room left passes
+    # counted as a failed check, and a quota with room left passes. So is a Codex plugin list devkit could not read
+    # (this sandbox's codex answers nothing): a warning, never "0/N enabled"
     def test_a_used_up_quota_is_a_warning_not_a_failure(self):
         status = {"claude": {"name": "Claude Code", "installed": True, "logged_in": True,
                              "quota": {"available": True, "used_percent": 40, "resets_at": time.time() + 3600}},
@@ -360,9 +361,12 @@ class DoctorVerdictTests(unittest.TestCase):
         _, out = run_doctor(provider_status=status)
         self.assertEqual(row(out, "Codex quota").split()[0], "!", out)
         self.assertEqual(row(out, "Claude Code quota").split()[0], "✓", out)
+        codex_plugins = next(line for line in out.splitlines() if "could not read `codex plugin list`" in line)
+        self.assertEqual(codex_plugins.split()[0], "!", out)
         total = sum(1 for line in out.splitlines() if line.strip()[:1] in ("✓", "✗", "!") and "checks passed" not in line)
         failed = sum(1 for line in out.splitlines() if line.strip().startswith("✗") and "checks passed" not in line)
-        self.assertRegex(out, rf"{total - failed - 1}/{total} checks passed · 1 warning")
+        warned = sum(1 for line in out.splitlines() if line.strip().startswith("!"))
+        self.assertRegex(out, rf"{total - failed - warned}/{total} checks passed · {warned} warnings")
 
     # rows of one section reach the doctor at different times (Workspace before and after GitHub): each section's
     # header prints once, with all its rows under it

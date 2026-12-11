@@ -34,7 +34,6 @@ ENGINE = b"\xcf\xfa\xed\xfe made-up engine for the tests\n"
 DIGEST = hashlib.sha256(ENGINE).hexdigest()
 LAUNCHER = "#!/bin/sh\nexec \"$(dirname \"$0\")/bin/$PLATFORM/impeccable\" \"$@\"\n"
 URL = "https://github.com/pbakaus/impeccable/releases/download/engine-v0.1.18/impeccable-darwin-arm64"
-CODEX_LISTED = "impeccable@openai-curated-remote  installed, enabled\nother@x  installed, enabled\n"
 
 
 def make_skill(folder: Path, digest: str = DIGEST) -> Path:
@@ -270,9 +269,14 @@ class DoctorTests(EngineCase):
         self.assertEqual(fix, "dev install --only skills")
 
     def test_the_codex_plugin_row_follows_codex_plugin_list(self):
-        group, name, ok, detail, fix = setup.impeccable_codex_check(CODEX_LISTED)
+        imp = "impeccable@openai-curated-remote"
+
+        def answer(enabled):
+            return setup.CodexPlugins({imp: {"enabled": enabled, "version": "4.13.8", "install_policy": "AVAILABLE",
+                                             "remote": True}})
+        group, name, ok, detail, fix = setup.impeccable_codex_check(answer(True))
         self.assertEqual((group, name, ok), ("Codex", "impeccable plugin", True))
-        _, _, ok, detail, fix = setup.impeccable_codex_check("impeccable@openai-curated-remote  installed, disabled\n")
+        _, _, ok, detail, fix = setup.impeccable_codex_check(answer(False))
         self.assertFalse(ok)
         self.assertIn("not enabled", detail)
         self.assertEqual(fix, "dev install --only codex")

@@ -1,0 +1,9 @@
+Marketplace `openai-primary-runtime`
+/Users/someone/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime/.agents/plugins/marketplace.json
+
+PLUGIN                                   STATUS              VERSION        SOURCE
+visualize@openai-bundled             installed, enabled  1.0.114        /Users/someone/.codex/.tmp/bundled-marketplaces/openai-bundled/plugins/visualize
+devkit@firefly-devkit  installed, enabled  26.11.28  /Users/someone/.local/share/devkit/codex-marketplace/plugin
+codex-security@openai-curated-remote                                          installed, enabled  0.1.34                                              Plugin_1e648473be9c8191a91ac3947151af55
+impeccable@openai-curated-remote                                              installed, enabled  4.13.8                                              plugins_6a5028ae047081918e3dfde753112690
+superpowers@openai-curated-remote                                             installed, enabled  7.0.1                                               plugins~Plugin_60aea7460bd4819199fd97a9553a5e12

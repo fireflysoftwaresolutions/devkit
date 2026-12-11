@@ -1611,8 +1611,10 @@ class DoctorEffectiveSetTests(unittest.TestCase):
                                                     for p in ids if p not in skip)
 
     @staticmethod
-    def codex_listing(ids, skip=()):
-        return "".join(f"{p}  installed, enabled\n" for p in ids if p not in skip)
+    def codex_enabled_answer(ids, skip=()):
+        """Codex's answer (setup.codex_plugin_list) with each of `ids` but `skip` installed and enabled."""
+        return setup.CodexPlugins({p: {"enabled": True, "version": "1.0.0", "install_policy": "AVAILABLE",
+                                       "remote": False} for p in ids if p not in skip})
 
     def test_a_plugin_the_developer_disabled_is_green(self):
         team = setup.load_conf("claude/plugins.json")["plugins"]
@@ -1635,7 +1637,7 @@ class DoctorEffectiveSetTests(unittest.TestCase):
         add = {"kind": "mcp", "name": "kid-docs", "url": "https://docs.example.com/mcp", "license": "MIT", "why": "w",
                "agents": ["codex"]}
         with self.overlay({"remove": [f"plugin:codex:{sec}", "mcp:codex:angular-cli"], "add": [add]}):
-            _, _, pok, pdetail, _ = setup.codex_plugin_check(self.codex_listing(team, skip={sec}))
+            _, _, pok, pdetail, _ = setup.codex_plugin_check(self.codex_enabled_answer(team, skip={sec}))
             _, _, mok, mdetail, _ = setup.codex_mcp_check({"chrome-devtools"})
         self.assertTrue(pok, pdetail)
         self.assertFalse(mok)

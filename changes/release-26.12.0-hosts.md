@@ -5,3 +5,8 @@
   showed `devkit extension None`. devkit now reads the version Desktop unpacked, and the extension is
   current when its hash matches this devkit version's own bundle; an install of the same version from
   another build says which bundle it differs from. Older Desktop builds still work.
+- `dev doctor` and `dev install` read Codex's plugins from `codex plugin list --json`, asked once per
+  Codex binary with a 60-second limit. A list devkit could not read is a warning that says so, never
+  `0/4 enabled`, and a doctor run no longer waits twice for the same answer. When Codex cannot reach
+  its remote plugin catalog, devkit reports the remote plugins as not checked instead of
+  missing, and `dev install` does not try to add them. Codex builds without `--json` are read from their table.
