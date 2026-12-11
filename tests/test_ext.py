@@ -1989,6 +1989,63 @@ class OutsideCatalogTests(unittest.TestCase):
         self.assertIn("codex-security (codex plugin) required, but not installed", ext.drift_text(rows, limit=10))
 
 
+class AccountPluginTests(unittest.TestCase):
+    """Codex installs some remote plugins by default for the ChatGPT account (installPolicy INSTALLED_BY_DEFAULT in
+    `codex plugin list --json`, Codex 0.167.0). devkit records Codex's answer (setup.codex_plugin_list), and observe()
+    calls a plugin the account's only when that answer lists it as installed by default at the version in the cache;
+    anything else under the remote marketplace stays outside devkit."""
+
+    REMOTE = "openai-curated-remote"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.h = dataclasses.replace(make_homes(root), account=root / "state" / "codex-account-plugins.json")
+        answer = json.loads((ROOT / "tests" / "fixtures" / "hosts" / "codex-0.167-plugin-list.json").read_text())
+        self.recorded = {e["pluginId"]: {"version": e["version"], "install_policy": e["installPolicy"]}
+                         for e in answer["installed"] if e["source"]["source"] == "remote"}
+
+    def cached(self, name, version):
+        (self.h.codex / "plugins" / "cache" / self.REMOTE / name / version).mkdir(parents=True)
+
+    def record(self, plugins):
+        self.h.account.parent.mkdir(parents=True, exist_ok=True)
+        self.h.account.write_text(json.dumps({"checked_at": 1796976000, "binary": "codex", "plugins": plugins,
+                                              "codex_version": "codex-cli 0.167.0", "remote_unreachable": False}))
+
+    def rows_by_id(self):
+        return {r["id"]: r for r in ext.status(ext.catalog(fixture_team(), {}, set()), ext.observe(self.h))}
+
+    def test_a_plugin_codex_installs_by_default_for_the_account_is_the_agents(self):
+        self.cached("visualize", "1.0.131")
+        self.cached("work-pets", "0.1.6")
+        self.record(self.recorded)
+        by = self.rows_by_id()
+        for name in ("visualize", "work-pets"):
+            with self.subTest(plugin=name):
+                r = by[f"plugin:codex:{name}@{self.REMOTE}"]
+                self.assertEqual((r["layer"], r["why"], r["drift"]),
+                                 ("agent", "installed by default for the ChatGPT account", []))
+        self.assertNotIn(f"plugin:codex:visualize@{self.REMOTE}", ext._lockable("codex", self.h, fixture_team(), {}))
+
+    def test_what_codexs_answer_does_not_vouch_for_stays_outside(self):
+        self.cached("visualize", "1.0.140")  # a version Codex did not list
+        self.cached("kid-extra", "1.0.0")  # listed, but available to install, not installed by default
+        self.cached("dropped", "0.1.0")  # a folder Codex never listed
+        self.record({**self.recorded, f"kid-extra@{self.REMOTE}": {"version": "1.0.0", "install_policy": "AVAILABLE"}})
+        by = self.rows_by_id()
+        for name in ("visualize", "kid-extra", "dropped"):
+            with self.subTest(plugin=name):
+                r = by[f"plugin:codex:{name}@{self.REMOTE}"]
+                self.assertEqual((r["layer"], [d["kind"] for d in r["drift"]]), ("outside", ["not-in-catalog"]))
+
+    def test_without_codexs_answer_no_plugin_is_the_accounts(self):
+        self.cached("visualize", "1.0.131")
+        r = self.rows_by_id()[f"plugin:codex:visualize@{self.REMOTE}"]
+        self.assertEqual(r["layer"], "outside")
+
+
 NODE_REPL = "Contents/Resources/cua_node/bin/node_repl"
 
 

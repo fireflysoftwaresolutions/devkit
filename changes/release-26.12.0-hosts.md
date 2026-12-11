@@ -10,3 +10,8 @@
   `0/4 enabled`, and a doctor run no longer waits twice for the same answer. When Codex cannot reach
   its remote plugin catalog, devkit reports the remote plugins as not checked instead of
   missing, and `dev install` does not try to add them. Codex builds without `--json` are read from their table.
+- `dev doctor` no longer fails "installed extensions in the catalog" on the Codex plugins the
+  ChatGPT account installs by default (`plugin-management`, `work-pets`, `visualize`). devkit records
+  Codex's own answer and lists such a plugin as installed by default for the ChatGPT account when
+  Codex installed it by default at the version in its cache; any other plugin there stays outside
+  devkit.

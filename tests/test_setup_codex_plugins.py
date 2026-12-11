@@ -150,6 +150,37 @@ class DoctorRowTests(CodexCase):
         self.assertIn("not checked: remote catalog unreachable", app[3])
 
 
+class AccountRecordTests(CodexCase):
+    """The remote part of each answer devkit read is recorded (ext.account_file), so observe(), which runs in hooks
+    and starts no process, can tell the plugins Codex installs for the account from plugins installed outside."""
+
+    def recorded(self) -> dict:
+        import json
+        return json.loads((self.state / "codex-account-plugins.json").read_text())
+
+    def test_an_answer_it_read_is_recorded_with_its_remote_plugins_only(self):
+        setup.codex_plugin_list(self.fake_codex(ONLINE.read_text()))
+        rec = self.recorded()
+        self.assertEqual((rec["codex_version"], rec["remote_unreachable"]), ("codex-cli 0.167.0", False))
+        self.assertEqual(sorted(rec["plugins"]), sorted(f"{n}@openai-curated-remote" for n in (
+            "codex-security", "impeccable", "superpowers", "plugin-management", "work-pets", "visualize")))
+        self.assertEqual(rec["plugins"]["work-pets@openai-curated-remote"],
+                         {"version": "0.1.6", "install_policy": "INSTALLED_BY_DEFAULT"})
+
+    def test_an_unreachable_catalog_keeps_the_remote_plugins_recorded_before(self):
+        setup.codex_plugin_list(self.fake_codex(ONLINE.read_text()))
+        before = self.recorded()["plugins"]
+        setup.codex_plugin_list.cache_clear()
+        setup.codex_plugin_list(self.fake_codex(OFFLINE.read_text(), OFFLINE_ERR.read_text()))
+        rec = self.recorded()
+        self.assertEqual((rec["plugins"], rec["remote_unreachable"]), (before, True))
+
+    def test_a_list_it_could_not_read_records_nothing(self):
+        with mock.patch.object(setup, "CODEX_LIST_TIMEOUT", 0.5):
+            setup.codex_plugin_list(self.fake_codex(hang=True))
+        self.assertFalse((self.state / "codex-account-plugins.json").exists())
+
+
 class InstallStepTests(CodexCase):
     def test_install_adds_only_what_codex_lacks_and_devkit_only_at_this_exact_version(self):
         answer = setup.codex_plugin_list(self.fake_codex(ONLINE.read_text().replace('"26.11.28"', '"26.11.280"')))

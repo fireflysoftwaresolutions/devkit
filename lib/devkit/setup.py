@@ -1497,7 +1497,14 @@ def codex_plugin_list(binary: str = "codex") -> CodexPlugins:
     plugins = _codex_json_plugins(doc)
     if plugins is None:
         return CodexPlugins({}, "its answer has no installed list")
-    return CodexPlugins(plugins, None, bool(CODEX_REMOTE_DOWN.search(err or "")))
+    answer = CodexPlugins(plugins, None, bool(CODEX_REMOTE_DOWN.search(err or "")))
+    try:  # its remote part, for ext.observe(), which runs in hooks and starts no process
+        from . import ext
+        _, version, _ = sh([str(binary), "--version"], timeout=10)
+        ext.record_codex_account(str(binary), version.strip(), plugins, answer.remote_unreachable)
+    except OSError:
+        pass  # the record lets the hooks name the account's plugins; this answer still serves its caller
+    return answer
 
 
 def _codex_not_checked(answer: CodexPlugins, pid: str) -> bool:

@@ -73,16 +73,46 @@ class Homes:
     skills_share: Path
     claude_json: Path
     apps: tuple = (Path("/Applications/ChatGPT.app"), Path("/Applications/Codex.app"))  # the Codex app
+    account: Path = None  # Codex's last answer about its remote plugins (record_codex_account); None: not read
 
 
 def homes() -> Homes:
     return Homes(claude=core.CLAUDE_HOME, codex=core.CODEX_HOME, agents_skills=core.AGENTS_HOME / "skills",
                  skills_share=core.HOME / ".local" / "share" / "devkit" / "skills",
-                 claude_json=core.HOME / ".claude.json")
+                 claude_json=core.HOME / ".claude.json", account=account_file())
 
 
 def lock_file() -> Path:
     return core.STATE / "ext-lock.json"
+
+
+ACCOUNT_FILE = "codex-account-plugins.json"
+INSTALLED_BY_DEFAULT = "INSTALLED_BY_DEFAULT"  # Codex's installPolicy for a plugin it installs for the account
+
+
+def account_file() -> Path:
+    """Codex's last answer about its remote plugins, next to the lock: what observe() reads, so a hook starts no
+    process."""
+    return core.STATE / ACCOUNT_FILE
+
+
+def record_codex_account(binary: str, codex_version: str, plugins: dict, remote_unreachable: bool,
+                         path: Path = None) -> None:
+    """Record the remote part of one Codex answer (setup.codex_plugin_list: {pluginId: {"version", "install_policy",
+    "remote", …}}), written whole to a temporary file and renamed into place. An answer from a Codex that could not
+    reach its remote catalog has no remote part, so the plugins recorded before are kept and the record says so."""
+    path = Path(path or account_file())
+    remote = {pid: {"version": str(p.get("version") or ""), "install_policy": str(p.get("install_policy") or "")}
+              for pid, p in plugins.items() if p.get("remote")}
+    if remote_unreachable:
+        before = _read_json(path)
+        remote = before.get("plugins") if isinstance(before, dict) and isinstance(before.get("plugins"), dict) else {}
+    doc = {"checked_at": int(time.time()), "binary": str(binary), "codex_version": codex_version,
+           "remote_unreachable": bool(remote_unreachable), "plugins": remote}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}")
+    tmp.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+    os.replace(tmp, path)
 
 
 # --------------------------------------------------------------------------- the catalog
@@ -569,6 +599,8 @@ def observe(h: Homes = None) -> dict:
     except (OSError, UnicodeDecodeError):
         text = ""
     toml = _toml_sections(text)
+    account = _read_json(h.account) if h.account else None
+    remote = account.get("plugins") if isinstance(account, dict) and isinstance(account.get("plugins"), dict) else {}
     cache = h.codex / "plugins" / "cache"
     if cache.is_dir():
         for market in sorted(p for p in cache.iterdir() if p.is_dir()):
@@ -586,6 +618,12 @@ def observe(h: Homes = None) -> dict:
                     # the app copies its bundled plugin into the cache, so a copy of the bundle's files vouches
                     # for itself; one the app rewrote, or anyone changed, only once dev install recorded it
                     o["app"] = "bundle" if _bundle_copy(h.apps, plug.name, plug / versions[-1]) else "record"
+                said = remote.get(pid)
+                if isinstance(said, dict):  # Codex itself listed it as a remote plugin
+                    o["remote"], o["remote_checked"] = True, not account.get("remote_unreachable")
+                    if "app" not in o and said.get("install_policy") == INSTALLED_BY_DEFAULT and \
+                            said.get("version") == versions[-1]:
+                        o["app"] = "account"  # installed by default for the account, at the version Codex listed
                 out[plugin_id("codex", pid)] = o
     servers, loose = codex_mcp_servers(text)
     for name, entry in servers.items():
@@ -862,7 +900,10 @@ def status(cat: list, observed: dict, lock: dict = None, project: dict = None, r
         if kind not in OUTSIDE_DETAIL or (kind == "skill" and not o.get("unmanaged")):
             continue  # a managed skill of a group this Mac does not install: the skills step's business
         app, lk = (o.get("app") if agent == "codex" else ""), lock.get(rid)
-        if app == "bundle" or (app and lk):  # what the bundle's own files or dev install's record vouch for
+        if app == "account":  # Codex's own answer vouches for it; Codex keeps it current, so no record is needed
+            rows.append(_extra_row(rid, "agent", "installed by default for the ChatGPT account", STATE_WORD[kind], o,
+                                   o.get("enabled") is not False, []))
+        elif app == "bundle" or (app and lk):  # what the bundle's own files or dev install's record vouch for
             rows.append(_extra_row(rid, "agent", f"ships with the {agent} app", STATE_WORD[kind], o,
                                    o.get("enabled") is not False, _app_drift(o, lk)))
         else:
@@ -1268,8 +1309,8 @@ def _lockable(agent: str, h: Homes = None, t: dict = None, user: dict = None, on
     out = {e.id: obs[e.id] for e in cat if e.agent == agent and e.pin_kind == "observed"
            and (obs.get(e.id) or {}).get("installed")}
     listed = {e.id for e in cat}
-    out.update({rid: o for rid, o in obs.items() if o.get("app") and o.get("installed") and rid not in listed
-                and rid.split(":")[1:2] == [agent]})
+    out.update({rid: o for rid, o in obs.items() if o.get("app") in ("bundle", "record") and o.get("installed")
+                and rid not in listed and rid.split(":")[1:2] == [agent]})  # account: Codex's answer vouches
     return {k: v for k, v in out.items() if only is None or k in only}
 
 
