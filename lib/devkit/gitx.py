@@ -1065,16 +1065,19 @@ def branch_rows(c, offline=False, prs=None) -> list:
     return rows
 
 
-def _clean_reason(c, r, default, prs=None):
+def _clean_reason(c, r, default, prs=None, named=()):
     """(why branch `r` may be deleted, None, True) or (None, why it is kept, merged). Merged is the merge test of
     `dev branch prune` (branches.merge_test): its tip is in the base, its merged pull request from this repository had
-    its tip, or every commit has an equivalent in the base. prs: the repository's pull requests (None: no PR test)."""
+    its tip, or every commit has an equivalent in the base. prs: the repository's pull requests (None: no PR test).
+    named: the branches the delivery policy names (branches.policy_branches), which are long-lived."""
     from . import branches
     m = branches.merge_test(c.top, r["name"], r["base"], prs=prs) if r["name"] != default else {"merged": False}
     if r["current"]:
         return None, "current branch", m["merged"]
     if r["name"] in (default,) or r["name"] in gitrules.PERMANENT_BRANCHES:
         return None, "permanent branch", m["merged"]
+    if r["name"] in named:
+        return None, "a long-lived branch of the delivery policy", m["merged"]
     if r["worktree"]:
         return None, f"checked out in {core.tilde(r['worktree'])}", m["merged"]
     if m["merged"]:
@@ -1095,9 +1098,11 @@ def _branch_clean(c, a) -> int:
         _fetch(c)
     prs = None if a.offline else _prs(c)  # read once: the rows and the merge test share them
     rows = branch_rows(c, prs=prs or [])
+    from . import branches
+    named = branches.policy_branches(c.top)
     drop, keep = [], []
     for r in rows:
-        why, kept, merged = _clean_reason(c, r, c.default, prs)
+        why, kept, merged = _clean_reason(c, r, c.default, prs, named)
         if why:
             drop.append((r["name"], why))
         elif kept and (r["gone"] or merged or (r.get("pr") or {}).get("state") == "merged"):

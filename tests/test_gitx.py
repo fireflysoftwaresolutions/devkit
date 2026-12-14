@@ -383,6 +383,23 @@ class BranchTests(unittest.TestCase):
             self.assertNotIn("fix/picked", git(s.repo, "branch", "--format=%(refname:short)").split())
             self.assertIn("fix/picked  merged by content: 1 commit has an equivalent in origin/main", out)
 
+    # A long-lived branch the delivery policy names (a staging branch of its release flow) is never deleted, merged
+    # or not, as develop is not
+    def test_clean_keeps_a_branch_the_delivery_policy_names(self):
+        with Sandbox() as s:
+            policy = delivery.policy_path(delivery.scope_for(s.repo))
+            policy.parent.mkdir(parents=True, exist_ok=True)
+            policy.write_text(json.dumps({"branch_model": "trunk", "release_flow": "feat/* → staging → main"}))
+            s.branch("staging")
+            s.commit("feat: stage the thing")
+            git(s.repo, "switch", "-q", "main")
+            git(s.repo, "merge", "-q", "--ff-only", "staging")
+            git(s.repo, "push", "-q", "origin", "main")
+            rc, out, err = dev("branch", "clean", "--offline", "--json")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(out), {"delete": [], "keep": [
+                {"branch": "staging", "why": "a long-lived branch of the delivery policy"}], "applied": False})
+
     def test_clean_offline_finds_a_branch_merged_by_content_without_github(self):
         with Sandbox() as s:
             s.branch("fix/picked")
