@@ -2,17 +2,24 @@
 # SPDX-License-Identifier: Apache-2.0
 # Who runs a call, on the process shapes the hosts really have. Claude Desktop's Code tab runs Claude Code from a
 # program path with a space in it (…/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/
-# claude), and `ps` prints a process's arguments joined by spaces, so that path is several words. devkit must still
-# read the agent there: the PreToolUse hook pins each call's token to the agent process it finds, and a call whose
-# agent it cannot find names nobody for a state change (caller.token-unpinned). The sessions run in agent hosts of
-# their own, with real processes (tests/test_acceptance_crew_sessions.py).
+# claude), and `ps` prints a process's arguments joined by spaces, so that path is several words. devkit reads a
+# process's program from the kernel (its argument list whole, the path it was started from, its executable), never by
+# trying words of its command line on disk: the PreToolUse hook pins each call's token to the agent process it finds,
+# and the nested-session rule needs every agent above a session, so a parent devkit cannot read counts as one there.
+# The sessions run in agent hosts of their own, with real processes (tests/test_acceptance_crew_sessions.py).
 # Tests carry comments, not docstrings (`dev test prove` leaves out tests with one).
 # Run: python3 -m unittest tests.test_identity_hosts -v (and with /usr/bin/python3, for Python 3.9)
+import json
 import os
+import shutil
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
@@ -21,7 +28,8 @@ import _hermetic  # noqa: E402
 _hermetic.activate()
 sys.path.insert(0, str(ROOT / "lib"))
 
-from devkit import core  # noqa: E402
+from devkit import approvals, core  # noqa: E402
+from devkit import progress as pg  # noqa: E402
 from test_acceptance_crew_sessions import S1, Crew, Host, Session  # noqa: E402
 from test_pre_tool_hook import TANK as TANK_ID, PreToolCase  # noqa: E402
 
@@ -30,6 +38,10 @@ DESKTOP = Path("Library", "Application Support", "Claude", "claude-code-fixed", 
                "claude")
 DESKTOP_ARGS = ("--output-format stream-json --verbose --input-format stream-json --effort=high "
                 "--model=claude-opus-5-5 --permission-prompt-tool=stdio")
+# Claude Desktop's own executable and its helpers' (below a test's folder: a test never starts the real ones)
+APP = Path("Applications", "Claude.app", "Contents", "MacOS", "Claude")
+HELPER = Path("Applications", "Claude.app", "Contents", "Frameworks", "Claude Helper.app", "Contents", "MacOS",
+              "Claude Helper")
 MEMBER = "a5f247ce6e1693117"  # a crew member's agent id, as Claude Code gives it
 
 
@@ -40,38 +52,81 @@ def executable(path: Path) -> Path:
     return path
 
 
+def plant_first_word(path: Path):
+    # an empty file where the program path's first word, read alone, would be (…/Library/Application)
+    first = Path(str(path).split(" ", 1)[0])
+    first.parent.mkdir(parents=True, exist_ok=True)
+    first.write_text("")
+
+
+def started(test, argv, executable_="/bin/bash") -> int:
+    # a process whose argument list, argv[0] included, is `argv`, running `executable_`; ended with the test
+    p = subprocess.Popen(argv, executable=executable_, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+
+    def end():
+        if p.poll() is None:
+            p.kill()
+        p.wait()
+    test.addCleanup(end)
+    return p.pid
+
+
+def line_of(pid) -> str:
+    return subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+
+
 class AgentProgramTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(dir=_hermetic.home_base())  # a system temporary folder (tests/_sandbox.py)
         self.addCleanup(tmp.cleanup)
         self.root = Path(os.path.realpath(tmp.name))
 
-    def test_a_program_path_with_spaces_is_read_whole_as_the_agent(self):
-        desktop = executable(self.root / DESKTOP)
-        versions = executable(self.root / "Ana Maria" / ".local" / "share" / "claude" / "versions" / "2.1.346")
-        node = executable(self.root / "Ana Maria" / ".nvm" / "versions" / "node" / "v24.1.0" / "bin" / "node")
-        npx = self.root / "Ana Maria" / ".npm" / "_npx" / "9f" / "node_modules" / ".bin" / "codex"
-        for line in (f"{desktop} {DESKTOP_ARGS}",  # the Code tab
-                     f"{versions} --resume",  # a terminal claude in a home folder with a space
-                     f"{node} {npx} exec review"):  # an npx codex there
-            with self.subTest(line=line[len(str(self.root)):][:60]):
-                self.assertTrue(core.is_agent_process(line))
+    # the Code tab and a terminal claude in a home folder with a space: each program path is read whole, from the
+    # kernel, and an empty file planted at the path's first word changes nothing
+    def test_a_program_path_with_spaces_is_read_whole_from_the_kernel(self):
+        for program in (self.root / DESKTOP, self.root / "Ana Maria" / ".local" / "share" / "claude" / "versions" /
+                        "2.1.346"):
+            with self.subTest(program=str(program)[len(str(self.root)):]):
+                plant_first_word(program)
+                pid = started(self, [str(program), "-c", "sleep 30; :", *DESKTOP_ARGS.split()])
+                self.assertTrue(core.is_agent_process(line_of(pid), pid))
 
-    def test_the_rest_of_a_command_line_is_never_read_as_its_program(self):
-        python = executable(self.root / "bin" / "python3")
-        desktop = executable(self.root / DESKTOP)
-        missing = self.root / "gone" / "python3"
-        for line in (f"{python} tools/claude",  # an existing program runs a script named claude
-                     f"{python} {self.root}/Library/Application Support/Claude/x/claude",
-                     # Claude Desktop's helper that starts the Code tab: the agent's path is its argument
-                     f"/Applications/Claude.app/Contents/Helpers/disclaimer --pgroup -- {desktop} {DESKTOP_ARGS}",
-                     f"{missing} -c x/claude",  # an option ends a program path
-                     f"{self.root}/Library/Application Support/Claude/old/claude {DESKTOP_ARGS}"):  # no such file
-            with self.subTest(line=line[len(str(self.root)):][:60]):
-                self.assertFalse(core.is_agent_process(line))
-        # the first word alone still decides when it names an agent, as before
-        self.assertTrue(core.is_agent_process(f"{self.root}/no-such/claude --resume"))
-        self.assertTrue(core.is_agent_process(f"{desktop} {DESKTOP_ARGS}"))
+    # Claude Desktop's helper processes are no agents, though the first word of their path ends in Claude
+    def test_claude_desktops_helper_processes_are_no_agents(self):
+        for program in (HELPER, Path(str(HELPER).replace("Claude Helper", "Claude Helper (Plugin)"))):
+            with self.subTest(program=program.name):
+                pid = started(self, [str(self.root / program), "-c", "sleep 30; :", "--type=gpu-process"])
+                self.assertFalse(core.is_agent_process(line_of(pid), pid))
+
+    # an agent whose program file was deleted or replaced while it runs (an update) is still an agent
+    @unittest.skipUnless(shutil.which("cc"), "needs a C compiler for a program of its own")
+    def test_an_agent_whose_program_file_was_deleted_is_still_an_agent(self):
+        source = self.root / "sleeper.c"
+        source.write_text('#include <unistd.h>\nint main(void) { write(1, "r", 1); sleep(30); return 0; }\n')
+        program = self.root / "App Support" / "claude.app" / "Contents" / "MacOS" / "claude"
+        program.parent.mkdir(parents=True)
+        subprocess.run(["cc", "-o", str(program), str(source)], check=True, capture_output=True)
+        p = subprocess.Popen([str(program)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
+        self.assertEqual(p.stdout.read(1), b"r")  # it runs its own code: macOS ends one whose file goes while it loads
+        pid = p.pid
+        program.unlink()
+        line = line_of(pid)
+        self.assertTrue(core.is_agent_process(line, pid), (line, core.proc_args(pid), core.exe_path(pid)))
+
+    # a process devkit cannot read from the kernel, whose program path may have spaces, is unknown: never an agent
+    # for a call's identity, and one a nested session's check counts (core.agent_process None); a command line read
+    # alone keeps its first word
+    def test_a_program_devkit_cannot_read_from_the_kernel_is_unknown(self):
+        gone = subprocess.Popen(["/bin/sleep", "0"])
+        gone.wait()
+        line = f"{self.root / DESKTOP} {DESKTOP_ARGS}"
+        self.assertIsNone(core.agent_process(line, gone.pid))
+        self.assertFalse(core.is_agent_process(line, gone.pid))
+        self.assertFalse(core.agent_process("bash -c 'sleep 1'", gone.pid))
+        self.assertTrue(core.is_agent_process("claude --resume"))
+        self.assertFalse(core.is_agent_process(line))
 
 
 class DesktopCodeTabTests(Crew):
@@ -103,6 +158,89 @@ class DesktopCodeTabTests(Crew):
         self.assertEqual(s.step_state("api"), "done")
         self.assertEqual([d.get("question") for d in s.run_doc().get("decisions") or []], ["Which export format?"])
         self.assertEqual(self.audit("caller.token-unpinned"), [])
+
+    # a crew member's shell in session `s` starts `claude -p`; with exec_ the shell replaces itself with it -> its pid
+    def nested_claude(self, s, exec_=False) -> int:
+        cmd = "exec -a claude /bin/sleep 20" if exec_ else "(exec -a claude /bin/sleep 20); :"
+        rid = s.host.send(["/bin/bash", "-c", cmd], s.repo)
+        host, end, found = self.hosts["desktop"].proc.pid, time.time() + 15, None
+        while found is None and time.time() < end:
+            procs = pg._ps()
+            for pid, (_, args) in procs.items():
+                at, seen = pid, 0
+                while args == "claude 20" and at in procs and at != host and seen < 8:
+                    at, seen = procs[at][0], seen + 1
+                if args == "claude 20" and at == host:
+                    found = pid
+            time.sleep(0.05)
+        self.assertIsNotNone(found, "the member's claude -p did not start")
+
+        def end_it():
+            try:
+                os.kill(found, signal.SIGKILL)
+            except OSError:
+                pass
+            s.host.wait(rid)
+        self.addCleanup(end_it)
+        return found
+
+    # does the session of agent process `pid` read as nested, with the Mac's session records?
+    def reads_nested(self, pid) -> bool:
+        rec = {"agent": "claude", "session": "nested-1", "pid": pid, "pid_start": approvals.pid_start(pid),
+               "surface": "cli"}
+        sessions = self.state / "sessions"
+        (sessions / "claude-nested-1.json").write_text(json.dumps(rec))
+        with mock.patch.object(pg, "SESSIONS", sessions):
+            return pg.nested(rec)
+
+    # an empty file planted at the first word of the Code tab's program path changes nothing: the tech lead still
+    # changes the run, and a `claude -p` a crew member's shell starts reads as nested (its prompts are no developer's)
+    def test_a_file_planted_at_the_program_paths_first_word_changes_nothing(self):
+        plant_first_word(self.home / DESKTOP)
+        s = self.desktop()
+        s.ok("progress", "start", "Invoice export", "--plan", "api=30m [backend]")
+        self.assertTrue(self.reads_nested(self.nested_claude(s)))
+
+    # a Code-tab session recorded before devkit read the tab's program path holds the app's pid; at its next prompt,
+    # or at the next shell call in it, it claims its own process again, so a `claude -p` that a member's shell
+    # exec'd below it reads as nested
+    def test_an_execd_nested_claude_below_an_old_style_record_is_nested(self):
+        s = self.desktop()
+        app = started(self, [str(self.home / APP), "30"], "/bin/sleep")
+        record = self.state / "sessions" / f"claude-{s.sid}.json"
+        for heal in ("prompt", "shell call"):
+            with self.subTest(heal=heal):
+                doc = json.loads(record.read_text())
+                doc.update(pid=app, pid_start=approvals.pid_start(app))  # the record as an older devkit left it
+                record.write_text(json.dumps(doc))
+                if heal == "prompt":
+                    s.prompt("Go on with the export")
+                else:
+                    s.begin("exec claude -p 'review the diff'", member=MEMBER, member_type="devkit:tank")
+                self.assertEqual(json.loads(record.read_text()).get("pid"), self.hosts["desktop"].proc.pid)
+                self.assertTrue(self.reads_nested(self.nested_claude(s, exec_=True)))
+
+    # a record names its process by pid and start time: one whose start time is another process's (an ended session
+    # whose pid the Code tab's Claude Code took) makes no session below it nested, while the right one does
+    def test_a_record_whose_process_started_at_another_time_is_no_parent(self):
+        s = self.desktop()
+        child = self.nested_claude(s)
+        record = self.state / "sessions" / f"claude-{s.sid}.json"
+        doc = json.loads(record.read_text())
+        self.assertTrue(self.reads_nested(child))
+        record.write_text(json.dumps(dict(doc, pid_start="Thu Jan  1 00:00:00 2026")))
+        self.assertFalse(self.reads_nested(child))
+
+    # a record that a newer session id of the same conversation superseded (a compaction) gave its process up: a
+    # shell call that still names the older id claims nothing back
+    def test_a_superseded_record_claims_no_process_at_a_shell_call(self):
+        s = self.desktop()
+        record = self.state / "sessions" / f"claude-{s.sid}.json"
+        doc = json.loads(record.read_text())
+        doc.update(pid_superseded=doc.pop("pid"), superseded_by="c0ffee00-1234-4abc-8def-00112233aa99")
+        record.write_text(json.dumps(doc))
+        s.begin("git status --short", member=MEMBER, member_type="devkit:tank")
+        self.assertNotIn("pid", json.loads(record.read_text()))
 
 
 class MemberWaitTests(PreToolCase):

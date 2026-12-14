@@ -486,15 +486,18 @@ def _register_session(agent: str, sid: str, cwd: str, data: dict = None) -> Path
     return f
 
 
-def _claim_process(agent: str, sid: str, f: Path):
+def _claim_process(agent: str, sid: str, f: Path, pid=None):
     """Record the agent process this session runs in (pid, pid_start), on every way a session registers: SessionStart,
     or the first prompt of a session that had none (Claude Code gives a running conversation a new session id after a
-    compaction). A `dev` command below that process then finds this session by its parents (progress.resolve_session).
-    An older Claude Code record that holds the same process is kept, marked superseded_by this session, and gives the
-    pid up (pid_superseded): one Claude Code process runs one conversation, and its shells still name the older id
-    in DEVKIT_SESSION. Codex runs several threads in one process, so its records keep their pids."""
+    compaction), and again whenever the record names another process than the one running the session (_heal_process).
+    A `dev` command below that process then finds this session by its parents (progress.resolve_session), and a
+    session an agent starts below it reads as nested (progress.nested). `pid`: that process, when the caller read it
+    already (default: the nearest agent above this hook, progress.agent_pid). An older Claude Code record that holds
+    the same process is kept, marked superseded_by this session, and gives the pid up (pid_superseded): one Claude
+    Code process runs one conversation, and its shells still name the older id in DEVKIT_SESSION. Codex runs several
+    threads in one process, so its records keep their pids."""
     from . import approvals, progress
-    pid = progress.agent_pid()
+    pid = pid or progress.agent_pid()
     if not pid:
         return
     rec = state.read(f) or {}
@@ -1982,6 +1985,25 @@ def _stamped_token(agent: str, data: dict, new, token: str, digest: str):
         _token_skipped(agent, data, "the session record is busy")
         return None
     return tokened
+
+
+def _heal_process(agent: str, data: dict):
+    """A Claude Code shell call whose agent process (its ledger entry's agent_pid, kept only when that agent started
+    this hook) is not the one its session's record names claims it again for the session (_claim_process): a record
+    an older devkit made in Claude Desktop's Code tab names Claude.app, the parent of every Code-tab session, so a
+    `claude -p` a member's shell starts below the session's own process would not read as nested until the session's
+    next prompt. Only a process the kernel names as the nearest agent above this hook (progress.agent_pid, read on a
+    mismatch only) is claimed. A record a newer session id of the same conversation superseded (a compaction) claims
+    nothing."""
+    from . import progress
+    sid = str(data.get("session_id") or "")
+    owner = progress.call_entry(data).get("agent_pid")
+    if agent != "claude" or not sid or not isinstance(owner, int):
+        return
+    f = _session_file(agent, sid)
+    rec = (state.read(f) or {}) if f.exists() else {}
+    if rec and rec.get("pid") != owner and not rec.get("superseded_by") and progress.agent_pid() == owner:
+        _claim_process(agent, sid, f, owner)
 
 
 def _text_pinnable(agent: str, data: dict) -> bool:
@@ -3703,6 +3725,11 @@ def _pre_tool(agent: str, data: dict):
         except Exception as e:  # the call goes out without its token, never without its route, advice and lessons
             _log(f"pre-tool token {agent}: {traceback.format_exc()[-300:]}")
             _token_skipped(agent, data, f"stamping it failed ({type(e).__name__}: {e}): it goes out without it")
+    if tool in SHELL_TOOLS:
+        try:
+            _heal_process(agent, data)
+        except Exception as e:
+            _swallowed("pre-tool", e)
     if routed or stamped or final:
         if not routed:  # a call that only gains who runs it records what every other call records
             try:
@@ -3980,8 +4007,9 @@ def prompt(agent: str):
                                    if x))
         _session_lessons_shown(data, _SEEN.pop(cwd, {}))
         _log(f"prompt {agent}: session {sid[:12]} had no SessionStart; devkit context injected")
-    elif sid and agent == "claude" and not (state.read(_session_file(agent, sid)) or {}).get("pid"):
-        try:  # a record an earlier prompt made without its process
+    elif sid and agent == "claude":
+        try:  # the record names the process running the session: one an earlier prompt made names none, and one an
+            # older devkit made in Claude Desktop's Code tab names Claude.app, the parent of every Code-tab session
             _claim_process(agent, sid, _session_file(agent, sid))
         except Exception:
             _log(f"prompt pid {agent}: {traceback.format_exc()[-300:]}")
