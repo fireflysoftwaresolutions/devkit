@@ -941,8 +941,17 @@ def setup_handoff():
             if rc == 0:
                 core.git(HANDOFF, "fetch", "-q", "origin", timeout=120)
                 core.git(HANDOFF, "reset", "-q", "--soft", "origin/main")
-            core.git(HANDOFF, "add", "-A")
-            core.git(HANDOFF, "commit", "-q", "-m", "Initialise handoff repository")
+            from . import cli, work
+            # the handoff's one committer, as every dev sync: a team policy file no Mac could load and a file over the
+            # size a handoff file may have stay out, on this Mac
+            with work._repo_lock() as free:
+                if free:
+                    st = cli._push_state(HANDOFF)
+                    cli._commit_handoff(HANDOFF, st, quiet=False)
+                    cli._save_push_state(st)
+                else:
+                    fail("another devkit process kept the handoff repository busy, so nothing was committed; "
+                         "dev sync commits and pushes it")
             rc3, _, err = core.git(HANDOFF, "push", "-q", "-u", "origin", "main", timeout=120)
             done("initialised and pushed") if rc3 == 0 else fail(f"push failed: {err}")
     else:
