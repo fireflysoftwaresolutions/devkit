@@ -233,16 +233,39 @@ class DesktopCodeTabTests(Crew):
                 self.assertEqual(json.loads(record.read_text()).get("pid"), self.hosts["desktop"].proc.pid)
                 self.assertTrue(self.reads_nested(self.nested_claude(s, exec_=True)))
 
-    # a record names its process by pid and start time: one whose start time is another process's (an ended session
-    # whose pid the Code tab's Claude Code took) makes no session below it nested, while the right one does
+    # a record names its process by pid and the kernel's start time: one whose start is another process's (an ended
+    # session whose pid the Code tab's Claude Code took) makes no session below it nested, while the right one does,
+    # whatever time zone the process that asks runs in (`ps` prints start times in the caller's TZ); a record that
+    # keeps no kernel start time cannot tell another process from its own, so it counts
     def test_a_record_whose_process_started_at_another_time_is_no_parent(self):
+        import time as clock
         s = self.desktop()
         child = self.nested_claude(s)
         record = self.state / "sessions" / f"claude-{s.sid}.json"
         doc = json.loads(record.read_text())
-        self.assertTrue(self.reads_nested(child))
-        record.write_text(json.dumps(dict(doc, pid_start="Thu Jan  1 00:00:00 2026")))
+        for zone in ("Asia/Tokyo", "UTC"):
+            with self.subTest(zone=zone), mock.patch.dict(os.environ, {"TZ": zone}):
+                clock.tzset()
+                self.assertTrue(self.reads_nested(child))
+        clock.tzset()
+        self.assertIsInstance(doc.get("pid_started"), float)
+        record.write_text(json.dumps(dict(doc, pid_started=doc["pid_started"] - 3600)))
         self.assertFalse(self.reads_nested(child))
+        legacy = {k: v for k, v in doc.items() if k != "pid_started"}
+        record.write_text(json.dumps(dict(legacy, pid_start="Thu Jan  1 00:00:00 2026")))
+        self.assertTrue(self.reads_nested(child))
+
+    # a hook that runs outside the session's agent process, with a time zone of its own, still reads as not below
+    # it: the start time it compares is the kernel's, never a time string `ps` prints in the caller's zone
+    def test_a_hook_outside_the_sessions_agent_is_refused_whatever_its_time_zone(self):
+        from test_acceptance_crew_sessions import HOOK_BOOT
+        s = self.desktop()
+        payload = s.payload("UserPromptSubmit", prompt="Go on", prompt_id="tz-forged")
+        r = subprocess.run([sys.executable, "-I", "-S", "-c", HOOK_BOOT, str(ROOT / "lib"), "prompt", "claude",
+                            str(self.spawns)], input=json.dumps(payload), capture_output=True, text=True,
+                           env=dict(self.env, TZ="Pacific/Kiritimati"), cwd=str(s.repo), timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+        self.assertEqual([a.get("ref", {}).get("session") for a in self.audit("caller.hook-refused")], [s.sid])
 
     # a record another session id superseded (a compaction, or a process of the developer's that forged a session
     # start) takes its process back at the main session's next prompt or shell call: only the live conversation makes

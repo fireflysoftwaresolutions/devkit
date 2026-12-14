@@ -508,9 +508,12 @@ def _claim_process(agent: str, sid: str, f: Path, pid=None, takeover: bool = Fal
         return
     rec = state.read(f) or {}
     start = approvals.pid_start(pid)  # ps, before any lock
-    if rec.get("pid") != pid or rec.get("pid_start") != start or rec.get("superseded_by"):
+    info = core.proc_info(pid)  # the kernel's start time, which no caller's time zone or locale changes
+    started = round(info[1], 3) if info else None
+    if rec.get("pid") != pid or rec.get("pid_start") != start or rec.get("superseded_by") or \
+            (started is not None and rec.get("pid_started") != started):
         def claim(d):
-            d.update(pid=pid, pid_start=start)
+            d.update(pid=pid, pid_start=start, **({"pid_started": started} if started is not None else {}))
             for k in ("pid_superseded", "superseded_by", "superseded_at"):
                 d.pop(k, None)
         state.update(f, claim, create=False)
@@ -5303,7 +5306,7 @@ def _provenance(event: str, agent: str, payload: dict) -> str:
     hook must also run below its session's recorded agent process (pid and start time) when that process still runs
     as recorded: Claude Code starts its hooks itself (the call ledger's launcher_pid is its agent_pid). Codex's
     process tree is not captured yet, so its hooks keep the in-call rule only."""
-    from . import approvals, identity
+    from . import identity
     lineage = core.lineage()
     pin = identity.in_tool_call(lineage)
     if pin:
@@ -5315,9 +5318,34 @@ def _provenance(event: str, agent: str, payload: dict) -> str:
     pid = rec.get("pid")
     if not isinstance(pid, int) or isinstance(pid, bool) or pid in {p for p, _ in lineage}:
         return ""
-    if approvals.pid_alive(pid, rec.get("pid_start")) is True:
+    if _runs_as_recorded(rec):
         return f"it does not run below its session's agent process {pid}"
     return ""
+
+
+def _runs_as_recorded(rec: dict) -> bool:
+    """Does the process a session record names still run, the very one it recorded: the kernel's start time
+    (pid_started) when the record keeps one, else the `ps` start time it recorded (pid_start), read with the system's
+    own time zone and locale so a caller's TZ cannot change it."""
+    pid = rec.get("pid")
+    info = core.proc_info(pid)
+    if info is None:
+        return False
+    if isinstance(rec.get("pid_started"), (int, float)) and not isinstance(rec.get("pid_started"), bool):
+        return abs(info[1] - float(rec["pid_started"])) < START_SLACK_S
+    if not rec.get("pid_start"):
+        return True
+    env = {k: v for k, v in os.environ.items() if k != "TZ"}
+    try:
+        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=2,
+                             env=dict(env, LC_ALL="C")).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
+    now = " ".join(out.split())
+    return not now or now == " ".join(str(rec["pid_start"]).split())
+
+
+START_SLACK_S = 0.01  # seconds two readings of one process's kernel start time may differ by (rounding)
 
 
 def _refuse_provenance(event: str, agent: str, payload: dict, why: str):
