@@ -2365,12 +2365,14 @@ def _tell_unqueued(run: dict, s: dict, lanes: list, label: str, now: float):
 def _route_to_lane(run: dict, s: dict, label: str, live: list, now: float):
     """Step `s`, just assigned to `label` or reopened, goes to its member by an intent kept on the step
     (coord.set_intent): bound to one lane when `label` is the launch description of exactly one of the member's
-    lanes, live or ended, or when it is reopened for the live lane that held it (its owner on entry); else to the
-    member, whichever of its lanes claims it first. Then each live lane of the member (`live`: working_agents) that
-    is free claims (_claim_lane), so the step runs now when one is free and its dependencies are done. Otherwise it
-    waits in its intent, which outlives the member's lanes: the lane that frees first, a resume, or a new launch that
-    names it takes it, oldest intent first. A closed step goes to no lane: reopening it gives it back. A blocked step
-    keeps waiting for its decision. Morpheus and the member are told why it waits. -> the lane that took it, or None."""
+    lanes, live or ended (the tech lead is told when it ended: its resume or the member's next launch takes it), or
+    when it is reopened for the live lane that held it (its owner on entry); else to the member, whichever of its lanes
+    claims it first. Then each live lane of the member (`live`: working_agents) that is free claims (_claim_lane), so
+    the step runs now when one is free and its dependencies are done. Otherwise it waits in its intent, which outlives
+    the member's lanes: the lane that frees first, a resume, or a new launch of the member takes it, oldest intent
+    first (_release_ended_lanes, for a step bound to a lane that ended); a follow-up launch, only a step given to its
+    member after it started. A closed step goes to no lane: reopening it gives it back. A blocked step keeps waiting
+    for its decision. Morpheus and the member are told why it waits. -> the lane that took it, or None."""
     from . import crew
     s["assignment_revision"] = (s.get("assignment_revision") or 0) + 1
     agents = run.get("agents") or {}
@@ -2393,7 +2395,18 @@ def _route_to_lane(run: dict, s: dict, label: str, live: list, now: float):
         return owner  # its member's lane works on it already
     named = [k for k, v in agents.items() if ":" in label and (v.get("parent") or "main") == "main"
              and label.strip().lower() == (v.get("label") or "").strip().lower() and _label_matches(label, v)]
+    if len(named) == 1 and named[0] not in lanes and owner not in lanes and coord.member_of(label):
+        # the launch description names a lane that ended or went stale: the step stays bound to it, for its resume
+        # (that exact agent), and the member's next launch takes it too (_release_ended_lanes)
+        _post(run, "devkit", "main", f"the lane “{agents[named[0]].get('label')}” has ended, so “{s['name']}” "
+              f"waits for that lane's resume (SendMessage, or Codex's send_input), or "
+              f"{crew.who(coord.member_of(label))}'s next launch takes it", now, from_name="devkit")
     bound = owner if owner in lanes else named[0] if len(named) == 1 else None
+    if bound is None and len(lanes) == 1 and (agents.get(lanes[0]) or {}).get("follow_up") \
+            and not coord.busy(run, lanes[0], s, review=is_review_step):
+        # a follow-up of finished work takes none of the steps that waited at its launch; one given to its member
+        # since, while it is the member's only lane and free, is its own
+        bound = lanes[0]
     coord.set_intent(run, s, coord.member_of(label) or label, bound, now)
     for k in ([bound] if bound in lanes else []) + [k for k in lanes if k != bound]:
         _claim_lane(run, k, now)
@@ -6631,11 +6644,30 @@ def _bind_step(run: dict, aid: str, lane: dict, now: float):
         _log_change(run, st, "unverified", "running", aid, f"a new launch of {who}, “{label}”, names it: the new "
                     f"lane works on it again", now)
         return
+    _release_ended_lanes(run, lane, now)
     _claim_lane(run, aid, now)
     if st is not None and st.get("state") == "pending" and deps_open(run, st):
         w = ", ".join(deps_open(run, st))  # launched too early: the step keeps waiting for its dependencies
         _post(run, "devkit", "main", f"{who} started, but “{st['name']}” waits for {w}, not done yet: the step "
               f"stays pending, and this lane takes it once {w} is done if it is free then", now, from_name="devkit")
+
+
+def _release_ended_lanes(run: dict, lane: dict, now: float):
+    """A new launch of a member (`lane`, not a follow-up): each pending step bound to a lane of that member that has
+    ended goes to the member, keeping its place in the queue (front, time), so this launch takes it as the crew guide
+    says, oldest first; a resume of the ended lane would have taken it, and no launch that does not name it could.
+    A step that kept the ended lane's description as its label gets the member's name, which later lanes match."""
+    agents = run.get("agents") or {}
+    for s in run.get("plan") or []:
+        it = coord.intent(s) if s.get("state") == "pending" else None
+        old = (agents.get(it["lane"]) or {}) if it and it["lane"] else None
+        if old is None or old.get("state") == "running" or not _label_matches(it["member"], lane):
+            continue
+        coord.set_intent(run, s, it["member"], None, it["ts"] or now, front=it["front"])
+        if (s.get("label") or "").strip().lower() == (old.get("label") or "").strip().lower():
+            s["label"] = it["member"]
+        _log_change(run, s, "pending", "pending", "devkit", f"the lane “{old.get('label')}” it was given to has "
+                    f"ended: it goes to {it['member']}'s next lane", now)
 
 
 def _launch_on_its_way(lane: dict, sess, now: float) -> bool:

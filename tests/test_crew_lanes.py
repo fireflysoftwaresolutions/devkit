@@ -125,5 +125,43 @@ class StaleEvidenceTests(Lanes):
         self.assertTrue(pg.in_scope("api/x.py", layers))
         self.sound()
 
+
+class EndedLaneTests(Lanes):
+    def test_a_step_assigned_to_an_ended_lanes_description_goes_to_the_members_next_launch(self):
+        # the step kept the ended lane's description as its label and stayed bound to that lane, so no later launch of
+        # the member took it
+        self.tank_closes_api()
+        self.end("a_tank", "api", "built the api", self.m(11))
+        pg.assign("export", "Tank: api", scope="export/**", why="test", now=self.m(12))
+        self.assertTrue(any("ended" in t and "export" in t for t in self.told("main")), self.told("main"))
+        launch("a_tank2", "devkit:tank", "Tank: carry on", at=self.m(13))
+        self.assertEqual(self.held("export"), ("a_tank2", "running"))
+        self.sound()
+
+    def test_a_step_bound_to_a_lane_that_ended_goes_to_the_members_next_launch(self):
+        # export was given to the lane "Tank: api" while it worked; the lane ended before it took it, and a new launch
+        # of Tank that does not name export took nothing, so export waited for a resume nobody sent
+        pg.start("Export", plan=["api=30m", "export=30m"], now=self.m(0))
+        pg.assign("api", "Tank", scope="api/**", why="test", now=self.m(0))
+        launch("a_tank", "devkit:tank", "Tank: api", at=self.m(1))
+        pg.assign("export", "Tank: api", scope="export/**", why="test", now=self.m(2))
+        self.end("a_tank", "api", "built the api", self.m(10))
+        self.assertEqual(pg._queued_lanes(self.step_("export")), ["a_tank"])  # a resume of that lane still takes it
+        launch("a_tank2", "devkit:tank", "Tank: carry on", at=self.m(11))
+        self.assertEqual(self.held("export"), ("a_tank2", "running"))
+        self.sound()
+
+
+class FollowUpTests(Lanes):
+    def test_a_step_given_to_its_member_after_a_follow_up_launch_goes_to_that_free_lane(self):
+        # the follow-up of a done step took no step given to its member afterwards, which waited for another launch
+        self.tank_closes_api()
+        self.end("a_tank", "api", "built the api", self.m(11))
+        launch("a_tank2", "devkit:tank", "Tank: api follow-up", at=self.m(12))
+        self.assertEqual(self.run_()["agents"]["a_tank2"].get("follow_up"), "api")
+        pg.assign("export", "Tank", scope="export/**", why="test", now=self.m(13))
+        self.assertEqual(self.held("export"), ("a_tank2", "running"))
+        self.sound()
+
 if __name__ == "__main__":
     unittest.main()
