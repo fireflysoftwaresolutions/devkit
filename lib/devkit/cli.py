@@ -684,10 +684,10 @@ def _checks_cell(p: dict, offline: bool):
 def _ls_rows(reg: dict, offline: bool = True) -> list:
     amap = registry.alias_map(reg["projects"])
     here, _ = registry.split_local(reg["projects"])
+    checks = registry.in_parallel(lambda p: _checks_cell(p, offline), here)  # each may ask its CI host: all at once
     rows = []
-    for p in here:
+    for p, (g, word) in zip(here, checks):
         co = p.get("main") or {}
-        g, word = _checks_cell(p, offline)
         size = (p.get("size_kb") or 0) + sum(w.get("size_kb") or 0 for w in p.get("worktrees") or [])
         rows.append({"alias": amap.get(p["id"], p["id"]), "id": p["id"], "name": p.get("name") or "",
                      "working": _working_here(p, reg.get("sessions")), "layout": not p.get("canonical_ok", True),

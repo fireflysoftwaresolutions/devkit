@@ -5,12 +5,15 @@ from __future__ import annotations
 
 import calendar
 import contextlib
+import hashlib
 import json
 import os
 import re
 import socket
+import stat as statmod
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import core, notes as notesmod
@@ -26,13 +29,235 @@ SKIP_DIRS = {"node_modules", ".git", "vendor", "dist", "build", "target", ".venv
 # --------------------------------------------------------------------------- discovery
 
 
-def main_of(path: Path):
-    """Main checkout of the repo that contains `path` (works from linked worktrees)."""
-    common = gitout(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+def main_of(path: Path, reads=None):
+    """Main checkout of the repo that contains `path` (works from linked worktrees). `reads`: the GitReads to ask."""
+    common = (reads or GitReads()).out(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not common:
         return None
     c = Path(common)
     return c.parent if c.name == ".git" else None
+
+
+def _git_folders(folder: Path):
+    """(its git folder, the repository's common git folder) of the checkout whose top is `folder`, from its .git
+    alone (no git call): a folder is a main checkout's git folder; a linked worktree's .git file names its git
+    folder, whose `commondir` names the main checkout's (a submodule's has none: it is its own). None when .git is
+    neither or cannot be read."""
+    g = folder / ".git"
+    try:
+        if g.is_dir():
+            return g, g
+        text = g.read_text(errors="replace")
+    except OSError:
+        return None
+    if not text.startswith("gitdir:"):
+        return None
+    gitdir = Path(text[len("gitdir:"):].strip())
+    gitdir = gitdir if gitdir.is_absolute() else folder / gitdir
+    if not gitdir.is_dir():
+        return None
+    try:
+        common = (gitdir / "commondir").read_text(errors="replace").strip()
+    except FileNotFoundError:
+        return gitdir, gitdir
+    except OSError:
+        return None
+    c = Path(common)
+    return gitdir, Path(os.path.normpath(c if c.is_absolute() else gitdir / c))
+
+
+def _main_from_files(folder: Path):
+    """main_of for the top of a checkout, read from its .git files; git answers when they do not tell."""
+    found = _git_folders(folder)
+    if found and found[1].name == ".git" and found[1].is_dir():
+        return found[1].parent
+    return main_of(folder)
+
+
+# --------------------------------------------------------------------------- cached git reads
+
+READS_VERSION = 1
+INSPECT_WORKERS = 8  # checkouts the map inspects at once, and as many repositories (git calls, PR lists)
+
+
+def _git_configs() -> list:
+    """The configuration files git reads besides the repository's own, as git's environment names them."""
+    env = core.GIT_ENV
+    home = Path(env.get("HOME") or Path.home())
+    if env.get("GIT_CONFIG_GLOBAL"):
+        files = [Path(env["GIT_CONFIG_GLOBAL"])]
+    else:
+        files = [home / ".gitconfig", Path(env.get("XDG_CONFIG_HOME") or home / ".config") / "git" / "config"]
+    if not env.get("GIT_CONFIG_NOSYSTEM"):
+        files += [Path(env.get("GIT_CONFIG_SYSTEM") or "/etc/gitconfig"), Path("/opt/homebrew/etc/gitconfig"),
+                  Path("/usr/local/etc/gitconfig")]
+    return files
+
+
+def _ref_state(common: Path) -> str:
+    """A digest of everything the cached reads of a repository depend on, from the file system alone: the HEAD of
+    every checkout, every ref (each loose ref file and folder, packed-refs, reftable), the repository's and git's
+    other configuration files, shallow, grafts and alternates. Git replaces each of these files through a lock file
+    and a rename, so any change gives the file a new inode or time and its folder a new time. The index and the
+    working trees are left out: git status, which reads them, is never cached."""
+    h = hashlib.sha256()
+
+    def add(p):
+        try:
+            st = os.stat(p)
+        except OSError:
+            h.update(f"{p}\0-\n".encode())
+            return
+        if statmod.S_ISREG(st.st_mode) or statmod.S_ISDIR(st.st_mode):
+            h.update(f"{p}\0{st.st_mtime_ns}\0{st.st_size}\0{st.st_ino}\n".encode())
+        else:  # /dev/null as GIT_CONFIG_GLOBAL: a device whose times say nothing about configuration
+            h.update(f"{p}\0special\n".encode())
+
+    for name in ("HEAD", "packed-refs", "config", "config.worktree", "commondir", "shallow", "info/grafts",
+                 "objects/info/alternates", "worktrees"):
+        add(common / name)
+    for top in ("refs", "reftable"):
+        for dirpath, dirnames, filenames in os.walk(common / top):
+            dirnames.sort()
+            add(dirpath)
+            for f in sorted(filenames):
+                add(os.path.join(dirpath, f))
+    try:
+        linked = sorted(os.listdir(common / "worktrees"))
+    except OSError:
+        linked = []
+    for w in linked:
+        for name in ("HEAD", "gitdir", "locked", "config.worktree"):
+            add(common / "worktrees" / w / name)
+    for f in _git_configs():
+        add(f)
+    return h.hexdigest()
+
+
+class GitReads:
+    """The read-only git commands the projects map runs in one repository, answered from STATE/cache/git while what
+    they depend on is unchanged (_ref_state), so a map of an unchanged repository runs only git status. Ask it only
+    what depends on the repository's refs, HEADs, configuration and the objects they reach: never git status (a
+    working tree changes without any of them) and never a command that writes. An answer with exit code 0 or 1 is
+    kept (a ref that is not there is an answer too); a timeout or a git error is asked again next time.
+
+    `main`: a checkout of the repository; None, or a folder whose .git cannot be read, runs every command (no
+    cache). `fresh`: the old answers are not used, and the new ones are kept for the next map (a refresh). Safe
+    across the threads of one map; save() stores what it used."""
+
+    def __init__(self, main=None, fresh: bool = False):
+        self._lock = threading.Lock()
+        self.used, self.old, self.common, self.state, self.file, self.changed = {}, {}, None, "", None, False
+        found = _git_folders(Path(main)) if main else None
+        if not found:
+            return
+        self.common = found[1]
+        self.state = _ref_state(self.common)
+        self.file = _reads_file(self.common)
+        old = None if fresh else read_json(self.file, None)
+        if isinstance(old, dict) and old.get("version") == READS_VERSION and old.get("state") == self.state \
+                and isinstance(old.get("reads"), dict):
+            self.old = old["reads"]
+
+    @staticmethod
+    def _key(path, parts) -> str:
+        return hashlib.sha256(json.dumps([str(path), list(parts)], sort_keys=True).encode()).hexdigest()
+
+    def _hit(self, k):
+        hit = self.used.get(k)
+        if hit is None:
+            hit = self.old.get(k)
+            if hit is not None:
+                with self._lock:
+                    self.used[k] = hit
+        return hit
+
+    def _keep(self, k, entry):
+        with self._lock:
+            self.used[k] = entry
+            self.changed = True
+
+    def git(self, path, *args, timeout=30, input=None) -> tuple:
+        """(rc, out, err) of `git -C <path> <args>`, with `input` on its standard input; err is empty for a kept
+        answer."""
+        if self.common is None:
+            return core.sh(["git", "-C", str(path), *args], timeout=timeout, input=input)
+        k = self._key(path, ["git", *args, input])
+        hit = self._hit(k)
+        if isinstance(hit, list) and len(hit) == 2:
+            return hit[0], hit[1], ""
+        rc, out, err = core.sh(["git", "-C", str(path), *args], timeout=timeout, input=input)
+        if rc in (0, 1):
+            self._keep(k, [rc, out])
+        return rc, out, err
+
+    def out(self, path, *args, timeout=30, input=None) -> str:
+        """What the command printed, or "" when it failed (core.gitout)."""
+        rc, out, _ = self.git(path, *args, timeout=timeout, input=input)
+        return out if rc == 0 else ""
+
+    def value(self, path, parts, compute):
+        """compute(), a JSON value made of git reads of `path` alone (tuples come back as lists), kept under `parts`,
+        which must name everything it reads besides the repository's refs; None is never kept."""
+        if self.common is None:
+            return compute()
+        k = self._key(path, ["value", *parts])
+        hit = self._hit(k)
+        if isinstance(hit, dict) and "value" in hit:
+            return hit["value"]
+        got = compute()
+        if got is not None:
+            self._keep(k, {"value": got})
+        return got
+
+    def save(self) -> None:
+        """Keep the answers this map used, and only those (a branch or a worktree that went away drops out), unless
+        the repository changed while it read them: one of them may then describe the change and the others not."""
+        if self.common is None or (not self.changed and self.used.keys() == self.old.keys()):
+            return
+        if _ref_state(self.common) != self.state:
+            return
+        text = json.dumps({"version": READS_VERSION, "repository": str(self.common), "state": self.state,
+                           "reads": self.used})
+        try:
+            self.file.parent.mkdir(parents=True, exist_ok=True)
+            core.replace_text(self.file, text)
+        except OSError:
+            pass  # the next map reads git again
+
+
+def _reads_file(common: Path) -> Path:
+    """Where GitReads keeps the answers of the repository whose common git folder is `common`."""
+    return STATE / "cache" / "git" / (hashlib.sha256(str(common).encode()).hexdigest()[:24] + ".json")
+
+
+READS_KEEP_S = 86400  # a file of answers no map of this Mac names is removed once it is this old (seconds)
+
+
+def _prune_reads(mains) -> None:
+    """Remove the kept answers of repositories that are no longer on this Mac (a clone removed or moved), and a
+    write that never finished, once they are a day old: the folder then holds one file per repository mapped."""
+    keep = {_reads_file(f[1]) for f in (_git_folders(Path(m)) for m in mains) if f}
+    folder = STATE / "cache" / "git"
+    try:
+        old = [f for f in folder.iterdir() if f not in keep and time.time() - f.stat().st_mtime > READS_KEEP_S]
+    except OSError:
+        return
+    for f in old:
+        with contextlib.suppress(OSError):
+            f.unlink()
+
+
+def in_parallel(fn, items, pool=None) -> list:
+    """[fn(x) for x in items], run on `pool` (a ThreadPoolExecutor), else on a pool of their own when there are
+    several, in their order; the first exception is raised."""
+    items = list(items)
+    if len(items) < 2:
+        return [fn(x) for x in items]
+    if pool is not None:
+        return list(pool.map(fn, items))
+    with ThreadPoolExecutor(max_workers=min(INSPECT_WORKERS, len(items))) as own:
+        return list(own.map(fn, items))
 
 
 def _walk_repos(root: Path, depth: int):
@@ -109,7 +334,7 @@ def discover():
         if kind == "main":
             add_main(p)
         elif kind == "linked":
-            m = main_of(p)
+            m = _main_from_files(p)
             if m:
                 add_main(m)
         elif kind == "plain":
@@ -123,9 +348,29 @@ def discover():
 
 
 def parse_status(out: str) -> dict:
+    """The branch, its upstream, how far it is from it and the working tree's counts, from `git status
+    --porcelain=v1 -b` or `--porcelain=v2 --branch` (whose lines start with "# branch.")."""
     lines = out.splitlines()
     info = {"branch": None, "upstream": None, "ahead": 0, "behind": 0, "upstream_gone": False,
             "modified": 0, "untracked": 0}
+    if any(ln.startswith("# branch.") for ln in lines):
+        tracked = False
+        for ln in lines:
+            key, _, val = ln.partition(" ") if not ln.startswith("# ") else ln[2:].partition(" ")
+            if ln.startswith("# branch.head "):
+                info["branch"] = None if val == "(detached)" else val
+            elif ln.startswith("# branch.upstream "):
+                info["upstream"] = val
+            elif ln.startswith("# branch.ab "):  # left out when the upstream is gone
+                tracked = True
+                ahead, _, behind = val.partition(" ")
+                info["ahead"], info["behind"] = int(ahead.lstrip("+") or 0), int(behind.lstrip("-") or 0)
+            elif key == "?":
+                info["untracked"] += 1
+            elif key in ("1", "2", "u"):
+                info["modified"] += 1
+        info["upstream_gone"] = bool(info["upstream"]) and not tracked
+        return info
     if lines and lines[0].startswith("## "):
         h = lines[0][3:]
         for prefix in ("No commits yet on ", "Initial commit on "):
@@ -154,14 +399,15 @@ def parse_status(out: str) -> dict:
     return info
 
 
-def default_branch(main: Path) -> str:
-    ref = gitout(main, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+def default_branch(main: Path, reads=None) -> str:
+    g = reads or GitReads()
+    ref = g.out(main, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
     if ref.startswith("origin/"):
         return ref[len("origin/"):]
     for b in ("main", "master", "develop"):
-        if git(main, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{b}")[0] == 0:
+        if g.git(main, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{b}")[0] == 0:
             return b
-    return gitout(main, "branch", "--show-current") or "main"
+    return g.out(main, "branch", "--show-current") or "main"
 
 
 def last_activity(path: Path, gitdir: str, commit_ts: int) -> int:
@@ -181,26 +427,30 @@ def last_activity(path: Path, gitdir: str, commit_ts: int) -> int:
     return max(ts)
 
 
-def inspect_checkout(path: Path, default: str, has_remotes: bool) -> dict:
-    rc, out, _ = git(path, "status", "--porcelain=v1", "-b")
+def inspect_checkout(path: Path, default: str, has_remotes: bool, reads=None) -> dict:
+    """One checkout's branch, upstream, working-tree counts (git status, read every time), HEAD, commits on no
+    remote and ahead of origin's default branch, last commit and last activity. `reads`: the repository's GitReads,
+    which keeps every answer but the status."""
+    rc, out, _ = git(path, "status", "--porcelain=v2", "--branch")
     if rc != 0:
         return {"path": str(path), "error": "git status failed"}
+    g = reads or GitReads()
     st = parse_status(out)
     st["path"] = str(path)
-    gitdir = gitout(path, "rev-parse", "--absolute-git-dir")
-    st["head"] = gitout(path, "rev-parse", "--short", "HEAD")
-    st["unpushed"] = int(gitout(path, "rev-list", "--count", "HEAD", "--not", "--remotes") or 0) if has_remotes else 0
-    st["ahead_default"] = int(gitout(path, "rev-list", "--count", f"origin/{default}..HEAD") or 0) if has_remotes else 0
-    lc = gitout(path, "log", "-1", "--format=%ct%x1f%s")
-    ts, _, subject = lc.partition("\x1f")
+    found = _git_folders(Path(path))
+    gitdir = str(found[0]) if found else g.out(path, "rev-parse", "--absolute-git-dir")
+    ts, head, subject = (g.out(path, "log", "-1", "--format=%ct%x1f%h%x1f%s").split("\x1f", 2) + ["", ""])[:3]
+    st["head"] = head
+    st["unpushed"] = int(g.out(path, "rev-list", "--count", "HEAD", "--not", "--remotes") or 0) if has_remotes else 0
+    st["ahead_default"] = int(g.out(path, "rev-list", "--count", f"origin/{default}..HEAD") or 0) if has_remotes else 0
     st["last_commit_ts"] = int(ts) if ts.isdigit() else 0
     st["last_commit"] = subject
     st["last_activity"] = last_activity(path, gitdir, st["last_commit_ts"]) if gitdir else st["last_commit_ts"]
     return st
 
 
-def list_worktrees(main: Path) -> list:
-    out = gitout(main, "worktree", "list", "--porcelain")
+def list_worktrees(main: Path, reads=None) -> list:
+    out = (reads or GitReads()).out(main, "worktree", "list", "--porcelain")
     wts, cur = [], {}
     for ln in out.splitlines() + [""]:
         if not ln.strip():
@@ -595,25 +845,33 @@ def remember_sizes(measured: dict, now: float = None):
 # --------------------------------------------------------------------------- registry
 
 
-def inspect_repo(main: Path, with_prs=True, refresh_prs=False, pr_max_age=900) -> dict:
-    remote = gitout(main, "config", "--get", "remote.origin.url")
+def inspect_repo(main: Path, with_prs=True, refresh_prs=False, pr_max_age=900, pool=None, active=None,
+                 fresh=None) -> dict:
+    """One repository as the projects map holds it: identity, default branch, cached pull requests, its checkouts
+    (on `pool`, a ThreadPoolExecutor, or a pool of its own), the branch map, stack and commands. Its git reads go
+    through the repository's GitReads; `fresh` (default: `refresh_prs`) reads them all from git again. `active`:
+    whether a process works in a folder (core.is_active)."""
+    g = GitReads(main, fresh=refresh_prs if fresh is None else fresh)
+    active = active or is_active
+    remote = g.out(main, "config", "--get", "remote.origin.url")
     pid, owner, name = project_identity(main, remote)
-    has_remotes = bool(gitout(main, "remote"))
-    default = default_branch(main) if has_remotes else (gitout(main, "branch", "--show-current") or "main")
+    has_remotes = bool(g.out(main, "remote"))
+    default = default_branch(main, g) if has_remotes else (g.out(main, "branch", "--show-current") or "main")
     gh_slug = f"{owner}/{name}" if remote and "github.com" in remote and owner else None
     pr_list = (prs(gh_slug, refresh=refresh_prs, max_age=pr_max_age, repo=main)
                if (with_prs and gh_slug and core.have("gh")) else None)
-    co = inspect_checkout(main, default, has_remotes)
+    listed = [w for w in list_worktrees(main, g)[1:] if not w.get("bare")]
+    here = [Path(w["path"]) for w in listed if Path(w["path"]).exists()]
+    inspected = in_parallel(lambda p: inspect_checkout(p, default, has_remotes, g), [main] + here, pool)
+    co, by_path = inspected[0], dict(zip(here, inspected[1:]))
     wts = []
-    for w in list_worktrees(main)[1:]:
-        if w.get("bare"):
-            continue
+    for w in listed:
         p = Path(w["path"])
-        if not p.exists():
+        if p not in by_path:
             wts.append({"path": str(p), "branch": w.get("branch"), "missing": True, "location": "missing"})
             continue
-        wi = inspect_checkout(p, default, has_remotes)
-        wi.update(location=classify_location(p, main), locked=bool(w.get("locked")), active=is_active(p))
+        wi = by_path[p]
+        wi.update(location=classify_location(p, main), locked=bool(w.get("locked")), active=active(p))
         pr = pr_for_branch(pr_list, wi.get("branch"))
         wi["pr"] = {"number": pr["number"], "state": pr["state"], "updatedAt": pr.get("updatedAt"),
                     "title": pr.get("title")} if pr else None
@@ -623,12 +881,14 @@ def inspect_repo(main: Path, with_prs=True, refresh_prs=False, pr_max_age=900) -
     try:  # the branch map: the PR list above, else its cache; never a GitHub call here
         from . import branches as branchmap
         branch_rows = branchmap.map(main, prs=pr_list, offline=True, pid=pid, default=default,
-                                    checkouts=[co] + [w for w in wts if not w.get("missing")])
+                                    checkouts=[co] + [w for w in wts if not w.get("missing")], reads=g)
     except Exception:  # one broken repository must not break the map
         branch_rows = []
     merge_states([co] + wts, branch_rows)
     canon = canonical_path(pid)
     activity = max([co.get("last_activity", 0)] + [w.get("last_activity", 0) for w in wts])
+    commits = commit_activity(str(main), reads=g)
+    g.save()
     return {
         "id": pid, "owner": owner, "name": name or main.name, "path": str(main), "remote": remote,
         "github": gh_slug, "default_branch": default, "canonical": str(canon),
@@ -640,7 +900,7 @@ def inspect_repo(main: Path, with_prs=True, refresh_prs=False, pr_max_age=900) -
                       "size": p.get("size")}
                      for p in (pr_list or []) if p.get("state") == "OPEN"],
         "prs_known": pr_list is not None, "note": str(note_path(pid).relative_to(HANDOFF)),
-        "last_activity": activity, "branches": branch_rows,
+        "last_activity": activity, "branches": branch_rows, "activity": commits,
     }
 
 
@@ -680,16 +940,32 @@ def _main_active(main: Path, wts) -> bool:
 
 
 def build(with_prs=True, refresh_prs=False, with_sizes=False, refresh_sizes=False, pr_max_age=900) -> dict:
-    mains, plain, issues = discover()
+    """The projects map of this Mac. The repositories are inspected at once, INSPECT_WORKERS at a time, and their
+    checkouts on a second pool of as many (a repository waits for its checkouts, never the other way round), in
+    their discover() order; the scan of every process's working folder (core.active_cwds) runs beside them. A
+    refresh of the pull requests or the sizes reads every git answer again (GitReads)."""
     projects = []
-    for m in mains:
-        try:
-            pr = inspect_repo(m, with_prs=with_prs, refresh_prs=refresh_prs, pr_max_age=pr_max_age)
-        except Exception as e:  # one broken repo must not break the map
-            issues.append(("error", f"{tilde(m)}: {e}"))
-            continue
-        pr["main"]["active"] = _main_active(m, pr["worktrees"])
-        projects.append(pr)
+    with ThreadPoolExecutor(max_workers=INSPECT_WORKERS) as checkouts, \
+            ThreadPoolExecutor(max_workers=INSPECT_WORKERS) as repos:
+        cwds = checkouts.submit(core.active_cwds)
+
+        def active(p) -> bool:
+            cwds.result()  # one scan for every folder
+            return is_active(p)
+
+        mains, plain, issues = discover()
+        jobs = [repos.submit(inspect_repo, m, with_prs=with_prs, refresh_prs=refresh_prs, pr_max_age=pr_max_age,
+                             pool=checkouts, active=active, fresh=refresh_prs or refresh_sizes) for m in mains]
+        for m, job in zip(mains, jobs):
+            try:
+                pr = job.result()
+            except Exception as e:  # one broken repo must not break the map
+                issues.append(("error", f"{tilde(m)}: {e}"))
+                continue
+            cwds.result()
+            pr["main"]["active"] = _main_active(m, pr["worktrees"])
+            projects.append(pr)
+    _prune_reads(mains)
     for p in plain:
         projects.append({"id": f"_local/{p.name}", "owner": None, "name": p.name, "path": str(p), "remote": "",
                          "github": None, "git": False, "canonical": str(p), "canonical_ok": True,
@@ -942,10 +1218,12 @@ def _team():
         return []
 
 
-def commit_activity(path: str, days: int = 30) -> dict:
-    """{YYYY-MM-DD: commits} over all branches for the last `days` days."""
+def commit_activity(path: str, days: int = 30, reads=None) -> dict:
+    """{YYYY-MM-DD: commits} over all branches since midnight `days` days ago: whole days, so the answer stays the
+    same all day while no ref moves (`reads`, the repository's GitReads, keeps it)."""
     import datetime as dt
-    out = gitout(path, "log", "--all", f"--since={days}.days", "--format=%ct", timeout=30)
+    since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    out = (reads or GitReads()).out(path, "log", "--all", f"--since={since} 00:00:00", "--format=%ct", timeout=30)
     counts = {}
     for ln in out.splitlines():
         if ln.isdigit():
@@ -997,8 +1275,8 @@ def enrich(p: dict):
             if src != "none" and ns.get("progress_source") != "manual":
                 ns["progress"], ns["progress_source"] = pct, src
         ns["sessions"] = (work.recent_sessions(p["id"]) + (ns.get("sessions") or []))[:12]
-    if p.get("main") and p.get("git", True) is not False and p.get("path"):
-        p["activity"] = commit_activity(p["path"])
+    if p.get("main") and p.get("git", True) is not False and p.get("path") and "activity" not in p:
+        p["activity"] = commit_activity(p["path"])  # inspect_repo gives it
     p["status_line"] = status_line(p["id"])
     p["plans"] = plans_for(p["id"])
 
