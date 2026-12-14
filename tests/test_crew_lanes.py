@@ -194,5 +194,22 @@ class FollowUpTests(Lanes):
         self.assertEqual(self.held("export"), ("a_tank2", "running"))
         self.sound()
 
+
+class ImplicitStepTests(Lanes):
+    def test_a_reviewers_record_without_step_is_about_the_one_review_its_lane_runs(self):
+        # the record said "your lane runs none" while the lane ran its review, and named no step
+        pg.start("Export", plan=["api=30m", "review=20m [review] after api"], now=self.m(0))
+        pg.assign("api", "Tank", why="test", now=self.m(0))
+        pg.assign("review", "Seraph", why="test", now=self.m(0))
+        launch("a_tank", "devkit:tank", "Tank: api", at=self.m(1))
+        pg.step("api done", which="api", check="✓ 12 tests pass", from_agent="a_tank", now=self.m(5))
+        launch("a_ser", "devkit:seraph", "Seraph: review", at=self.m(6))
+        with member_call("a_ser"):
+            rc, out, err = progress_cli_out("step", "read the diff", "--check", "✓ read the diff")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("is a review, so it stays running", out)
+        self.assertNotIn("runs none", out)
+        self.assertEqual(self.run_()["agents"]["a_ser"]["updates"][-1].get("step"), "review")
+
 if __name__ == "__main__":
     unittest.main()

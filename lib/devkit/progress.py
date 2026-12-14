@@ -5679,7 +5679,8 @@ def step(text: str, nxt: str = "", cwd: str | None = None, kind: str = "step", c
                 if len(builds) > 1:
                     raise StepError("your lane runs several steps (" + ", ".join(x["name"] for x in builds) +
                                     "): say which with --step; devkit recorded nothing")
-                named = builds[0] if builds else None
+                reviews = [x for x in coord.held(run, from_agent) if is_review_step(x)]
+                named = builds[0] if builds else reviews[0] if len(reviews) == 1 else None  # one review: its own
             if kind == "step" and named and not implicit and str(check or "").strip():
                 _yield_for(run, named, from_agent, now)  # a step of its brief closes past steps that only joined
             refused = _member_close_refused(run, named, from_agent, check, running) \
@@ -5716,8 +5717,11 @@ def step(text: str, nxt: str = "", cwd: str | None = None, kind: str = "step", c
                     outcome = {"step": named["name"], "state": named.get("state"), "closed": False,
                                "why": f"“{named['name']}” is not a step your lane runs, so devkit blocked nothing"}
             if outcome is None and kind in ("step", "blocked"):
+                runs = [x["name"] for x in coord.held(run, from_agent)]
                 outcome = {"step": "", "state": "", "closed": False,
-                           "why": "recorded in your lane; it closes no step, since your lane runs none"}
+                           "why": f"recorded in your lane; it names none of your reviews ({', '.join(runs)}), which "
+                                  f"close with your report: name one with --step" if runs else
+                           "recorded in your lane; it closes no step, since your lane runs none"}
             if held:  # the command's line says why nothing is approved yet
                 outcome = dict(outcome or {"step": "", "state": "", "closed": False},
                                why="; ".join(x for x in ((outcome or {}).get("why"), held) if x))
