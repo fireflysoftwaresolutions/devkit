@@ -50,6 +50,7 @@ MD_SKIP = ("node_modules", ".venv", "vendor", "dist", ".git", "build", "target",
 # (a title, no scripts, readable type) do not apply to them.
 FIXTURE_DIRS = ("fixtures", "__fixtures__", "testdata")
 VALE_WARNINGS_SHOWN = 40  # Vale's errors are all listed; its warnings up to this many, then a count and the command
+ARG_BYTES = 128 * 1024  # file names per linter call: the system's limit (1 MB on macOS) counts the environment too
 
 
 def ensure_vale() -> bool:
@@ -123,9 +124,37 @@ def _vale_stops(stderr: str):
     return stops, "".join(rest)
 
 
-def _run(args, cwd):
-    p = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
-    return p.returncode, (p.stdout + p.stderr).strip()
+def _parts(files: list) -> list:
+    """`files` in runs whose names fit ARG_BYTES, so no linter call fails with "Argument list too long"."""
+    out, part, size = [], [], 0
+    for f in files:
+        n = len(os.fsencode(f)) + 1
+        if part and size + n > ARG_BYTES:
+            out.append(part)
+            part, size = [], 0
+        part.append(f)
+        size += n
+    return out + [part] if part else out
+
+
+def _launch(args, files, cwd):
+    """Run a linter on `files`, in parts that fit the system's argument limit. -> ([each part's CompletedProcess],
+    '') or ([], why it could not start: a linter on PATH whose interpreter is gone, or that cannot be executed)."""
+    done = []
+    for part in _parts(files):
+        try:
+            done.append(subprocess.run(args + part, cwd=cwd, capture_output=True, text=True))
+        except OSError as e:
+            return [], f"{args[0]} could not run: {e.strerror or e}"
+    return done, ""
+
+
+def _run(args, files, cwd):
+    """-> (the worst exit code of the linter's parts, their output), or (None, why it could not start)."""
+    done, why = _launch(args, files, cwd)
+    if why:
+        return None, why
+    return max(p.returncode for p in done), "\n".join((p.stdout + p.stderr).strip() for p in done).strip()
 
 
 def check(root: Path, paths=None, online=False, fix=False, prose=True) -> int:
@@ -142,11 +171,14 @@ def check(root: Path, paths=None, online=False, fix=False, prose=True) -> int:
         args = ["markdownlint-cli2"] + (["--fix"] if fix else [])
         if not own:
             args += ["--config", str(DEVKIT_HOME / "config" / "docs" / "markdownlint.jsonc")]
-        rc, out = _run(args + rel, root)
-        issues = [ln for ln in out.splitlines() if ":" in ln and ("MD" in ln)]
-        print(f"  {ui.OK if rc == 0 else ui.FAIL} {len(issues)} issue(s)" + (" (after --fix)" if fix else ""))
-        for ln in issues[:40]:
-            print(f"    {ui.dim(ln)}")
+        rc, out = _run(args, rel, root)
+        if rc is None:
+            print(f"  {ui.FAIL} {out} (reinstall it: npm i -g markdownlint-cli2)")
+        else:
+            issues = [ln for ln in out.splitlines() if ":" in ln and ("MD" in ln)]
+            print(f"  {ui.OK if rc == 0 else ui.FAIL} {len(issues)} issue(s)" + (" (after --fix)" if fix else ""))
+            for ln in issues[:40]:
+                print(f"    {ui.dim(ln)}")
         failed |= rc != 0
     else:
         print(f"  {ui.WARN} markdownlint-cli2 not installed (npm i -g markdownlint-cli2)")
@@ -156,11 +188,15 @@ def check(root: Path, paths=None, online=False, fix=False, prose=True) -> int:
         args = ["lychee", "--no-progress", "--include-fragments", "--format", "compact"]
         if not online:
             args.append("--offline")
-        rc, out = _run(args + rel, root)
-        bad = [ln for ln in out.splitlines() if ln.strip().startswith(("[ERROR]", "✗", "[404]", "[ERR]")) or "Error" in ln]
-        print(f"  {ui.OK if rc == 0 else ui.FAIL} " + ("all links resolve" if rc == 0 else f"{len(bad)} broken"))
-        for ln in bad[:40]:
-            print(f"    {ui.dim(ln.strip())}")
+        rc, out = _run(args, rel, root)
+        if rc is None:
+            print(f"  {ui.FAIL} {out} (reinstall it: brew reinstall lychee)")
+        else:
+            bad = [ln for ln in out.splitlines()
+                   if ln.strip().startswith(("[ERROR]", "✗", "[404]", "[ERR]")) or "Error" in ln]
+            print(f"  {ui.OK if rc == 0 else ui.FAIL} " + ("all links resolve" if rc == 0 else f"{len(bad)} broken"))
+            for ln in bad[:40]:
+                print(f"    {ui.dim(ln.strip())}")
         failed |= rc != 0
     else:
         print(f"  {ui.WARN} lychee not installed (brew install lychee)")
@@ -170,21 +206,25 @@ def check(root: Path, paths=None, online=False, fix=False, prose=True) -> int:
         own_ini = root / ".vale.ini"
         if core.have("vale") and (own_ini.exists() or ensure_vale()):
             cfg = str(own_ini if own_ini.exists() else VALE_INI)
-            p = subprocess.run(["vale", "--config", cfg, "--output", "JSON", "--minAlertLevel", "warning"] + rel,
-                               cwd=root, capture_output=True, text=True)
+            done, why = _launch(["vale", "--config", cfg, "--output", "JSON", "--minAlertLevel", "warning"], rel, root)
             errors, warnings = [], []  # (file, line) each; the tool's own errors have no file
-            try:
-                data = json.loads(p.stdout or "{}")
-            except ValueError:
-                data = {}
-                errors.append(("", "vale output could not be read: " + (p.stdout or p.stderr).strip()[:200]))
-            stops, rest = _vale_stops(p.stderr or "")  # e.g. E201 front matter that is not YAML: Vale skipped the file
-            errors += [(s.get("Path") or "", f"{s.get('Path') or '?'}:{s.get('Line') or 1}: vale {s.get('Code')}: "
-                        f"{str(s.get('Text') or '').strip()[:200]}") for s in stops]
-            for ln in rest.splitlines():
-                if ln.strip() and ("E1" in ln or "E2" in ln or "Error" in ln):
-                    errors.append(("", "vale: " + ln.strip()[:200]))
-            for f, alerts in sorted(data.items()) if isinstance(data, dict) else []:
+            data = {}
+            for p in done:
+                try:
+                    part = json.loads(p.stdout or "{}")
+                except ValueError:
+                    part = {}
+                    errors.append(("", "vale output could not be read: " + (p.stdout or p.stderr).strip()[:200]))
+                data.update(part if isinstance(part, dict) else {})
+                stops, rest = _vale_stops(p.stderr or "")  # e.g. E201 front matter that is not YAML: Vale skipped it
+                errors += [(s.get("Path") or "", f"{s.get('Path') or '?'}:{s.get('Line') or 1}: vale {s.get('Code')}: "
+                            f"{str(s.get('Text') or '').strip()[:200]}") for s in stops]
+                for ln in rest.splitlines():
+                    if ln.strip() and ("E1" in ln or "E2" in ln or "Error" in ln):
+                        errors.append(("", "vale: " + ln.strip()[:200]))
+            if why:
+                errors.append(("", f"{why} (reinstall it: brew reinstall vale)"))
+            for f, alerts in sorted(data.items()):
                 for al in alerts:
                     ln = f"{f}:{al.get('Line')}:{al.get('Span', [0])[0]}: {al.get('Severity')} {al.get('Check')}: " \
                          f"{al.get('Message')}"

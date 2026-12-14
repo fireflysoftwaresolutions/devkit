@@ -3,6 +3,7 @@
 """dev docs check never reports success when it cannot read a checker's output (lesson: hidden failures)."""
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
@@ -112,7 +114,7 @@ class FileSetTests(unittest.TestCase):
 
     def files_each_checker_gets(self, root, paths=None):
         seen = {}
-        saved = (core.have, docs._run, docs.subprocess.run)
+        saved = (core.have, docs.subprocess.run)
         core.have = lambda tool: tool in ("markdownlint-cli2", "lychee", "vale")
         real_run = subprocess.run
 
@@ -120,14 +122,13 @@ class FileSetTests(unittest.TestCase):
             if args[0] == "git":  # devkit's own reads of the checkout run for real
                 return real_run(args, cwd=cwd, **kw)
             seen[args[0]] = [a for a in args if a.endswith(".md")]
-            return (0, "") if kw.get("capture_output") is None else subprocess.CompletedProcess(args, 0, "{}", "")
-        docs._run = record
+            return subprocess.CompletedProcess(args, 0, "{}", "")
         docs.subprocess.run = record
         try:
             with redirect_stdout(io.StringIO()) as out:
                 rc = docs.check(root, paths=paths)
         finally:
-            core.have, docs._run, docs.subprocess.run = saved
+            core.have, docs.subprocess.run = saved
         self.assertEqual(rc, 0, out.getvalue())
         return seen
 
@@ -144,6 +145,54 @@ class FileSetTests(unittest.TestCase):
             seen = self.files_each_checker_gets(root, paths=[str(root / "client")])
         expected = ["client/_inputs/kept.md"]
         self.assertEqual(seen, {"markdownlint-cli2": expected, "lychee": expected, "vale": expected})
+
+
+class LinterLaunchTests(unittest.TestCase):
+    # dev docs crashed with OSError in docs._run: a file list past the system's argument limit (E2BIG), and a linter
+    # on PATH that cannot start (a missing interpreter: ENOENT), raised out of the check as a traceback. Stand-in
+    # linters in the test's folder record the files each call gets; the system runs them, so its limits apply.
+    STAND_IN = ('#!/bin/sh\nfor a in "$@"; do case "$a" in *.md) echo "$a" >> "$LINT_LOG/${0##*/}";; esac; done\n'
+                '[ "${0##*/}" = vale ] && echo "{}"\nexit 0\n')
+
+    def run_check(self, root: Path, broken=()):
+        stand_ins, logs = root.parent / "bin", root.parent / "logs"
+        stand_ins.mkdir()
+        logs.mkdir()
+        for tool in ("markdownlint-cli2", "lychee", "vale"):
+            (stand_ins / tool).write_text("#!/nonexistent/interpreter\n" if tool in broken else self.STAND_IN)
+            (stand_ins / tool).chmod(0o755)
+        Path(root, ".vale.ini").write_text("StylesPath = s\n")
+        # only the system's folders after the stand-ins: a start that fails moves on to the next folder on PATH, and
+        # this Mac's real linters must not be there
+        env = {"PATH": os.pathsep.join([str(stand_ins), "/usr/bin", "/bin"]), "LINT_LOG": str(logs)}
+        with mock.patch.dict(os.environ, env), redirect_stdout(io.StringIO()) as out:
+            try:
+                rc = docs.check(root)
+            except OSError as e:
+                self.fail(f"dev docs check crashed: {e!r}")
+        return rc, out.getvalue(), {f.name: sorted(f.read_text().splitlines()) for f in logs.iterdir()}
+
+    def test_a_file_list_past_the_argument_limit_is_checked_in_parts(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d, "repo")
+            root.mkdir()
+            names = sorted(f"{'a' * 200}{i}.md" for i in range(6000))  # about 1.2 MB of names; macOS allows 1 MB
+            for name in names:
+                (root / name).write_text("# Title\n")
+            rc, out, seen = self.run_check(root)
+        self.assertEqual(rc, 0, out[-2000:])
+        self.assertEqual(seen, {"markdownlint-cli2": names, "lychee": names, "vale": names})
+
+    def test_a_linter_that_cannot_start_fails_the_check_by_name_and_the_others_still_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d, "repo")
+            root.mkdir()
+            (root / "README.md").write_text("# Title\n")
+            rc, out, seen = self.run_check(root, broken=("markdownlint-cli2", "vale"))
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"markdownlint-cli2 could not run: .*No such file or directory")
+        self.assertRegex(out, r"vale could not run: .*No such file or directory")
+        self.assertEqual(seen, {"lychee": ["README.md"]})
 
 
 A = {"user": "ana", "host": "mbp1", "agent": "claude", "session": "s1"}
