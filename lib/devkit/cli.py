@@ -4609,7 +4609,7 @@ def claude_validate(plugin: Path) -> tuple:
     were not checked."""
     rc, o, e = core.sh(["claude", "plugin", "validate", "--strict", "--json", str(plugin)], timeout=120)
     try:
-        report = json.loads(o)
+        report = core.load_json(o)
     except ValueError:
         report = None
     if isinstance(report, dict):
