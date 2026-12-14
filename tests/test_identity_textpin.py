@@ -2399,6 +2399,24 @@ class LedgerFolderTests(TextPinCase):
         self.assertEqual([e.get("tool_use_id") for e in identity._kept_background("s1", now)], ["toolu_k"])
         self.assertEqual([n for n in os.listdir(pg.CALLS / "s1") if n.endswith(".tmp")], [])
 
+    # the temporary file of a background record whose writer died before the rename goes at the sweep once it is
+    # older than a kept record lives, whatever is at its name; a fresh one, which its writer may still rename, stays
+    def test_a_background_records_temporary_file_left_behind_goes_at_the_sweep(self):
+        folder = pg.CALLS / "s1"
+        folder.mkdir(parents=True)
+        left = folder / ".toolu_k.background.4242.0123456789ab.tmp"
+        planted = folder / ".toolu_p.background.4243.0123456789ab.tmp"
+        fresh = folder / ".toolu_n.background.4244.0123456789ab.tmp"
+        left.write_text('{"session": "s1"')
+        planted.mkdir()
+        (planted / "inner").write_text("")
+        fresh.write_text('{"session": "s1"')
+        old = time.time() - 10 * identity.BACKGROUND_KEEP_S
+        for f in (left, planted):
+            os.utime(f, (old, old))
+        identity._sweep_flags(folder, time.time())
+        self.assertEqual([os.path.lexists(f) for f in (left, planted, fresh)], [False, False, True])
+
 
 if __name__ == "__main__":
     unittest.main()

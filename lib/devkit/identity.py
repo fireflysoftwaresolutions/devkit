@@ -860,6 +860,7 @@ _SWEEP_MAX = 1000  # flags a sweep looks at and entries of planted folders it re
 _LIST_MAX = 10 * _SWEEP_MAX  # names a sweep lists in the session folders (dot-files too), at most: the rest waits
 _ROOT_MAX = 10 * _SWEEP_MAX  # names in a sweep's window of the ledger's root: its own cap, apart from _LIST_MAX
 CLAIM_SLACK_S = 1  # seconds a call's audit claim may read as made before the call opened (file and clock times)
+_KEPT_TMP = re.compile(r"\..+\.background\..+\.tmp")  # a background record being written (keep_background)
 
 
 def _sweep_flags(folder, now: float | None = None, budget: list | None = None, reads: list | None = None):
@@ -875,12 +876,14 @@ def _sweep_flags(folder, now: float | None = None, budget: list | None = None, r
     `reads` ([count], shared too): the names listed, at most _LIST_MAX; what is left past either waits for the next
     sweep. A call's audit claim (audit_claim_path) goes by the same rules. Anything but a regular file at a background
     record's name (background_path) is never a record (keep_background writes a file) and goes too, a folder through
-    the same bounded removal: while it is there, it keeps its call's flag and marks, as a record does."""
+    the same bounded removal: while it is there, it keeps its call's flag and marks, as a record does. So does a
+    background record's temporary file (_KEPT_TMP) that a writer which died before its rename left, once it is
+    BACKGROUND_KEEP_S old (or dated after `now` by more): a fresh one may still be renamed onto its record."""
     import stat
     now = now or time.time()
     budget = budget if budget is not None else [_SWEEP_MAX]
     reads = reads if reads is not None else [_LIST_MAX]
-    suffixes = (".contested", ".audited", ".background")
+    suffixes = (".contested", ".audited", ".background", ".tmp")
     try:
         fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
@@ -895,6 +898,8 @@ def _sweep_flags(folder, now: float | None = None, budget: list | None = None, r
                     break
                 reads[0] -= 1
                 suffix = next((x for x in suffixes if d.name.endswith(x)), "")
+                if suffix == ".tmp" and not _KEPT_TMP.fullmatch(d.name):
+                    continue
                 if suffix and d.name.startswith(".") and len(d.name) > len(suffix) + 1:
                     names.append((d.name, suffix))
         closed = unread = object()
@@ -903,6 +908,17 @@ def _sweep_flags(folder, now: float | None = None, budget: list | None = None, r
                 break
             budget[0] -= 1
             tid = name[1:-len(suffix)]
+            if suffix == ".tmp":
+                try:
+                    st = os.lstat(name, dir_fd=fd)
+                    if abs(now - st.st_mtime) >= BACKGROUND_KEEP_S:
+                        if stat.S_ISDIR(st.st_mode):
+                            _remove_tree_at(fd, name, _TREE_DEPTH, budget)
+                        else:
+                            os.unlink(name, dir_fd=fd)
+                except OSError:
+                    pass
+                continue
             if suffix == ".background":
                 try:
                     mode = os.lstat(name, dir_fd=fd).st_mode
