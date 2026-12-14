@@ -8,7 +8,6 @@ import contextlib
 import fcntl
 import os
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -24,11 +23,8 @@ import _hermetic  # noqa: E402
 _hermetic.activate()  # a probe that imports this module by path gets the suite's temporary home too
 
 from devkit import bugs, core, hooks, state  # noqa: E402
-
-
-def _budget():
-    from devkit import budget  # the module under test: imported here, so a run without it fails test by test
-    return budget
+from test_bugs_detect import BugState  # noqa: E402
+from test_language_neutral_hooks import HookCase  # noqa: E402
 
 
 @contextlib.contextmanager
@@ -50,26 +46,37 @@ def _limits(**seconds):
     return mock.patch.object(bugs, "_hook_limits", lambda: {k.replace("_", "-"): v for k, v in seconds.items()})
 
 
-class LockWaitTests(unittest.TestCase):
+class LockWaitTests(BugState, HookCase):
+    # a wait inside a real hook run, which has its event's budget: a 1 s limit gives 0.8 s
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        self.addCleanup(_budget().stop)
+        super().setUp()
+        self.bug_state()
+
+    def in_hook(self, work, limit):
+        # `work` as the prompt hook's handler, under a `limit` second time limit -> what it returned
+        out = []
+
+        def handler(agent):
+            hooks._stdin_json()
+            out.append(work())
+        with mock.patch.dict(hooks.HANDLERS, {"prompt": handler}), _limits(prompt=limit):
+            self.hook("prompt", {"session_id": "s9", "hook_event_name": "UserPromptSubmit", "cwd": str(self.root)})
+        return out[0] if out else None
 
     def test_a_record_lock_wait_ends_by_the_hooks_deadline(self):
-        record = self.root / "runs" / "claude-s1.json"
-        _budget().start(0.6)
-        with _held(record):
+        record = self.root / "runs" / "claude-s9.json"
+
+        def wait():
             t0 = time.monotonic()
-            with self.assertRaises(state.StateHeld):
+            try:
                 with state.hold(record, wait=3.0):
-                    pass
-            waited = time.monotonic() - t0
-        self.assertLess(waited, 1.5)  # the budget's 0.6 s, not the 3 s asked for
-        _budget().start(0.0)  # no time left at all: a free lock is still taken, with one try
-        with state.hold(record, wait=3.0) as hold_id:
-            self.assertTrue(hold_id)
+                    return "taken"
+            except state.StateHeld:
+                return time.monotonic() - t0
+        with _held(record):
+            waited = self.in_hook(wait, limit=1)
+        self.assertLess(waited, 1.5)  # the budget's 0.8 s less its reserve, not the 3 s asked for
+        self.assertEqual(self.in_hook(wait, limit=0), "taken")  # no time left at all: a free lock is still taken
 
     def test_a_file_lock_wait_ends_by_the_hooks_deadline(self):
         target = self.root / "notes.md"
@@ -79,20 +86,21 @@ class LockWaitTests(unittest.TestCase):
             with core.file_lock(target, 0):
                 taken.set()
                 release.wait(10)
+
+        def wait():
+            t0 = time.monotonic()
+            with core.file_lock(target, 3.0) as got:
+                return "taken" if got else time.monotonic() - t0
         with mock.patch.object(core, "STATE", self.root):
             t = threading.Thread(target=holder)
             t.start()
             try:
                 self.assertTrue(taken.wait(5))
-                _budget().start(0.6)
-                t0 = time.monotonic()
-                with core.file_lock(target, 3.0) as got:
-                    self.assertFalse(got)
-                waited = time.monotonic() - t0
+                waited = self.in_hook(wait, limit=1)
             finally:
                 release.set()
                 t.join(10)
-        self.assertLess(waited, 1.5)  # the budget's 0.6 s, not the 3 s asked for
+        self.assertLess(waited, 1.5)  # the budget's 0.8 s less its reserve, not the 3 s asked for
 
     def test_a_hooks_budget_is_its_limit_less_a_margin(self):
         # 2 s of margin, a fifth of a limit under 10 s; no budget for an event the settings give no limit
