@@ -305,12 +305,16 @@ def nested(sess: dict) -> bool:
     (`claude -p`, `codex exec`, or any entrypoint set on a command line), whatever surface it recorded, and its
     prompts are that session's text. A parent counts when another session's record holds its pid and it is an agent
     process (core.is_agent_process), or devkit could not read its command line: a pid an ended session left behind
-    that now names a shell or a terminal is no session. Codex threads of one process share its pid, never a parent."""
+    that now names a shell or a terminal is no session. Codex threads of one process share its pid, never a parent.
+    The application the session runs in never counts (_host_app): Claude Desktop starts each Code-tab conversation
+    itself, and a Code-tab session recorded before devkit read the tab's agent path whole holds Claude.app's pid."""
     pid = (sess or {}).get("pid")
     if not isinstance(pid, int) or pid <= 1:
         return False
     above, args = _parents_of(pid)
     cands = {p for p in above if p > 1 and (p not in args or core.is_agent_process(args[p]))}
+    if cands:
+        cands.discard(_host_app(above, args))
     if not cands:
         return False
     me = ((sess or {}).get("agent"), (sess or {}).get("session"))
@@ -319,6 +323,25 @@ def nested(sess: dict) -> bool:
         if isinstance(s, dict) and s.get("pid") in cands and (s.get("agent"), s.get("session")) != me:
             return True
     return False
+
+
+SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "tcsh", "csh")
+
+
+def _host_app(above: list, args: dict):
+    """The application a process runs in, when the application started it with no shell between them -> its pid,
+    else None: the topmost of its parents below launchd (`above`, nearest first), when its real executable is an
+    application's own (_app_main), and each parent between it and the process is one devkit read (`args`) and none
+    of them a shell. Claude Desktop starts each Code-tab conversation's Claude Code this way, through its helper; a
+    session an agent's shell started has that shell between, and the agent itself is no application started by
+    launchd."""
+    top = [p for p in above if isinstance(p, int) and p > 1]
+    if not top or not _app_main(_exe_path(top[-1])):
+        return None
+    if any(p not in args or os.path.basename(str(args[p]).split(" ", 1)[0]).lstrip("-") in SHELLS
+           for p in top[:-1]):
+        return None
+    return top[-1]
 
 
 def _terminal_of(pid):
