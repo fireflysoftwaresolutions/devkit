@@ -211,5 +211,39 @@ class ImplicitStepTests(Lanes):
         self.assertNotIn("runs none", out)
         self.assertEqual(self.run_()["agents"]["a_ser"]["updates"][-1].get("step"), "review")
 
+
+class CheckoutTests(Lanes):
+    # Scopes are kept repository-relative with the checkout they count in (progress._scope_checkout). A lane that
+    # holds steps of two checkouts (reviews share a lane) counted every glob in the first step's checkout.
+    def setUp(self):
+        super().setUp()
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.main, self.wta, self.wtb = repo_with_worktrees(d.name, Path(d.name) / "wtA", Path(d.name) / "wtB")
+        pg.start("Release", plan=["ui=30m", "api=30m", "review-ui=20m [review] after ui",
+                                  "review-api=20m [review] after api"], now=self.m(0))
+        for name in ("ui", "api"):
+            pg.step(f"{name} done", which=name, check="✓ 12 tests pass", now=self.m(2))
+        pg.assign("review-ui", "Seraph", scope=f"{self.wta}/ui/**", cwd=str(self.wta), why="test", now=self.m(3))
+        pg.assign("review-api", "Seraph", scope=f"{self.wtb}/lib/**", cwd=str(self.wtb), why="test", now=self.m(3))
+        launch("a_ser", "devkit:seraph", "Seraph: review-ui and review-api", at=self.m(4))
+        self.assertEqual((self.held("review-ui"), self.held("review-api")), (("a_ser", "running"),) * 2)
+
+    def holders(self, path):
+        return [h["lane"] for h in pg.scope_holders(str(path), "claude", "s1", cwd=str(self.main), now=self.m(5))]
+
+    def test_each_held_steps_files_are_the_lanes_only_in_that_steps_checkout(self):
+        self.assertEqual([self.holders(p) for p in (self.wta / "ui" / "x.ts", self.wtb / "lib" / "x.py",
+                                                    self.wta / "lib" / "x.py", self.wtb / "ui" / "x.ts")],
+                         [["a_ser"], ["a_ser"], [], []])
+
+    def test_the_lanes_scope_in_a_checkout_holds_only_the_globs_of_its_steps_there(self):
+        run = self.run_()
+        self.assertEqual((pg.lane_scope(run, "a_ser", str(self.wta)), pg.lane_scope(run, "a_ser", str(self.wtb))),
+                         ([["ui/**"]], [["lib/**"]]))
+        self.assertEqual((pg.lane_home(run, "a_ser", str(self.wta)), pg.lane_home(run, "a_ser", str(self.wtb))),
+                         (str(Path(self.wta).resolve()), str(Path(self.wtb).resolve())))
+
+
 if __name__ == "__main__":
     unittest.main()

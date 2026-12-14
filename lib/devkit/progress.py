@@ -2299,10 +2299,14 @@ def _lane_checkout(run: dict, aid: str) -> str:
     return next((x.get("checkout") for x in coord.held(run, aid) if x.get("checkout")), "")
 
 
-def lane_home(run: dict, aid: str) -> str:
+def lane_home(run: dict, aid: str, top: str | None = None) -> str:
     """The checkout lane `aid`'s scope counts in, a helper's from the member above it (lane_chain): '' when its
-    scope names none, and counts in every checkout of the repository."""
-    return next((h for h in (_lane_checkout(run, k) for k in lane_chain(run, aid)) if h), "")
+    scope names none, and counts in every checkout of the repository. A lane whose steps count in two checkouts (its
+    reviews) has a home in each: with `top`, that checkout when one of its steps counts there, else the first one
+    its steps count in, where `dev commit` says its scope counts."""
+    homes = [x["checkout"] for k in lane_chain(run, aid) for x in coord.held(run, k) if x.get("checkout")]
+    here = core.real(str(top)) if top else ""
+    return next((h for h in homes if here and core.real(h) == here), homes[0] if homes else "")
 
 
 def _scope_clash(run: dict, aid: str, lane: dict, clash: list, globs: list, checkout: str, top: str) -> str:
@@ -3147,12 +3151,14 @@ def _member_lanes(run, ref: str, now: float | None = None) -> tuple:
     return [(k, v) for k, v, g in marks if not g], [(k, v, g) for k, v, g in marks if g]
 
 
-def _holder(run: dict, aid: str, lane: dict, globs, facts, now: float, alive, own: bool) -> dict:
+def _holder(run: dict, aid: str, lane: dict, globs, facts, now: float, alive, own: bool, step=None) -> dict:
+    """Who holds a path, for scope_holders: `step`, the lane's step whose scope holds it (its name and checkout),
+    else its first open step and the lane's home."""
     from . import crew
     m = crew._for_lane(lane)
     who = crew.who(m) if m else (lane.get("persona") or lane.get("label") or "a crew member")
-    st = next((s for s in run.get("plan") or [] if isinstance(s, dict) and s.get("owner") == aid
-               and s.get("state") not in DONE), None)
+    st = step or next((s for s in run.get("plan") or [] if isinstance(s, dict) and s.get("owner") == aid
+                       and s.get("state") not in DONE), None)
     lv = lane_state(run, aid, lane, facts, now, alive, own)
     to = m["id"] if m else shlex.quote(lane.get("label") or who)
     do = {"working": f"wait until they finish, or ask: dev crew ask --to {to} \"…\"",
@@ -3161,7 +3167,24 @@ def _holder(run: dict, aid: str, lane: dict, globs, facts, now: float, alive, ow
     return {"who": who, "member": m["id"] if m else None, "lane": aid, "agent": run.get("agent") or "claude",
             "session": str(run.get("session") or ""), "run": run.get("goal") or "",
             "step": (st or {}).get("name") or "", "scope": sorted(g for g in globs if isinstance(g, str)),
-            "checkout": lane_home(run, aid), "own": own, "to": to, "do": do, **lv}
+            "checkout": (step.get("checkout") or "") if step else lane_home(run, aid), "own": own, "to": to, "do": do,
+            **lv}
+
+
+def _scoped_steps(run: dict, aid: str, lane: dict, owned: bool = False) -> list:
+    """The scopes lane `aid` holds, one per step -> [(step or None, checkout, globs)]: each step it runs (coord.held)
+    that has a scope, with the checkout that step's scope was given in ('' for every checkout). With `owned`, as
+    another session's run is read (lanescope.scope_owner_across): each open step it owns, and the globs of the
+    lane's own scope that none of them gives (a scope given to the lane, not to a step), where the lane counts it. A
+    lane holds a step's files only in that step's checkout, so a reviewer whose reviews count in two worktrees holds
+    neither's files in the other."""
+    steps = [s for s in (run or {}).get("plan") or [] if isinstance(s, dict) and s.get("owner") == aid
+             and s.get("state") not in DONE] if owned else coord.held(run, aid)
+    out = [(s, s.get("checkout") or "", [g for g in s.get("scope") or [] if isinstance(g, str) and g])
+           for s in steps if s.get("scope")]
+    given = {g for _, _, globs in out for g in globs}
+    own = [g for g in (lane.get("scope") or [] if owned else []) if isinstance(g, str) and g and g not in given]
+    return out + ([(None, lane.get("checkout") or "", own)] if own else [])
 
 
 def scope_holders(path, agent: str, sid: str, cwd: str | None = None, me: str = "main", now: float | None = None,
@@ -3193,10 +3216,13 @@ def scope_holders(path, agent: str, sid: str, cwd: str | None = None, me: str = 
         for aid, lane in (run.get("agents") or {}).items():
             if not isinstance(lane, dict) or lane.get("state") != "running":
                 continue
-            # a scope given in one checkout (_scope_checkout) counts there, else in the checkout its session works in
-            if lanescope.scope_owner_across(ap, runs=[dict(run, agents={aid: lane})], me_session=sid,
-                                            checkout_of=lambda r, lane=lane: lane.get("checkout") or top(r)):
-                out.append(_holder(run, aid, lane, coord.scope(run, aid), facts, now, alive, own=False))
+            # each step's scope counts in the checkout it was given in (_scope_checkout), else in the checkout its
+            # session works in: given one step at a time, so a step's globs never count in another step's checkout
+            hit = next((x for x in _scoped_steps(run, aid, lane, owned=True) if lanescope.scope_owner_across(
+                ap, runs=[dict(run, plan=[], agents={aid: dict(lane, scope=x[2])})], me_session=sid,
+                checkout_of=lambda r, c=x[1]: c or top(r))), None)
+            if hit:
+                out.append(_holder(run, aid, lane, hit[2], facts, now, alive, own=False, step=hit[0]))
     if isinstance(mine, dict) and mine.get("state") != "done":
         run = normalize(mine)
         expire_stale(run, now)
@@ -3204,11 +3230,12 @@ def scope_holders(path, agent: str, sid: str, cwd: str | None = None, me: str = 
         for aid, lane in (run.get("agents") or {}).items():
             if aid == me or not isinstance(lane, dict) or lane.get("state") != "running":
                 continue
-            # a scope given in one checkout counts there: the same relative files of another checkout are not its
-            home = _lane_checkout(run, aid)
-            here = lanescope.scope_rel(path, cwd, home) if home else rel
-            if _in_globs(here, coord.scope(run, aid)):
-                out.append(_holder(run, aid, lane, coord.scope(run, aid), facts, now, alive, own=True))
+            # a step's scope given in one checkout counts there: the same relative files of another checkout are not
+            # its, nor are the files of the checkout another step of the lane counts in
+            hit = next((x for x in _scoped_steps(run, aid, lane) if _in_globs(
+                lanescope.scope_rel(path, cwd, x[1]) if x[1] else rel, x[2])), None)
+            if hit:
+                out.append(_holder(run, aid, lane, hit[2], facts, now, alive, own=True, step=hit[0]))
     return out
 
 
@@ -7309,22 +7336,29 @@ def lane_tools(run: dict, aid: str):
     return max((_lane_level(run["agents"][k]) for k in chain), key=TOOL_LEVELS.index)
 
 
-def lane_scope(run: dict, aid: str) -> list:
+def lane_scope(run: dict, aid: str, top: str | None = None) -> list:
     """The scope a lane edits in, as layers [[globs], …]: one per lane in its parent chain that has a scope, the
     globs of the steps it runs (coord.scope), never a stored copy. A path must match every layer, so a helper stays
     inside its member's files. A crew member's lane in a run with a plan that runs no step holds no file: its layer
     is empty ([]), so a blocked, closed or reassigned step's files are no longer its own. [] when nothing is scoped:
-    a lane that runs steps without a scope, a helper, or an agent outside the crew."""
+    a lane that runs steps without a scope, a helper, or an agent outside the crew. With `top`, a checkout: only the
+    globs of the steps that count in the lane's home there (lane_home: a step bound to it, or to no checkout), so a
+    lane whose reviews count in two checkouts holds each one's files only in its own; a member's lane whose steps
+    all count elsewhere holds no file of it."""
     plan = (run or {}).get("plan") or []
+    home = lane_home(run, aid, top) if top else None
     layers = []
     for k in lane_chain(run, aid):
         lane = run["agents"][k]
-        globs = coord.scope(run, k)
+        held = coord.held(run, k)
+        here = held if home is None else [x for x in held if _same_checkout(x.get("checkout") or "", home)]
+        globs = coord.scope(run, k) if home is None else \
+            sorted({g for x in here for g in x.get("scope") or [] if isinstance(g, str) and g})
         if not globs and not plan and lane.get("scope"):
             globs = sorted(lane["scope"])  # a run without a plan, recorded before scopes came from steps
         if globs:
             layers.append(globs)
-        elif plan and lane.get("persona") and (lane.get("parent") or "main") == "main" and not coord.held(run, k):
+        elif plan and lane.get("persona") and (lane.get("parent") or "main") == "main" and not here:
             layers.append([])
     return layers
 
