@@ -233,11 +233,41 @@ def hold(path, wait: float | None = None):
 
 # --------------------------------------------------------------------------- reading and writing
 
-def _parse(text):
+def _parse(text, trusted=False):
     """A record's text parsed by core.load_json: ValueError, as for any record that does not parse, when it is nested
-    deeper than core.JSON_MAX_DEPTH or past what the parser can nest. Imported at the call, as _trusted_root does."""
+    deeper than core.JSON_MAX_DEPTH or past what the parser can nest. `trusted` (_record_text only) skips the walk to
+    core.JSON_MAX_DEPTH and keeps the parser's guard. Imported at the call, as _trusted_root does."""
     from . import core
-    return core.load_json(text)
+    return core.load_json(text, trusted=trusted)
+
+
+def _record_text(path):
+    """(the record's bytes, whether they may skip core.load_json's walk to its nesting limit). Only for a record under
+    the state root (core.STATE, links resolved, never under core.HANDOFF) opened without following a link (_directory,
+    _open_leaf) that fstat shows is a regular file this user owns and that neither group nor others may write: only
+    devkit writes such a file, and only a process of this user could plant a deep value in it, which could rewrite
+    the state anyway. Every other file, a link into the handoff repository among them, is read as before and gets the
+    full check. Message records (messaging-v2) never come here: load_bounded checks them in full."""
+    from . import core
+    p = _absolute(Path(path))
+    root, real = _trusted_root(p)
+    resolved = os.path.realpath(p) if root is not None else ""
+    if root is not None and _inside(resolved, str(real)) and not _inside(resolved, os.path.realpath(core.HANDOFF)):
+        try:
+            with _directory(p.parent) as directory:
+                fd = _open_leaf(directory, p.name, os.O_RDONLY)
+        except StateBusy:
+            fd = None  # a link or an unsafe folder on the way: read as any other file, with the full check
+        if fd is not None:
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                raw = stream.read()
+            return raw, stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022
+    return Path(path).read_bytes(), False
+
+
+def _inside(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
 def read(path):
@@ -245,7 +275,7 @@ def read(path):
     try:
         if "messaging-v2" in Path(path).parts:
             return load_bounded(path, None)
-        doc = _parse(Path(path).read_text())
+        doc = _parse(*_record_text(path))
     except (OSError, ValueError):
         return None
     return doc if isinstance(doc, dict) else None
@@ -260,7 +290,7 @@ def load(path):
         return load_bounded(path, None)
     for i in range(3):
         try:
-            doc = _parse(path.read_text())
+            doc = _parse(*_record_text(path))
             if isinstance(doc, dict):
                 return doc
         except FileNotFoundError:

@@ -50,6 +50,7 @@ def _log(msg: str):
 
 
 _PAYLOAD = {}  # the payload this hook run read, for run() to name its session once the handler is done
+_NO_SESSION = False  # this hook run acts as no session: it did not come from its host (_provenance)
 
 
 def _stdin_json() -> dict:
@@ -487,7 +488,7 @@ def _register_session(agent: str, sid: str, cwd: str, data: dict = None) -> Path
     return f
 
 
-def _claim_process(agent: str, sid: str, f: Path, pid=None):
+def _claim_process(agent: str, sid: str, f: Path, pid=None, takeover: bool = False):
     """Record the agent process this session runs in (pid, pid_start), on every way a session registers: SessionStart,
     or the first prompt of a session that had none (Claude Code gives a running conversation a new session id after a
     compaction), and again whenever the record names another process than the one running the session (_heal_process).
@@ -496,15 +497,23 @@ def _claim_process(agent: str, sid: str, f: Path, pid=None):
     already (default: the nearest agent above this hook, progress.agent_pid). An older Claude Code record that holds
     the same process is kept, marked superseded_by this session, and gives the pid up (pid_superseded): one Claude
     Code process runs one conversation, and its shells still name the older id in DEVKIT_SESSION. Codex runs several
-    threads in one process, so its records keep their pids."""
+    threads in one process, so its records keep their pids. A record that claims its process again is no longer
+    superseded. `takeover`: this session's own prompt or main-session call proves it is the conversation that runs in
+    the process now (only the live conversation makes them), so any other Claude Code record that holds the process
+    gives it up, a newer one too (one that a forged SessionStart made, or that a compaction left while the older id
+    goes on)."""
     from . import approvals, progress
     pid = pid or progress.agent_pid()
     if not pid:
         return
     rec = state.read(f) or {}
     start = approvals.pid_start(pid)  # ps, before any lock
-    if rec.get("pid") != pid or rec.get("pid_start") != start:
-        state.update(f, lambda d: d.update(pid=pid, pid_start=start), create=False)
+    if rec.get("pid") != pid or rec.get("pid_start") != start or rec.get("superseded_by"):
+        def claim(d):
+            d.update(pid=pid, pid_start=start)
+            for k in ("pid_superseded", "superseded_by", "superseded_at"):
+                d.pop(k, None)
+        state.update(f, claim, create=False)
     if agent != "claude":
         return
     took = False
@@ -514,7 +523,7 @@ def _claim_process(agent: str, sid: str, f: Path, pid=None):
         other = state.read(g) or {}
         if other.get("agent") != agent or other.get("pid") != pid or \
                 (other.get("pid_start") and start and other["pid_start"] != start) or \
-                float(other.get("started") or 0) > float(rec.get("started") or time.time()):
+                (not takeover and float(other.get("started") or 0) > float(rec.get("started") or time.time())):
             continue
 
         def supersede(d):
@@ -535,6 +544,8 @@ def _claim_process(agent: str, sid: str, f: Path, pid=None):
 
 def session_start(agent: str):
     data = _stdin_json()
+    if _NO_SESSION:  # a session start its host did not make registers no session and claims no process
+        return
     cwd = data.get("cwd") or os.getcwd()
     sid = data.get("session_id") or f"pid{os.getppid()}"
     f = _register_session(agent, sid, cwd, data)
@@ -2007,8 +2018,8 @@ def _heal_process(agent: str, data: dict):
     an older devkit made in Claude Desktop's Code tab names Claude.app, the parent of every Code-tab session, so a
     `claude -p` a member's shell starts below the session's own process would not read as nested until the session's
     next prompt. Only a process the kernel names as the nearest agent above this hook (progress.agent_pid, read on a
-    mismatch only) is claimed. A record a newer session id of the same conversation superseded (a compaction) claims
-    nothing."""
+    mismatch only) is claimed. A superseded record takes its process back at a main-session call, which only the live
+    conversation makes (_claim_process takeover); a crew member's call heals no superseded record."""
     from . import progress
     sid = str(data.get("session_id") or "")
     owner = progress.call_entry(data).get("agent_pid")
@@ -2016,8 +2027,9 @@ def _heal_process(agent: str, data: dict):
         return
     f = _session_file(agent, sid)
     rec = (state.read(f) or {}) if f.exists() else {}
-    if rec and rec.get("pid") != owner and not rec.get("superseded_by") and progress.agent_pid() == owner:
-        _claim_process(agent, sid, f, owner)
+    main = not data.get("agent_id")
+    if rec and rec.get("pid") != owner and (main or not rec.get("superseded_by")) and progress.agent_pid() == owner:
+        _claim_process(agent, sid, f, owner, takeover=main)
 
 
 def _text_pinnable(agent: str, data: dict) -> bool:
@@ -4041,9 +4053,10 @@ def _prompt(agent: str, data: dict):
         _session_lessons_shown(data, _SEEN.pop(cwd, {}))
         _log(f"prompt {agent}: session {sid[:12]} had no SessionStart; devkit context injected")
     elif sid and agent == "claude":
-        try:  # the record names the process running the session: one an earlier prompt made names none, and one an
-            # older devkit made in Claude Desktop's Code tab names Claude.app, the parent of every Code-tab session
-            _claim_process(agent, sid, _session_file(agent, sid))
+        try:  # the record names the process running the session: one an earlier prompt made names none, one an
+            # older devkit made in Claude Desktop's Code tab names Claude.app, the parent of every Code-tab session,
+            # and one another session id superseded takes it back: only the live conversation prompts
+            _claim_process(agent, sid, _session_file(agent, sid), takeover=True)
         except Exception:
             _log(f"prompt pid {agent}: {traceback.format_exc()[-300:]}")
     overlaps = ""
@@ -5074,7 +5087,7 @@ def run(event: str, agent: str) -> int:
         return 0  # devkit's own headless call (ai.ask): no session, no progress, no gates
     state.WAIT, state.SAY_BUSY = state.HOOK_WAIT, False  # a hook waits at most 2 s for a record, silently
     started = time.monotonic()
-    seconds = _budget_seconds(event)
+    seconds = _budget_seconds(event, agent)
     if seconds is not None:  # its deadline: lock waits end by it, and bookkeeping gives way to it (budget)
         budget.start(seconds)
     marked = _bug_marks_start(event)
@@ -5110,12 +5123,12 @@ def run(event: str, agent: str) -> int:
 HOOK_MARGIN = 2.0  # seconds a hook's budget keeps below its time limit: the interpreter's start, imports and output
 
 
-def _budget_seconds(event: str):
-    """How long a hook run of `event` may take: its time limit in devkit's hook settings (bugs._hook_limits) less
+def _budget_seconds(event: str, agent: str = None):
+    """How long a hook run of `event` may take: its time limit in `agent`'s hook settings (bugs._hook_limits) less
     HOOK_MARGIN, or less a fifth of a limit under 10 s. None for an event they give no limit (the status line)."""
     try:
         from . import bugs
-        limit = bugs._hook_limits().get(event)
+        limit = bugs._hook_limits(agent).get(event)
     except Exception:
         _log(f"budget {event}: {traceback.format_exc()[-300:]}")
         return None
@@ -5141,6 +5154,12 @@ def _must_run():
 BIND_FIELDS = ("session_id", "agent_id", "agent_type", "subagent_type", "transcript_path", "cwd")  # what bind reads
 BIND_RETRY_S = 86400  # a dropped binding older than this is let go: its launch record has expired
 BIND_RETRY_WAIT = 0.5  # seconds a retry waits for the session's record: a backstop takes no hook's budget
+
+
+def _linked(d: Path) -> bool:
+    """Is the session's binds folder, or the binds folder above it, a link? devkit then neither reads, writes nor
+    removes anything there: a link could point its writes and removals anywhere."""
+    return d.is_symlink() or d.parent.is_symlink()
 
 
 def _binds_dir(agent: str, sid: str) -> Path:
@@ -5169,6 +5188,8 @@ def _bind_dropped(event: str, agent: str, data: dict, exc: BaseException):
         entry = {k: data[k] for k in BIND_FIELDS if isinstance(data.get(k), str)}
         entry.update(ts=round(time.time(), 3), event=event)
         d = _binds_dir(agent, sid)
+        if _linked(d):
+            raise OSError(f"{d} is a link: devkit writes no binding there")
         d.mkdir(mode=0o700, parents=True, exist_ok=True)  # owner-only, as the session records are
         tmp = d / f".{aid}.{os.getpid()}.tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -5189,11 +5210,16 @@ def _retry_binds(agent: str):
     each as the member's stop binds, never resuming a lane that finished meanwhile. A backstop, never this hook's own
     must-run work: one hook of the session retries at a time (the others go on at once), and each retry waits at most
     BIND_RETRY_WAIT for the record. One that binds, or that its member's own hook bound since, leaves the record; one
-    the lock still keeps out stays for the next hook; one older than BIND_RETRY_S is let go."""
+    the lock still keeps out stays for the next hook; one older than BIND_RETRY_S is let go. A record that does not
+    parse, or a link, is set aside (<name>.unreadable), never removed; a binds folder that is a link is left alone
+    (_linked)."""
     sess = os.environ.get("DEVKIT_SESSION", "")
     if budget.current() is None or not sess.startswith(f"{agent}:"):
         return
     d = _binds_dir(agent, sess.split(":", 1)[1])
+    if _linked(d):
+        _log(f"bind retry {agent}: {d} is a link; devkit leaves it alone")
+        return
     if not d.is_dir():
         return
     from . import progress
@@ -5208,8 +5234,13 @@ def _retry_binds(agent: str):
                     entry = None if f.is_symlink() else core.load_json(f.read_text())
                 except (OSError, ValueError):
                     entry = None
-                if isinstance(entry, dict) and isinstance(entry.get("ts"), (int, float)) and \
-                        time.time() - entry["ts"] < BIND_RETRY_S:
+                if not (isinstance(entry, dict) and isinstance(entry.get("ts"), (int, float))):
+                    try:  # not devkit's record: kept for a look, and never read again
+                        f.rename(f.with_name(f.name + ".unreadable"))
+                    except OSError:
+                        pass
+                    continue
+                if time.time() - entry["ts"] < BIND_RETRY_S:
                     try:
                         if progress.bind(agent, entry, now=entry["ts"], resume=False):
                             _log(f"bind retry {agent}: {str(entry.get('agent_id'))[:16]}, dropped at "
@@ -5248,14 +5279,22 @@ def _own_identity(event: str, agent: str) -> dict:
     arguments and the session of its payload. The variables a hook inherits name whatever launched the agent: a Codex
     started from a Claude Code terminal carries that session, from a crew member's shell its lane too. The member a
     hook acts for is its payload's agent_id, never DEVKIT_FROM_AGENT, and the main session is never DEVKIT_SPEAKER
-    (the stamp the PreToolUse hook puts on the main session's `dev watch` and `dev session` calls). The payload stays on stdin.
-    -> the variables as they were, for _restore_identity."""
+    (the stamp the PreToolUse hook puts on the main session's `dev watch` and `dev session` calls). The payload stays
+    on stdin, without the session and member it names when the hook did not come from its host (_provenance): the
+    hook then acts as no session. -> the variables as they were, for _restore_identity."""
+    global _NO_SESSION
+    _NO_SESSION = False
     saved = {k: os.environ.get(k) for k in IDENTITY_VARS}
     try:
         raw = sys.stdin.read()
-        sys.stdin = io.StringIO(raw)
         payload = core.load_json(raw) if raw.strip() else {}
         sid = str(payload.get("session_id") or "") if isinstance(payload, dict) else ""
+        why = _provenance(event, agent, payload) if isinstance(payload, dict) and payload else ""
+        _NO_SESSION = bool(why)
+        if why:
+            _refuse_provenance(event, agent, payload, why)
+            raw, sid = json.dumps({k: v for k, v in payload.items() if k not in ANONYMOUS_DROPS}), ""
+        sys.stdin = io.StringIO(raw)
     except (OSError, ValueError, TypeError):
         sid = ""
     try:
@@ -5269,6 +5308,47 @@ def _own_identity(event: str, agent: str) -> dict:
     except (ValueError, TypeError):  # a session id no environment can hold: the records keep what they inherited
         _log(f"{event} {agent}: identity not set: {traceback.format_exc()[-200:]}")
     return saved
+
+
+ANONYMOUS_DROPS = ("session_id", "agent_id", "agent_type", "transcript_path")  # what a hook of no session loses
+
+
+def _provenance(event: str, agent: str, payload: dict) -> str:
+    """Why this hook run may not act as the session its payload names, "" when it may. `dev hook <event>` is a command
+    any process can run with a payload it wrote, and a host starts its hooks itself, never inside one of its tool
+    calls: a hook whose own process or any parent is the pinned shell of a tool call that still runs (a crew member's
+    call running the hook, or replaced by it with exec: identity.in_tool_call) is refused, on any host. A Claude Code
+    hook must also run below its session's recorded agent process (pid and start time) when that process still runs
+    as recorded: Claude Code starts its hooks itself (the call ledger's launcher_pid is its agent_pid). Codex's
+    process tree is not captured yet, so its hooks keep the in-call rule only."""
+    from . import approvals, identity
+    lineage = core.lineage()
+    pin = identity.in_tool_call(lineage)
+    if pin:
+        return f"it runs inside a tool call ({pin}): a host never starts a hook there"
+    sid = str(payload.get("session_id") or "")
+    if agent != "claude" or not sid:
+        return ""
+    rec = state.read(_session_file(agent, sid)) or {}
+    pid = rec.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid in {p for p, _ in lineage}:
+        return ""
+    if approvals.pid_alive(pid, rec.get("pid_start")) is True:
+        return f"it does not run below its session's agent process {pid}"
+    return ""
+
+
+def _refuse_provenance(event: str, agent: str, payload: dict, why: str):
+    """A hook run that acts as no session: logged and audited (caller.hook-refused) with what its payload claimed, so
+    a forged hook leaves a trace."""
+    _log(f"{event} {agent}: acts as no session: {why}")
+    try:
+        from . import audit
+        audit.record("caller.hook-refused", event, why, "blocked", session=str(payload.get("session_id") or "")[:80],
+                     host_agent=agent, lane=str(payload.get("agent_id") or "")[:80],
+                     ancestors=[p for p, _ in core.lineage()][:16])
+    except Exception:
+        pass
 
 
 def _restore_identity(saved: dict):

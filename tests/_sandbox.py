@@ -656,3 +656,12 @@ def _launch(argv: list) -> int:
 
 if __name__ == "__main__":
     sys.exit(_npm_guard(sys.argv[2:]) if sys.argv[1:2] == ["--npm-guard"] else _launch(sys.argv[1:]))
+
+
+# The net comes with the sandbox: a module that imports only this one, then devkit, still gets the run's temporary
+# home (tests/_hermetic.py activates when devkit is first imported). Loaded last, so _hermetic finds this module whole.
+if __name__ != "__main__" and "_hermetic" not in sys.modules:
+    _tests = os.path.dirname(os.path.abspath(__file__))
+    if _tests not in sys.path:
+        sys.path.insert(0, _tests)
+    import _hermetic  # noqa: E402,F401

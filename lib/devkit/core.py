@@ -748,6 +748,53 @@ def proc_args(pid):
     return (exe_path(pid), argv) if argv else None
 
 
+def proc_info(pid):
+    """(parent pid, start time in seconds with microseconds) of process `pid`, from the kernel: proc_pidinfo on macOS,
+    /proc on Linux. None when it has exited or the system does not say."""
+    import struct
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    if sys.platform == "darwin":
+        import ctypes
+        try:
+            lib = proc_info.lib = getattr(proc_info, "lib", None) or ctypes.CDLL("/usr/lib/libproc.dylib")
+            buf = ctypes.create_string_buffer(136)  # struct proc_bsdinfo (PROC_PIDTBSDINFO)
+            if lib.proc_pidinfo(ctypes.c_int(pid), ctypes.c_int(3), ctypes.c_uint64(0), buf, ctypes.c_int(136)) != 136:
+                return None
+        except (OSError, AttributeError):
+            return None
+        sec, usec = struct.unpack_from("QQ", buf, 120)
+        return struct.unpack_from("I", buf, 16)[0], sec + usec / 1e6
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            stat_ = fh.read()
+        fields = stat_[stat_.rindex(")") + 2:].split()
+        with open("/proc/stat") as fh:
+            boot = next(float(ln.split()[1]) for ln in fh if ln.startswith("btime"))
+        return int(fields[1]), boot + int(fields[19]) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, StopIteration, IndexError):
+        return None
+
+
+def lineage(pid=None) -> list:
+    """Process `pid` (default this one) and its parents up to launchd, nearest first, as (pid, start time), from the
+    kernel (proc_info): never `ps`, never a command line. It stops at a process the kernel no longer knows."""
+    out, pid = [], os.getpid() if pid is None else pid
+    while isinstance(pid, int) and pid > 1 and len(out) < 64:
+        info = proc_info(pid)
+        if info is None:
+            break
+        out.append((pid, info[1]))
+        if info[0] in {p for p, _ in out}:
+            break
+        pid = info[0]
+    return out
+
+
 def exe_path(pid) -> str:
     """The real executable of process `pid`, from the kernel (libproc's proc_pidpath on macOS, /proc/<pid>/exe on
     Linux), links resolved, never its command line, which the process sets itself (`exec -a`); "" when it cannot be
@@ -780,14 +827,14 @@ def agent_process(args: str, pid=None):
     when devkit cannot tell.
 
     With the process's `pid`, the program is read from the kernel (proc_args, exe_path) when the command line is that
-    process's (it starts with the kernel's argv[0]): its argv[0] whole, so a path with spaces in it (Claude Desktop
-    runs Claude Code from …/Library/Application Support/Claude/…/claude.app/Contents/MacOS/claude) and the helpers in
-    its bundle (…/Claude Helper.app/Contents/MacOS/Claude Helper) are judged by their own name, and the path it was
-    started from and its executable, so an agent whose file an update deleted or that runs under another argv[0] is
-    still one. Otherwise the line's first word decides; nothing is ever tried on disk. None: a pid whose line starts
-    with an absolute path, which may have spaces in it, that the kernel did not confirm (it exited, a sandbox denies
-    the read, or the pid is another process now): a caller that must not miss an agent counts it as one, one that
-    trusts an agent never does (is_agent_process)."""
+    process's (it starts with the kernel's argv[0]): the path it was started from and its real executable, each read
+    whole, so a path with spaces in it (Claude Desktop runs Claude Code from …/Library/Application Support/Claude/…/
+    claude.app/Contents/MacOS/claude) and the helpers in its bundle (…/Claude Helper.app/Contents/MacOS/Claude Helper)
+    are judged by their own name, an agent whose file an update deleted is still one (the start path outlives it),
+    and a process that only names itself an agent (`exec -a claude`: argv[0]) is not. Otherwise the line's first word
+    decides; nothing is ever tried on disk. None: a pid whose line starts with an absolute path, which may have spaces
+    in it, that the kernel did not confirm (it exited, a sandbox denies the read, or the pid is another process now):
+    a caller that must not miss an agent counts it as one, one that trusts an agent never does (is_agent_process)."""
     words = (args or "").split()
     if not words:
         return False
@@ -795,7 +842,7 @@ def agent_process(args: str, pid=None):
     kernel = proc_args(pid) if pid is not None else None
     if kernel and kernel[1] and kernel[1][0] and line.startswith(kernel[1][0]):
         path, argv = kernel
-        programs = [p for p in (argv[0], path, exe_path(pid)) if p]
+        programs = [p for p in (path, exe_path(pid)) if p]
         return any(_is_agent_program(p) for p in programs) or any(_node_agent(p, argv[1:3]) for p in programs)
     if _is_agent_program(words[0]) or _node_agent(words[0], words[1:3]):
         return True
@@ -844,8 +891,8 @@ def set_by_developer(environ=None, ancestry=_LOOKUP, terminal=None) -> bool:
     if any(env.get(k) for k in AGENT_MARKERS):
         return False
     if ancestry is _LOOKUP:  # read from the kernel: each parent with its pid
-        chain = _ancestry(pids=True)
-        if chain is None or any(is_agent_process(a, p) for p, a in chain):
+        chain = _ancestry(pids=True)  # one the kernel cannot confirm (agent_process: None) may be an agent: it counts
+        if chain is None or any(agent_process(a, p) is not False for p, a in chain):
             return False
     elif ancestry is None or any(is_agent_process(a) for a in ancestry):
         return False
@@ -1225,18 +1272,20 @@ def _finite_float(text):
     return f
 
 
-def load_json(text, allow_nan=True):
+def load_json(text, allow_nan=True, trusted=False):
     """json.loads for text another machine or person may have written -> its value, or ValueError when no reader can
     read it: json.JSONDecodeError when it is not JSON (cut short, say), JSONDepthError past what the parser can nest
     or hold (RecursionError, MemoryError) or nested deeper than JSON_MAX_DEPTH, JSONNonFiniteError for NaN or Infinity
     or a number past a float's range when `allow_nan` is false (text a Node program reads too, such as Claude Code's
     settings), and the parser's own ValueError otherwise (an integer of more digits than Python converts). Every
-    devkit read of such text parses it with this (read_json, audit.parse_line)."""
+    devkit read of such text parses it with this (read_json, audit.parse_line). `trusted` skips the walk to
+    JSON_MAX_DEPTH and keeps the parser's own guard: only state's record reader passes it, for a private record only
+    devkit writes (state._record_text)."""
     try:
         v = json.loads(text) if allow_nan else json.loads(text, parse_constant=_no_nonfinite, parse_float=_finite_float)
     except (RecursionError, MemoryError):
         raise JSONDepthError("nested too deep to parse") from None
-    if _json_deeper(v, text):
+    if not trusted and _json_deeper(v, text):
         raise JSONDepthError(f"nested deeper than {JSON_MAX_DEPTH} levels")
     return v
 
