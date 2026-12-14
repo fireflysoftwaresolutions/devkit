@@ -27,7 +27,7 @@ import _hermetic  # noqa: E402
 _hermetic.activate()
 sys.path.insert(0, str(ROOT / "lib"))
 
-from devkit import audit, core, setup  # noqa: E402
+from devkit import audit, core, ext, setup  # noqa: E402
 
 PLATFORM = "darwin-arm64"
 ENGINE = b"\xcf\xfa\xed\xfe made-up engine for the tests\n"
@@ -270,9 +270,10 @@ class DoctorTests(EngineCase):
         self.assertEqual(fix, "dev install --only skills")
 
     def test_the_codex_plugin_row_follows_codex_plugin_list(self):
-        group, name, ok, detail, fix = setup.impeccable_codex_check(CODEX_LISTED)
+        group, name, ok, detail, fix = setup.impeccable_codex_check(ext.codex_plugins_from_text(CODEX_LISTED))
         self.assertEqual((group, name, ok), ("Codex", "impeccable plugin", True))
-        _, _, ok, detail, fix = setup.impeccable_codex_check("impeccable@openai-curated-remote  installed, disabled\n")
+        _, _, ok, detail, fix = setup.impeccable_codex_check(
+            ext.codex_plugins_from_text("impeccable@openai-curated-remote  installed, disabled\n"))
         self.assertFalse(ok)
         self.assertIn("not enabled", detail)
         self.assertEqual(fix, "dev install --only codex")
