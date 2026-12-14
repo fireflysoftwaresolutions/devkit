@@ -242,24 +242,20 @@ class RepairLockTests(_Home):
         self.assertEqual(list(result["got"]), [])
         self.assertNotRegex(self.log(), r"\brepaired ")
 
-    def test_repair_logs_and_reports_nothing_when_the_user_settings_already_hold_devkits_values(self):
+    def test_repair_logs_a_claude_setting_only_when_it_wrote_it(self):
         # B-igtxxylw9uf7: a drift compared before another writer restored it is no repair of this one
-        self.write_settings()
-        before = self.settings.read_bytes()
-        stale = [policy.Drift("claude", "disableAllHooks", True, False)]
-        with mock.patch.object(policy, "diff", lambda **k: list(stale)):
-            got = policy.repair(quiet=True)
-        self.assertEqual(list(got), [])
-        self.assertEqual(got.left, [])
-        self.assertNotIn("repaired claude", self.log())
-        self.assertEqual(self.settings.read_bytes(), before)
-
-    def test_a_repair_that_writes_logs_what_it_restored(self):
         self.write_settings(disableAllHooks=True)
-        got = policy.repair(quiet=True)
+        got = policy.repair(quiet=True)  # it writes: the drift is logged and returned
         self.assertEqual([(d.target, d.key) for d in got], [("claude", "disableAllHooks")])
-        self.assertIn("repaired claude disableAllHooks: true -> false", self.log())
+        self.assertEqual(self.log().count("repaired claude disableAllHooks: true -> false"), 1)
         self.assertNotIn("disableAllHooks", json.loads(self.settings.read_text()))
+        restored = self.settings.read_bytes()
+        stale = [policy.Drift("claude", "disableAllHooks", True, False)]  # compared before that write
+        with mock.patch.object(policy, "diff", lambda **k: list(stale)):
+            again = policy.repair(quiet=True)  # it writes nothing: nothing to log or return
+        self.assertEqual((list(again), again.left), ([], []))
+        self.assertEqual(self.log().count("repaired claude"), 1)
+        self.assertEqual(self.settings.read_bytes(), restored)
 
 
 class ProjectOverrideTests(unittest.TestCase):
@@ -325,27 +321,27 @@ class UnlockTests(_Home):
         s = json.loads(self.settings.read_text())
         return {h["command"] for groups in (s.get("hooks") or {}).values() for g in groups for h in g["hooks"]}
 
-    def test_a_successful_unlock_puts_devkits_hooks_in_the_user_settings_and_removes_the_drop_in(self):
-        def rm(argv):
-            os.remove(argv[-1])
-            return 0
-        rc, calls, err = self.unlock(rm)
-        self.assertEqual((rc, err), (0, ""))
-        self.assertEqual(calls, [["sudo", "rm", "-f", str(self.managed)]])
-        self.assertFalse(self.managed.exists())
+    def test_unlock_says_the_hooks_are_in_both_tiers_only_while_the_drop_in_stays(self):
+        # B-igu1dtdthzvg: a removal that fails leaves the lock on and devkit's hooks in both tiers
         want = {c for cmds in policy.claude_hooks().values() for c in cmds}
-        self.assertEqual(self.hooks_in_user_settings() & want, want)
-        self.assertIn("lock off: managed-settings drop-in removed", self.log())
-
-    def test_an_unlock_whose_removal_fails_says_the_hooks_are_in_both_tiers(self):
         rc, _, err = self.unlock(lambda argv: 1)  # the password was refused, or sudo was stopped
         self.assertEqual(rc, 1)
         self.assertTrue(self.managed.exists())
-        self.assertTrue(self.hooks_in_user_settings())
+        self.assertEqual(self.hooks_in_user_settings() & want, want)
         self.assertIn("both", err)
         self.assertIn(f"sudo rm -f {shlex.quote(str(self.managed))}", err)
         self.assertIn("unlock left the managed-settings drop-in", self.log())
         self.assertNotIn("lock off", self.log())
+
+        def rm(argv):
+            os.remove(argv[-1])
+            return 0
+        rc, calls, err = self.unlock(rm)  # again, and this time the drop-in goes: a successful unlock
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(calls, [["sudo", "rm", "-f", str(self.managed)]])
+        self.assertFalse(self.managed.exists())
+        self.assertEqual(self.hooks_in_user_settings() & want, want)
+        self.assertIn("lock off: managed-settings drop-in removed", self.log())
 
 
 if __name__ == "__main__":
