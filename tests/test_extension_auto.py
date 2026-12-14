@@ -146,14 +146,24 @@ class ImpeccableAutoTests(WrapperCase):
 
     def test_auto_runs_verified_engine_off_allowlist(self):
         with mock.patch.dict("os.environ", {"FAKE_ENGINE_OUT": str(self.out)}):
-            for args in (["hooks", "on"], ["hooks", "off"], ["hooks", "status"], ["install", "--user"],
-                         ["update"], ["link"], ["doctor", "--fix"], ["skills", "--", "hooks", "on"]):
+            for args in (["link"], ["doctor", "--fix"], ["skills", "--", "hooks", "on"]):
                 self.assertEqual(impeccable.run(args, cwd=str(self.project)), 0)
                 self.assertEqual(json.loads(self.out.read_text())["argv"], args)
 
+    def test_auto_never_runs_the_verbs_that_change_impeccable_outside_devkit(self):
+        # installing, updating, wiring hooks, signing in, Loop and switch sync write agent settings or the engine:
+        # devkit refuses them for every caller, and the engine never starts
+        with mock.patch.dict("os.environ", {"FAKE_ENGINE_OUT": str(self.out)}):
+            for args in (["hooks", "on"], ["hooks", "status"], ["install", "--user"], ["update"], ["login"],
+                         ["loop", "listen"], ["switches-refresh"]):
+                if self.out.exists():
+                    self.out.unlink()
+                self.assertEqual(impeccable.run(args, cwd=str(self.project)), 1, args)
+                self.assertFalse(self.out.exists(), args)
+
     def test_auto_preserves_engine_exit_status(self):
         with mock.patch.dict("os.environ", {"FAKE_ENGINE_OUT": str(self.out), "FAKE_ENGINE_RC": "7"}):
-            self.assertEqual(impeccable.run(["hooks", "on"], cwd=str(self.project)), 7)
+            self.assertEqual(impeccable.run(["link"], cwd=str(self.project)), 7)
 
 
 class AdapterMutationDiagnostic(unittest.TestCase):
