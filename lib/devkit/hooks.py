@@ -5272,14 +5272,15 @@ def _own_identity(event: str, agent: str) -> dict:
     saved = {k: os.environ.get(k) for k in IDENTITY_VARS}
     try:
         raw = sys.stdin.read()
+        sys.stdin = io.StringIO(raw)  # the handler reads the payload as it came, whatever the reads below make of it
         payload = core.load_json(raw) if raw.strip() else {}
         sid = str(payload.get("session_id") or "") if isinstance(payload, dict) else ""
         why = _provenance(event, agent, payload) if isinstance(payload, dict) and payload else ""
         _NO_SESSION = bool(why)
         if why:
             _refuse_provenance(event, agent, payload, why)
-            raw, sid = json.dumps({k: v for k, v in payload.items() if k not in ANONYMOUS_DROPS}), ""
-        sys.stdin = io.StringIO(raw)
+            sid = ""
+            sys.stdin = io.StringIO(json.dumps({k: v for k, v in payload.items() if k not in ANONYMOUS_DROPS}))
     except (OSError, ValueError, TypeError):
         sid = ""
     try:
