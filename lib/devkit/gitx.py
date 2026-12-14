@@ -1947,9 +1947,14 @@ def _ind(line: str) -> int:
 
 
 def _scalar(v: str) -> str:
+    """A one-line YAML value: a quoted one up to its closing quote, unescaped, so a comment after it (`"1" # note`)
+    is not part of it; a plain one without its trailing comment."""
     v = v.strip()
-    if v[:1] in ("'", '"') and v[-1:] == v[:1]:
-        return v[1:-1]
+    if v[:1] in ("'", '"'):
+        from . import pipelines
+        end = pipelines._qend(v, 0)
+        if end is not None and v[end + 1:].strip()[:1] in ("", "#"):
+            return pipelines._unquote(v[:end + 1])
     return re.sub(r"\s+#.*$", "", v)
 
 

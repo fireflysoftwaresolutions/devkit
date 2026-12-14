@@ -779,6 +779,20 @@ class LocalCiTests(unittest.TestCase):
             rc, out, _ = dev("ci", "--run", "--dry-run")
             self.assertIn("$ test › Lint", out)
 
+    def test_a_quoted_value_followed_by_a_comment_reaches_the_step_without_its_quotes(self):
+        with Sandbox() as s:
+            s.write(".github/workflows/ci.yml", (
+                "name: CI\non: [pull_request]\nenv:\n  UV_LOCKED: \"1\" # the lockfile only\njobs:\n  test:\n"
+                "    runs-on: ubuntu-latest\n    env:\n      MODE: 'it''s strict'   # single quotes\n    steps:\n"
+                "      - name: Check\n        env:\n          TAB: \"a\\tb\" # escapes\n"
+                "        run: test \"$UV_LOCKED\" = 1 && test \"$MODE\" = \"it's strict\"\n"))
+            s.branch("feat/ci")
+            s.commit("ci: quoted values with comments")
+            check = gitx.plan(str(s.repo))[0]["steps"][0]
+            self.assertEqual(check["env"], {"UV_LOCKED": "1", "MODE": "it's strict", "TAB": "a\tb"})
+            rc, out, err = dev("ci", "--run")
+            self.assertEqual(rc, 0, out + err)
+
     def test_run_records_evidence_that_push_accepts_without_attestation(self):
         with Sandbox() as s:
             self.setup_ci(s)
