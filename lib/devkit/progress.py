@@ -5453,7 +5453,8 @@ def note(text: str, nxt: str = "", cwd: str | None = None, from_agent: str | Non
         if which not in (None, "") and not named:
             raise StepError(f"no step “{which}” in the plan: " + "; ".join(
                 f"{i}. {s['name']}" for i, s in enumerate(run.get("plan") or [], 1)))
-        u = {"ts": round(now), "kind": "note", "text": text.strip(), "next": nxt, "check": (check or "").strip()}
+        u = {"ts": round(now), "at": now, "kind": "note", "text": text.strip(), "next": nxt,
+             "check": (check or "").strip()}  # `at`: its exact time, which orders it against takes (_after)
         if named:
             u["step"] = named["name"]
             if u["check"] and (not from_agent or named.get("owner") == from_agent):
@@ -5660,7 +5661,7 @@ def step(text: str, nxt: str = "", cwd: str | None = None, kind: str = "step", c
             if refused:
                 raise StepError(refused)
             lane = _lane(run, from_agent, now)
-            u = {"ts": round(now), "kind": kind, "text": text, "check": check}
+            u = {"ts": round(now), "at": now, "kind": kind, "text": text, "check": check}  # `at`: _after
             if named:  # the step this evidence is about: the lane's end closes it (_steps_about)
                 u["step"] = named["name"]
             lane["updates"] = (lane.get("updates") or [])[-19:] + [u]
@@ -8006,22 +8007,65 @@ def _verified_by_review(run: dict, st: dict, check: str, now: float, agent: str,
     return out, unseen
 
 
-def _steps_about(lane: dict, aid: str, report: str, mine: list) -> list:
+def _steps_about(run: dict, lane: dict, aid: str, report: str, mine: list, sid: str = "", stale=None) -> list:
     """Of the open steps a lane holds at its end (`mine`), those its evidence is about: the step its
     launch names (of the steps that did not join it by delegation, those its description's task text names best, as
     _bind_step chose), each step a `dev progress step --step` of the lane names, and each step whose name its
-    report's status block (task or Done) or one of its `dev progress step` texts spells out."""
+    report's status block (task or Done) or one of its `dev progress step` texts spells out.
+    Evidence counts for a step only from when the lane took it (_took_at): a record the lane gave before then is about
+    the work it did then (another step, or this one before a reopen), so it neither names nor spells the step out. A
+    step the lane took after it had given such a record (one that joined it from its member's queue, or came back to
+    it after a reopen) is about the launch's name and the report only when the lane worked on it since it took it
+    (_worked_on_since): a stop never closes work the lane did not do since. `stale`: a list that receives each step
+    left out although some of the lane's evidence names it, so the reason it stays open says so."""
     from . import canary
-    ups = [u for u in lane.get("updates") or [] if u.get("kind") == "step"]
-    named = {u.get("step") for u in ups if u.get("step")}
+    ups = [u for u in lane.get("updates") or [] if isinstance(u, dict) and u.get("kind") == "step"]
     task = _task_text(lane.get("label") or "")
     scored = [(_name_score(task, st["name"]), st) for st in mine if st.get("joined") != aid]
     best = max((sc for sc, _ in scored), default=(False, 0, 0.0))
     launched = [st for sc, st in scored if best[1] and sc == best]
     p = canary.parse_status(report or "") or {}
-    said = " ".join([p.get("task") or "", p.get("done") or ""] + [str(u.get("text") or "") for u in ups]).lower()
-    return [st for st in mine if st["name"] in named or any(st is x for x in launched)
-            or re.search(r"(?<!\w)" + re.escape(st["name"].lower()) + r"(?!\w)", said)]
+    head = " ".join([p.get("task") or "", p.get("done") or ""])
+    about = []
+    for st in mine:
+        since = _took_at(st)
+        later = [u for u in ups if _after(u, since)]
+        if any(u.get("step") == st["name"] for u in later):
+            about.append(st)
+            continue
+        named = any(st is x for x in launched) or _spells(st, [head] + [u.get("text") for u in later])
+        if named and (not _recorded_before(lane, since) or _worked_on_since(run, st, since, sid)):
+            about.append(st)
+        elif stale is not None and (named or any(u.get("step") == st["name"] for u in ups)
+                                    or _spells(st, [u.get("text") for u in ups])):
+            stale.append(st)
+    return about
+
+
+def _spells(st: dict, texts: list) -> bool:
+    """Does one of `texts` spell out step `st`'s name as a whole word?"""
+    said = " ".join(str(t or "") for t in texts).lower()
+    return bool(re.search(r"(?<!\w)" + re.escape(st["name"].lower()) + r"(?!\w)", said))
+
+
+def _took_at(st: dict) -> float:
+    """When its lane took step `st` (`taken`: its launch, a claim from its member's queue, a reopen that gave it
+    back); for a step recorded before steps kept that, when it started; 0 when neither is known."""
+    return next((t for t in (st.get("taken"), st.get("started")) if isinstance(t, (int, float))), 0)
+
+
+def _after(u: dict, ts: float) -> bool:
+    """Was lane update `u` recorded after time `ts`? By its exact time (`at`), so a record made in the call that
+    took a step comes before it and a record made since comes after; one recorded before updates kept it only
+    when more than a second later, since `ts` carries whole seconds."""
+    at = u.get("at")
+    return at > ts if isinstance(at, (int, float)) else (u.get("ts") or 0) > ts + 1
+
+
+def _recorded_before(lane: dict, ts: float) -> bool:
+    """Did the lane record anything (`dev progress step`, note or block) by time `ts`? Then the lane was at work
+    before it took a step it took at `ts`."""
+    return bool(ts) and any(isinstance(u, dict) and not _after(u, ts) for u in lane.get("updates") or [])
 
 
 def _end_lane_steps(run: dict, lane: dict, aid: str, report: str, now: float, agent: str, sid: str,
@@ -8039,7 +8083,8 @@ def _end_lane_steps(run: dict, lane: dict, aid: str, report: str, now: float, ag
         worker = _worked_on_since(run, st, st.get("finished") or 0, sid) if by else ""
         if worker:
             _unverify_reworked(run, st, worker, by, now)
-    about = _steps_about(lane, aid, report, mine)
+    stale = []
+    about = _steps_about(run, lane, aid, report, mine, sid, stale)
     who = lane.get("persona") or "the subagent"
     from . import approvals
     for st in mine:
@@ -8053,8 +8098,10 @@ def _end_lane_steps(run: dict, lane: dict, aid: str, report: str, now: float, ag
         st.update(owner="main", state="pending", started=None)
         st.pop("joined", None)
         coord.set_intent(run, st, coord.member_of(st.get("label")) or who, None, now)
-        _log_change(run, st, old, "pending", "devkit", f"{who} ended, and neither its launch, its report nor its dev "
-                    f"progress step names this step: it waits for its member's next lane", now)
+        why = (f"{who} ended without working on this step since it took it, so its earlier evidence closes nothing "
+               f"here" if any(st is x for x in stale) else
+               f"{who} ended, and neither its launch, its report nor its dev progress step names this step")
+        _log_change(run, st, old, "pending", "devkit", f"{why}: it waits for its member's next lane", now)
 
 
 def _closer(run: dict, st: dict) -> str:

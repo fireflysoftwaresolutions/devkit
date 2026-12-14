@@ -108,6 +108,7 @@ class World:
         self.violations = {}
         self.lanes, self.ended, self.count, self.calls, self.commands = {}, set(), 0, {}, {}
         self.waiting_q = []  # (message id, member) of questions waiting for the tech lead's answer
+        self.recorded = {}  # {lane: {step: when its dev progress step --step <step> ran}}
         self.t0 = time.time() - 50 * 60
         self.k = 0
 
@@ -223,11 +224,14 @@ class World:
             which = (running[0] if running else step) if a["named"] else None
             a["used"] = which
             text = f"{which or 'my work'} committed"
+            at = self.now()
             try:
-                pg.step(text, which=which, check="✓ 12 tests pass", from_agent=aid, now=self.now(),
+                pg.step(text, which=which, check="✓ 12 tests pass", from_agent=aid, now=at,
                         approves="api" if which == "review" else "")
             except pg.StepError:
                 return False
+            if which:
+                self.recorded.setdefault(aid, {})[which] = at
             self.commands.setdefault(aid, []).append(
                 f'dev progress step "{text}"' + (f' --step {which}' if which else "") + ' --check "✓ 12 tests pass"')
             # I3b: the record closes the step it names, or its lane's only running step when it names none
@@ -284,8 +288,10 @@ class World:
             if not aid:
                 return False
             review = self.plan()["review"]
-            ready = review.get("owner") == aid and review.get("state") == "running" and any(
-                "--step review" in c for c in self.commands.get(aid, []))
+            # its ✓ record of the review counts only when given since its lane took the review: a reopen that gave
+            # the review back to the lane dropped the verdict recorded before it (progress._drop_held_verdicts)
+            ready = review.get("owner") == aid and review.get("state") == "running" and \
+                (self.recorded.get(aid) or {}).get("review", 0) > (review.get("taken") or 0)
             if a["clean"]:
                 if not self.stop(aid, member, self.commands.get(aid, [])):
                     ready = False  # the gates sent it back for something else: the lane works on

@@ -1,0 +1,129 @@
+# Copyright (c) 2026 Firefly Software Solutions Inc.
+# SPDX-License-Identifier: Apache-2.0
+"""Crew lanes and the steps they hold, through the progress API on Claude Code's path: which evidence a lane's stop
+closes a step on, where a step goes when the lane it names has ended, what the tech lead may begin, how a launch's
+name binds steps, and the files a lane holds in each checkout.
+Run: python3 -m unittest tests.test_crew_lanes"""
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from devkit import coord  # noqa: E402
+from devkit import progress as pg  # noqa: E402
+from test_progress import TempState, launch, member_call, progress_cli_out, repo_with_worktrees  # noqa: E402
+
+REPORT = ("**[Firefly> DevKit · {who}]** api · `main` · {task}\n- **Done:** {done}\n"
+          "- **Check:** {check}\n- **Next:** the tech lead decides")
+
+
+class Lanes(unittest.TestCase):
+    def setUp(self):
+        self.state = TempState().__enter__()
+        self.addCleanup(self.state.__exit__, None, None, None)
+        self.t0 = time.time() - 3600
+
+    def m(self, minutes):
+        return self.t0 + minutes * 60
+
+    def run_(self):
+        return pg.load_run("claude", "s1")
+
+    def step_(self, name):
+        return next(s for s in self.run_()["plan"] if s["name"] == name)
+
+    def held(self, name):
+        st = self.step_(name)
+        return st.get("owner"), st.get("state")
+
+    def end(self, aid, task, done, at, member="tank", who="Backend engineer (Tank)", check="✓ 12 tests pass"):
+        report = REPORT.format(who=who, task=task, done=done, check=check)
+        pg.on_subagent("claude", {"session_id": "s1", "agent_id": aid, "agent_type": f"devkit:{member}",
+                                  "last_assistant_message": report}, False, now=at)
+
+    def resume(self, aid, at, member="tank"):
+        pg.on_subagent("claude", {"session_id": "s1", "agent_id": aid, "agent_type": f"devkit:{member}"}, True,
+                       now=at)
+
+    def told(self, to):
+        return [m.get("text") or "" for m in self.run_().get("messages") or [] if m.get("to") == to
+                and m.get("from") == "devkit"]
+
+    def sound(self):
+        self.assertEqual(coord.check(self.run_(), time.time(), review=pg.is_review_step), [])
+
+    def tank_closes_api(self, text="api done", at=10):
+        pg.start("Export", plan=["api=30m", "export=30m"], now=self.m(0))
+        pg.assign("api", "Tank", scope="api/**", why="test", now=self.m(0))
+        launch("a_tank", "devkit:tank", "Tank: api", at=self.m(1))
+        pg.step(text, which="api", check="✓ 12 tests pass", from_agent="a_tank", now=self.m(at))
+
+
+class StaleEvidenceTests(Lanes):
+    # A lane's stop closes the steps its evidence is about. Evidence the lane gave before it took a step is about the
+    # work it did then, so it never closes a step that joined the lane later or came back to it after a reopen.
+
+    def test_a_step_that_joined_the_lane_stays_open_when_the_lane_stops_on_its_earlier_steps_evidence(self):
+        # export joined Tank's lane when api closed; the record that closed api and the report name export only as
+        # what comes next, and the lane's stop closed export as done
+        pg.start("Export", plan=["api=30m", "export=30m"], now=self.m(0))
+        pg.assign("api", "Tank", scope="api/**", why="test", now=self.m(0))
+        launch("a_tank", "devkit:tank", "Tank: api", at=self.m(1))
+        pg.assign("export", "Tank", scope="export/**", why="test", now=self.m(2))
+        pg.step("api done; export is next", which="api", check="✓ 12 tests pass", from_agent="a_tank",
+                now=self.m(10))
+        self.assertEqual(self.held("export"), ("a_tank", "running"))
+        self.end("a_tank", "api", "built the api; export is next", self.m(11))
+        self.assertEqual(self.held("export"), ("main", "pending"))
+        self.assertIn("since it took it", self.run_()["history"][-1]["why"])
+        launch("a_tank2", "devkit:tank", "Tank: carry on", at=self.m(12))
+        self.assertEqual(self.held("export"), ("a_tank2", "running"))
+        self.sound()
+
+    def test_a_joined_step_the_lane_worked_on_since_it_joined_closes_with_its_report(self):
+        pg.start("Export", plan=["api=30m", "export=30m"], now=self.m(0))
+        pg.assign("api", "Tank", scope="api/**", why="test", now=self.m(0))
+        launch("a_tank", "devkit:tank", "Tank: api", at=self.m(1))
+        pg.assign("export", "Tank", scope="export/**", why="test", now=self.m(2))
+        pg.step("api done", which="api", check="✓ 12 tests pass", from_agent="a_tank", now=self.m(10))
+        pg.note("export columns written", which="export", from_agent="a_tank", now=self.m(15))
+        self.end("a_tank", "export", "wrote the export", self.m(20))
+        self.assertEqual(self.held("export"), ("a_tank", "done"))
+
+    def test_a_step_reopened_into_its_lane_stays_open_when_the_lane_stops_without_working_on_it(self):
+        # api went back to Tank's live lane; the lane stopped with nothing done on it since, and its stop closed api
+        # as done on the launch's name and the record from before the reopen, so the next launch had no step
+        self.tank_closes_api()
+        pg.reopen("api", why="the tests miss the error path", now=self.m(11))
+        self.assertEqual(self.held("api"), ("a_tank", "running"))
+        self.end("a_tank", "wrap up", "answered the tech lead", self.m(12))
+        self.assertEqual(self.held("api"), ("main", "pending"))
+        launch("a_tank2", "devkit:tank", "Tank: error path", at=self.m(13))
+        self.assertEqual(self.held("api"), ("a_tank2", "running"))
+        self.sound()
+
+    def test_a_step_reopened_into_its_lane_closes_with_the_report_once_the_lane_worked_on_it(self):
+        self.tank_closes_api()
+        pg.reopen("api", why="the tests miss the error path", now=self.m(11))
+        pg.note("error path covered", which="api", from_agent="a_tank", now=self.m(15))
+        self.end("a_tank", "api", "covered the error path", self.m(20))
+        self.assertEqual(self.held("api"), ("a_tank", "done"))
+
+    def test_a_resumed_member_holds_its_reopened_steps_files_after_the_tech_lead_began_and_reassigned_it(self):
+        # the sequence after which dev commit kept refusing the member: "your crew lane runs no step"
+        self.tank_closes_api()
+        pg.reopen("api", why="the tests miss the error path", now=self.m(11))
+        pg.begin("api", now=self.m(12))
+        pg.assign("api", "Tank", scope="api/**", why="test", now=self.m(13))
+        self.end("a_tank", "wrap up", "answered the tech lead", self.m(14))
+        self.resume("a_tank", self.m(15))  # the tech lead sends it the fix
+        layers = pg.lane_scope(self.run_(), "a_tank")  # what dev commit reads for the lane
+        self.assertEqual(layers, [["api/**"]])
+        self.assertTrue(pg.in_scope("api/x.py", layers))
+        self.sound()
+
+if __name__ == "__main__":
+    unittest.main()
