@@ -1513,8 +1513,26 @@ class PruneTests(PruneCase):
             rc, out = self.dev("branch", "prune", "--apply")
         self.assertEqual(rc, 0, out)
         self.assertEqual((bool(self.local("staging")), bool(self.on_origin("staging"))), (True, True), out)
-        self.assertIn("local staging protected: a long-lived branch of the delivery policy", out)
-        self.assertIn("remote staging protected: a long-lived branch of the delivery policy", out)
+        self.assertIn("local staging protected: a long-lived branch the delivery policy's release_flow names", out)
+        self.assertIn("remote staging protected: a long-lived branch the delivery policy's release_flow names", out)
+
+    # The release flow is prose: every word of devkit's own default flow (integration branch → one PR → merge → tag
+    # on main → GitHub release (dev release)) counted as a long-lived branch, so a merged branch named dev or release
+    # stayed forever with a reason that named the policy. A branch counts when the flow names it as a step of its own
+    # or in backticks, and a branch of that name exists here or on origin.
+    def test_the_policy_names_a_branch_as_a_step_of_its_flow_or_in_backticks_when_it_exists(self):
+        for name in ("dev", "release", "staging", "qa"):
+            self.feature(name, f"feat: work on {name}", push=name != "qa")  # qa only here
+        with mock.patch.object(delivery, "POLICIES", self.root / "handoff" / "policies"):
+            policy = delivery.policy_path(delivery.scope_for(self.repo))
+            policy.parent.mkdir(parents=True, exist_ok=True)
+            for flow, want in (("integration branch → one PR → merge → tag on main → GitHub release (dev release)",
+                                set()),
+                               ("feat/* → staging → main", {"staging", "main"}),
+                               ("merge into `qa`, then `main`; nightly → preview", {"qa", "main"})):
+                with self.subTest(flow=flow):
+                    policy.write_text(json.dumps({"branch_model": "trunk", "release_flow": flow}))
+                    self.assertEqual(set(branches.policy_branches(self.repo)), want)
 
     def test_each_deletion_is_audited_with_how_the_branch_was_merged(self):
         self.scene()

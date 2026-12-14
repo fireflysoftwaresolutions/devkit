@@ -398,7 +398,8 @@ class BranchTests(unittest.TestCase):
             rc, out, err = dev("branch", "clean", "--offline", "--json")
             self.assertEqual(rc, 0, err)
             self.assertEqual(json.loads(out), {"delete": [], "keep": [
-                {"branch": "staging", "why": "a long-lived branch of the delivery policy"}], "applied": False})
+                {"branch": "staging", "why": "a long-lived branch the delivery policy's release_flow names"}],
+                "applied": False})
 
     def test_clean_offline_finds_a_branch_merged_by_content_without_github(self):
         with Sandbox() as s:
@@ -2196,7 +2197,8 @@ class PrTests(unittest.TestCase):
     # said "remote branch deleted", though branch protection kept it on GitHub. A branch the delivery policy names
     # (here a staging branch in its release flow) is long-lived the same way.
     def test_merging_a_pr_from_a_long_lived_branch_keeps_it_here_and_on_github(self):
-        for head, why in (("develop", "a permanent branch"), ("staging", "a long-lived branch of the delivery policy")):
+        for head, why in (("develop", "a permanent branch"),
+                          ("staging", "a long-lived branch the delivery policy's release_flow names")):
             with self.subTest(head=head), Sandbox() as s:
                 policy = delivery.policy_path(delivery.scope_for(s.repo))
                 policy.parent.mkdir(parents=True, exist_ok=True)

@@ -1065,7 +1065,7 @@ def branch_rows(c, offline=False, prs=None) -> list:
     return rows
 
 
-def _clean_reason(c, r, default, prs=None, named=()):
+def _clean_reason(c, r, default, prs=None, named=None):
     """(why branch `r` may be deleted, None, True) or (None, why it is kept, merged). Merged is the merge test of
     `dev branch prune` (branches.merge_test): its tip is in the base, its merged pull request from this repository had
     its tip, or every commit has an equivalent in the base. prs: the repository's pull requests (None: no PR test).
@@ -1076,8 +1076,8 @@ def _clean_reason(c, r, default, prs=None, named=()):
         return None, "current branch", m["merged"]
     if r["name"] in (default,) or r["name"] in gitrules.PERMANENT_BRANCHES:
         return None, "permanent branch", m["merged"]
-    if r["name"] in named:
-        return None, "a long-lived branch of the delivery policy", m["merged"]
+    if r["name"] in (named or {}):
+        return None, branches.policy_reason(named[r["name"]]), m["merged"]
     if r["worktree"]:
         return None, f"checked out in {core.tilde(r['worktree'])}", m["merged"]
     if m["merged"]:
