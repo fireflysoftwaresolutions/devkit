@@ -137,10 +137,12 @@ window resets; after that, the next session in a terminal refreshes it. A usage 
 A status line you set yourself is kept, and then devkit has no Claude quota to show. To turn devkit's off, set
 `claude.statusline` to `false` in `~/.config/devkit/config.json` and run `dev install --only claude`.
 
-`env` sets the Docker and Testcontainers socket, turns off telemetry (Angular CLI, Next.js, Superpowers, Trivy,
-Semgrep, Syft, Grype), turns off the per-turn and per-commit reviews and the scan tip of the security plugins
-(`ENABLE_STOP_REVIEW=0`, `ENABLE_COMMIT_REVIEW=0`, `CLAUDE_SECURITY_SCAN_TIP=off`), and, when you set them, the
-subagent model, and effort.
+`env` sets the Docker and Testcontainers socket, turns off telemetry (`DO_NOT_TRACK`, the GitHub CLI, Homebrew, the
+Azure and Google Cloud CLIs, Angular CLI, Next.js, Superpowers, impeccable, Trivy, Semgrep, Syft, Grype; see
+[Configuration › Data that leaves your Mac](configuration.md#data-that-leaves-your-mac)), turns off the per-turn and
+per-commit reviews and the scan tip of the security plugins (`ENABLE_STOP_REVIEW=0`, `ENABLE_COMMIT_REVIEW=0`,
+`CLAUDE_SECURITY_SCAN_TIP=off`), and, when you set them, the subagent model, and effort. It leaves Claude Code's own
+telemetry as Claude Code sets it.
 
 ### Plugins, agents, and MCP servers
 
@@ -148,8 +150,8 @@ Plugins are installed from the `claude-plugins-official` marketplace and devkit'
 user scope. The devkit plugin brings the devkit skills, the slash commands, and the crew's agents (see
 [The crew's agents and Codex roles](#the-crews-agents-and-codex-roles)). The plugin carries the devkit icon and its
 display name, so Claude Code shows it as devkit. MCP
-servers are added with `claude mcp add -s user` and replaced on each install, so their arguments stay current. The
-list and the reasons are in [Skills and plugins](skills-and-plugins.md).
+servers are added with `claude mcp add -s user`, with their `env` as `-e` options, and replaced on each install, so
+their arguments and environment stay current. The list and the reasons are in [Skills and plugins](skills-and-plugins.md).
 
 ### The settings lock
 
@@ -175,7 +177,7 @@ devkit does not edit `config.toml` as text. It starts `codex app-server` and wri
 | `sandbox_mode` | `danger-full-access` (or your `codex.sandbox_mode`) | No sandbox: the agent runs what you could run, at your risk. Choose `workspace` in `dev setup` for a sandbox |
 | `analytics.enabled` | `false` | Stops OpenAI's usage analytics, like the other telemetry opt-outs devkit sets |
 | `projects."<path>".trust_level` | `trusted` | For the dev root and every repository under it (and new ones from `dev clone`, `dev new`, `dev adopt`) |
-| `shell_environment_policy.set` | Docker, Testcontainers, and telemetry variables | Environment for commands Codex runs |
+| `shell_environment_policy.set` | Docker, Testcontainers, and telemetry variables (see [Configuration › Data that leaves your Mac](configuration.md#data-that-leaves-your-mac)) | Environment for commands Codex runs; Codex does not pass it to MCP servers, so each server's opt-outs are in its own `env` |
 | `agents.max_concurrent_threads_per_session` | `4` | At most four subagent threads per session |
 | `review_model` | `gpt-6.3-astra`, or the first of its `model_fallbacks` your account lists | `/review` uses the strongest model your account has (see [Models and tokens › Codex profiles](models-and-tokens.md#codex-profiles)) |
 | `project_doc_max_bytes` | `131072` | Codex reads a project's AGENTS.md whole (its default stops at 32 KiB; Claude Code reads CLAUDE.md whole) |

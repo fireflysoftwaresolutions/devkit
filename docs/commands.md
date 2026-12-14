@@ -1620,6 +1620,9 @@ evidence captures, its verification capture, and the difference picture). The ti
 capture go with them. It checks again right before deleting, and keeps every picture of a project whose records it
 cannot read.
 
+Only when you set `codex.session_days`, it also removes the Codex chats untouched for that many days, and keeps one
+that changed since the plan (see [Disk and cleanup › Codex sessions](disk-and-cleanup.md#codex-sessions)).
+
 ### `dev jobs [ls | show | run | logs | journal | set | enable | disable | install]`
 
 devkit's scheduled background work as launchd jobs: `sync`, `sleep`, `gc`, `repair`, `audit`, `update-check`,
@@ -1731,7 +1734,9 @@ A framework adds its runtime even when absent from `stacks`. An absent `framewor
 `[]` selects none. See [Configuration › Frameworks](configuration.md#frameworks). Installation health is separate
 from the skills a particular task requires.
 
-Checks the toolchain, GitHub sign-in and git identity, the workspace (PATH and the `dev` it finds first, which
+Checks the toolchain, GitHub sign-in and git identity, the telemetry settings gh and Homebrew save themselves (a
+warning while one is on; see [Configuration › Data that leaves your Mac](configuration.md#data-that-leaves-your-mac)),
+the workspace (PATH and the `dev` it finds first, which
 must be the `~/.local/bin/dev` link to the pinned copy, shell, config, handoff repository with its push state,
 layout), the generated instructions and skills, Claude Code (permission mode, attribution, hooks, plugins, MCP
 servers), Codex (approval and sandbox, hook trust, profile models, MCP servers, plugins), Google Chrome when a

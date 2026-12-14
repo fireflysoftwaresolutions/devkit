@@ -198,6 +198,7 @@ the choice across tools, skills, and agent integrations. A partial install repai
 | `codex.max_subagent_threads` | `4` | Parallel subagent threads per Codex session |
 | `codex.profiles` | `fast`, `deep`, `review` | Codex profiles: an object adds or replaces profiles by name; `false` writes none |
 | `codex.subagent_model` · `codex.subagent_effort` | empty | Default model and reasoning effort for Codex subagents |
+| `codex.session_days` | unset (off) | A whole number of days: the unattended cleanup removes the Codex sessions (chats) in `~/.codex/sessions` and `~/.codex/archived_sessions` untouched that long. Unset or `0` keeps every session, as Codex does. Claude Code keeps 14 days by its own `cleanupPeriodDays`, which devkit sets. See [Disk and cleanup](disk-and-cleanup.md#codex-sessions) |
 | `lock` | `false` | The choice in `dev setup` to lock Claude Code settings; the lock itself is `dev config lock` |
 
 Apply agent changes with `dev install --only claude` or `dev install --only codex`.
@@ -482,13 +483,77 @@ whoever sets them. The variables devkit sets itself (`DEVKIT_FROM_AGENT`, `DEVKI
 releases read one-command variables such as `DEVKIT_GUARD`, `DEVKIT_RAW_FS`, or `DEVKIT_TAG_ANY`; devkit no longer
 reads them.
 
-The shell integration and the agents' environments also set `DOCKER_HOST`, `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE`,
-`NG_CLI_ANALYTICS=false`, `NEXT_TELEMETRY_DISABLED=1`, and `SUPERPOWERS_DISABLE_TELEMETRY=1`. Claude Code's
-environment also turns off the telemetry and version checks of the security scanners (`TRIVY_DISABLE_TELEMETRY`,
-`TRIVY_SKIP_VERSION_CHECK`, `SEMGREP_SEND_METRICS=off`, `SYFT_CHECK_FOR_APP_UPDATE`, `GRYPE_CHECK_FOR_APP_UPDATE`),
-the review prompts of the security plugins (`ENABLE_STOP_REVIEW=0`, `ENABLE_COMMIT_REVIEW=0`,
-`CLAUDE_SECURITY_SCAN_TIP=off`), and impeccable's update check and telemetry (`IMPECCABLE_NO_UPDATE_CHECK=1`,
-`IMPECCABLE_NO_TELEMETRY=1`).
+The shell integration and the agents' environments also set `DOCKER_HOST` and
+`TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE`, and the telemetry opt-outs in
+[Data that leaves your Mac](#data-that-leaves-your-mac). Claude Code's environment also turns off the review prompts
+of the security plugins (`ENABLE_STOP_REVIEW=0`, `ENABLE_COMMIT_REVIEW=0`, `CLAUDE_SECURITY_SCAN_TIP=off`).
+
+## Data that leaves your Mac
+
+Many tools that devkit installs send usage data, error reports, or update checks to their vendors unless they are
+told not to. devkit turns these off where it configures the tools. It sets the same variables in three places:
+Claude Code's `env` in `~/.claude/settings.json`, `shell_environment_policy.set` in `~/.codex/config.toml` (the
+environment of the commands Codex runs), and the shell integration (`shell/devkit.zsh`, which your `~/.zshrc`
+sources).
+
+### What devkit turns off
+
+| Tool | What it would send | devkit's opt-out | Where devkit sets it |
+| --- | --- | --- | --- |
+| Tools that follow the Console Do Not Track convention | Usage data | `DO_NOT_TRACK=1` | Claude Code, Codex, shell |
+| GitHub CLI (`gh`) | Command events with a device ID it stores | `GH_TELEMETRY=0` | Claude Code, Codex, shell |
+| Homebrew | Install and command events | `HOMEBREW_NO_ANALYTICS=1` | Claude Code, Codex, shell, `install.sh` |
+| Azure CLI | Usage and error data | `AZURE_CORE_COLLECT_TELEMETRY=false` | Claude Code, Codex, shell |
+| Google Cloud CLI | Usage statistics | `CLOUDSDK_CORE_DISABLE_USAGE_REPORTING=true` | Claude Code, Codex, shell |
+| Angular CLI | Usage analytics | `NG_CLI_ANALYTICS=false` | Claude Code, Codex, shell, and the `angular-cli` MCP server |
+| Next.js | Usage telemetry | `NEXT_TELEMETRY_DISABLED=1` | Claude Code, Codex, shell |
+| Superpowers | A version ping | `SUPERPOWERS_DISABLE_TELEMETRY=1` | Claude Code, Codex, shell |
+| Trivy | Usage data and a version check | `TRIVY_DISABLE_TELEMETRY=true`, `TRIVY_SKIP_VERSION_CHECK=true` | Claude Code, Codex, shell; `dev sec scan` also passes `--disable-telemetry --skip-version-check` |
+| Semgrep | Usage metrics | `SEMGREP_SEND_METRICS=off` | Claude Code, Codex, shell; `dev sec scan` also passes `--metrics off` |
+| Syft and Grype | Update checks | `SYFT_CHECK_FOR_APP_UPDATE=false`, `GRYPE_CHECK_FOR_APP_UPDATE=false` | Claude Code, Codex, shell |
+| impeccable | Usage data and an update check | `IMPECCABLE_NO_TELEMETRY=1`, `IMPECCABLE_NO_UPDATE_CHECK=1` | Claude Code, and every `dev impeccable` run |
+| Chrome DevTools MCP server | Usage statistics, update checks, and the URLs of the pages you trace (to the Chrome UX Report) | `--no-usage-statistics` and `--no-performance-crux` in its arguments; `CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1` and `CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1` in its `env` | Both agents' `chrome-devtools` server |
+| Codex | OpenAI's usage analytics | `analytics.enabled = false` | `~/.codex/config.toml` |
+
+An MCP server gets only the environment its own entry gives it: Codex starts it without `shell_environment_policy`,
+so devkit puts each server's opt-outs in that server's `env`.
+
+Two opt-outs are also settings that a tool saves itself. An app or a terminal without devkit's environment runs the
+tool with what is saved there, so `dev doctor` reads both, and its **gh and Homebrew telemetry** row warns while one
+is on, with the command that turns it off:
+
+| Saved setting | Read with | Turned off with |
+| --- | --- | --- |
+| gh's `telemetry` | `gh config get telemetry` | `gh config set telemetry disabled` |
+| Homebrew's analytics | `brew analytics state` | `brew analytics off` (`install.sh` runs it once Homebrew is installed) |
+
+Each check runs only when the tool is installed, reads without changing anything, and gets 10 seconds. A tool that
+does not answer in that time shows as a warning that says so.
+
+### What stays on, by design
+
+| Data | Where it goes | Why |
+| --- | --- | --- |
+| Your prompts, the files the agents read, and the output of their commands | Anthropic (Claude Code) and OpenAI (Codex) | The agents run on the providers' models; each provider's own data settings apply |
+| Claude Code's own telemetry and error reports | Anthropic | Your choice: devkit sets no `DISABLE_TELEMETRY` anywhere, because Claude Code reads that name too. To turn them off, set `DISABLE_TELEMETRY=1` and `DISABLE_ERROR_REPORTING=1` in a Claude Code settings file you own, such as a project's `.claude/settings.local.json` |
+| Package names and versions from your lockfiles | The OSV vulnerability database (`osv.dev`) | `dev sec scan` looks up known vulnerabilities with `osv-scanner`; it sends no source code |
+| GitHub API calls | GitHub | devkit's commands (`dev pr`, `dev ci`, `dev sync`, `dev bug`) work through `gh` with your sign-in. `GH_TELEMETRY=0` stops gh's telemetry, not these calls |
+| The URLs of the pages you trace | Google's Chrome UX Report | Only if you turn it back on: remove `--no-performance-crux` from the `chrome-devtools` server to get field data in performance traces |
+
+### Turning an opt-out back on
+
+- **For everyone who installs devkit:** remove the variable or flag on a branch of the devkit repository, in
+  `config/claude/settings.json` (`env`), `config/codex/config.json` (`shell_environment_policy.set`),
+  `shell/devkit.zsh`, or the server's entry in `config/claude/plugins.json` and `config/codex/plugins.json`, then
+  run `dev install`.
+- **On your Mac only:** `dev install` writes devkit's values back to `~/.claude/settings.json` and
+  `~/.codex/config.toml`, so set the variable where devkit does not write. In the shell, `unset GH_TELEMETRY` (or
+  the variable you want) on a line after devkit's block in `~/.zshrc`. In Claude Code, an `env` entry in a project's
+  `.claude/settings.local.json` takes precedence over the user settings. In Codex, pass it for one run:
+  `codex -c 'shell_environment_policy.set.SEMGREP_SEND_METRICS="on"'`.
+- **The saved settings:** `gh config set telemetry enabled` or `brew analytics on`. `GH_TELEMETRY` and
+  `HOMEBREW_NO_ANALYTICS` still turn them off in devkit's environments, and `dev doctor` keeps its warning while one
+  is on.
 
 ## What everyone gets: the devkit repository
 

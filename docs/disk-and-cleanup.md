@@ -23,6 +23,7 @@ dev gc --apply    # reclaim it (asks for confirmation in a terminal; -y to skip)
 | Prune dependency folders and caches | Worktree idle longer than `gc.idle_artefact_days` (7) and clean: deletes the ignored folders a tool fills again on its own (see below). Generic build output is listed as check first instead, and only `dev gc --apply` deletes it; the nightly job leaves it |
 | Purge temp | Entries in Claude Code's temp root (`/tmp/claude-<uid>/`) and `~/Development/.tmp` untouched for `gc.temp_days` (7), except folders of projects where a process is working |
 | Prune metadata | A registered worktree whose folder no longer exists (`git worktree prune`) |
+| Remove Codex chat | Only when you set `codex.session_days`: a Codex session untouched for that many days (see [Codex sessions](#codex-sessions)) |
 | Docker | Dangling images and build cache older than 7 days, when Docker is running and `gc.docker` is on |
 
 Only folders that git lists as ignored are considered, and they fall in two groups:
@@ -117,7 +118,26 @@ item of that plan after asking. Both are described in [Disk use](disk.md).
 | Claude Code transcripts, file history, plans, tool results | Deleted after `cleanupPeriodDays` = 14 (set by devkit; Claude Code's default is 30) |
 | Claude Code worktrees | Clean, unnamed session worktrees are removed by Claude Code at exit; the merged ones by the cleanup or `dev free` |
 | Codex app worktrees | Managed by the app: it keeps the 15 most recent (Settings → Worktrees), never deletes pinned or running chats; devkit never removes them |
-| Codex sessions | No automatic retention; use `codex archive` / `codex delete` |
+| Codex sessions | None by Codex: it keeps every chat. devkit removes old ones only when you set `codex.session_days` (below); otherwise use `codex archive` / `codex delete` |
+
+### Codex sessions
+
+Codex keeps every chat on this Mac, with the code and command output it saw, in `~/.codex/sessions/<year>/<month>/<day>/`
+and, once archived, in `~/.codex/archived_sessions/`. Claude Code keeps its transcripts for 14 days, by the
+`cleanupPeriodDays` setting devkit writes. devkit never deletes Codex chats unless you ask it to:
+
+```bash
+dev config set codex.session_days 30   # the cleanup removes Codex chats untouched for 30 days
+dev gc -v                              # see what it would remove: "remove Codex chat" lines
+dev config set codex.session_days 0    # keep every chat again
+```
+
+With the setting, the unattended cleanup (`dev gc --apply` and the nightly `gc` job) removes each session file
+(`rollout-*.jsonl` or `rollout-*.jsonl.zst`) whose last change is older than that many days. A chat you resume gets
+new lines, so it counts as recent and stays. A chat resumed between the plan and the removal is kept too: the cleanup
+checks the file's age again just before it removes it, and says `kept … it changed since the plan was made`. The rest
+of `~/.codex` (your prompt history, settings, memories, and worktrees) is never touched. A removed chat cannot be
+resumed and is not in the Trash: archive one you want to keep elsewhere first.
 
 ## Deleting by hand
 
