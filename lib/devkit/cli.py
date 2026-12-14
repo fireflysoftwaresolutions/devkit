@@ -40,7 +40,8 @@ COMMANDS = [
         ("note set k=v …", "Project status, priority, milestone, due date, tags"),
         ("plan new|revise|approve|ls", "Versioned plans and specs; every change records who and why"),
         ("team", "Who is working on what, on every machine; who holds which task"),
-        ("progress [start|step|done]", "Live progress of agent work with ETA; `dev time` for how long things take"),
+        ("progress [start|step|note|done]", "Live progress of agent work with ETA; note says what a running step "
+                                            "does; `dev time` for how long things take"),
         ("files [path]", "Compact, gitignore-aware tree with git status and sizes (token-light)"),
         ("find <pattern> · grep <regex>", "Find files and search code with capped, compact output"),
         ("diff [args]", "Token-light git diff: stat first, short hunks, lock and generated files folded"),
@@ -60,7 +61,9 @@ COMMANDS = [
         ("codex [query] [-w branch]", "Start Codex in a project (optionally in its own worktree)"),
         ("impeccable <verb> [args…]", "Run the impeccable design engine devkit installed (its digest checked, no shell)"),
         ("handoff [query] [--edit|--log …]", "Show, edit or append to the project's handoff note"),
-        ("session brief|carry", "What devkit kept through compaction, /clear and resume; carry moves the run here"),
+        ("session brief|carry|ls|tell|ask|answer|claim|escalate",
+         "What devkit kept through compaction, /clear and resume (carry moves the run here); talk to, claim with "
+         "and escalate between the agent sessions on this Mac"),
     ]),
     ("Worktrees", [
         ("wt new <branch>", "Create a managed worktree in ~/Development/.worktrees/<owner>/<repo>/<branch>"),
@@ -68,7 +71,7 @@ COMMANDS = [
         ("wt rm <branch|path>", "Remove a worktree safely (refuses if work would be lost)"),
     ]),
     ("Delivery", [
-        ("ci [--commands] · audit · init",
+        ("ci [--commands] · ci audit · ci init",
          "What CI runs (run it locally first); `ci audit [--fix]` diagnoses pipelines on any host; `ci init` sets one up"),
         ("branch new|rename|ls|clean", "Branches from an up-to-date main, with valid names; where each one lives "
                                        "(ls); tidy merged ones"),
@@ -91,9 +94,13 @@ COMMANDS = [
         ("sec scan [--history]", "Security: secrets (gitleaks), dependencies (osv-scanner), SAST (Semgrep), Trivy"),
         ("docs check [--online]", "Check docs: Markdown structure, links and anchors, prose (Vale), diagrams"),
         ("diagram render|check|new", "Branded, validated SVG diagrams (flow, C4, state, sequence, ER, timeline)"),
+        ("visual start|screen|capture|finding|verify|report",
+         "Visual diagnosis: traced captures, the product map, findings, verified fixes, the audit's report"),
     ]),
     ("Tracking and disk", [
         ("canary", "How often Claude/Codex replies carried the “[Firefly> DevKit]” instruction marker"),
+        ("bug ls|show|search|report|detour|top",
+         "devkit's own bugs: known detours, reports without project data, hotfix ranking"),
         ("sync", "Refresh the projects map and handoff notes, commit and push the handoff repo"),
         ("backup [<branch>…] [--all]", "Copy branches with commits only on this Mac to the remote (no CI run)"),
         ("du [<name>] [--plan|--refresh]", "What fills your disk, why, and the plan to free it safely"),
@@ -112,6 +119,7 @@ COMMANDS = [
         ("ext ls|outdated|update|add|remove|enable|disable|ack",
          "Third-party plugins, skills and MCP servers: pins, updates, drift, your own set"),
         ("desktop pack|status", "Claude Desktop extension: build the .mcpb bundle, check what is installed"),
+        ("mcp", "Serve devkit's tools over MCP on stdio (the Claude Desktop extension runs this)"),
         ("install [--only step]", "Pin the checkout read-only for the hooks, then apply the configuration"),
         ("update [--check]", "Move devkit to the newest release (or pull its branch), pin it and re-apply it; "
                              "--check only tells what is new"),
@@ -4622,15 +4630,58 @@ def _config_validate() -> int:
     return 1 if errors else 0
 
 
+def _validator_findings(report: dict, plugin: Path) -> tuple:
+    """The errors and warnings of `claude plugin validate --json` -> (errors, warnings), each "<file> <field>: <message>"
+    with the file relative to the plugin."""
+    found = {"errors": [], "warnings": []}
+    for part in [report.get("manifest")] + list(report.get("contents") or []):
+        if not isinstance(part, dict):
+            continue
+        where = str(part.get("file") or "")
+        with contextlib.suppress(ValueError, OSError):
+            where = Path(where).resolve().relative_to(plugin.resolve()).as_posix()
+        for kind, items in found.items():
+            for f in part.get(kind) or []:
+                if isinstance(f, dict):
+                    label = " ".join(str(x) for x in (where, f.get("path")) if x)
+                    items.append(f"{label}: {f.get('message') or ''}" if label else str(f.get("message") or ""))
+    return found["errors"], found["warnings"]
+
+
+def claude_validate(plugin: Path) -> tuple:
+    """Claude Code's validator on `plugin` -> (ok, detail). --strict fails on the warnings the runtime tolerates (an
+    unknown field, missing metadata) and --json lists them; the detail names the first three. A Claude Code older
+    than --strict refuses it as an unknown option: the plain validation runs then, and the detail says that warnings
+    were not checked."""
+    rc, o, e = core.sh(["claude", "plugin", "validate", "--strict", "--json", str(plugin)], timeout=120)
+    try:
+        report = core.load_json(o)
+    except ValueError:
+        report = None
+    if isinstance(report, dict):
+        errors, warnings = _validator_findings(report, plugin)
+        if rc == 0 and report.get("success") is True:
+            return True, "validation passed with --strict"
+        counts = [f"{len(x)} {word}{'s' if len(x) != 1 else ''}" for x, word in ((errors, "error"),
+                                                                                  (warnings, "warning")) if x]
+        shown = errors + warnings
+        more = f" (+{len(shown) - 3} more: claude plugin validate --strict {tilde(plugin)})" if len(shown) > 3 else ""
+        return False, (", ".join(counts) + ": " + "; ".join(shown[:3]) + more if shown
+                       else f"validation failed (exit {rc}): claude plugin validate --strict {tilde(plugin)}")
+    if rc != 0 and re.search(r"unknown option", o + e, re.I):
+        rc, o, e = core.sh(["claude", "plugin", "validate", str(plugin)], timeout=120)
+        if rc == 0 and "Validation passed" in o + e:
+            return True, "validation passed; this Claude Code has no --strict, so warnings were not checked"
+    return False, ((o + "\n" + e).strip().splitlines() or [f"failed (exit {rc})"])[-1]
+
+
 def plugin_checks(agents=None):
     """Validate the devkit plugin with Claude Code's validator and Codex's own manifest parser. -> [(name, ok, detail)]"""
     root = core.DEVKIT_HOME
     out = []
     agents = ("claude", "codex") if agents is None else agents
     if "claude" in agents and core.have("claude"):
-        rc, o, e = core.sh(["claude", "plugin", "validate", str(root / "plugin")], timeout=120)
-        out.append(("Claude Code validator", rc == 0 and "Validation passed" in o + e,
-                    "validation passed" if rc == 0 else (o + e).strip().splitlines()[-1:] or ["failed"]))
+        out.append(("Claude Code validator", *claude_validate(root / "plugin")))
     if "codex" in agents and core.have("codex"):
         from .codexrpc import CodexError, CodexRPC
         try:

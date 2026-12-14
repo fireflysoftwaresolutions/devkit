@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """`dev mcp` (the MCP server), the Claude Desktop launcher and `dev desktop pack|status`. Hermetic: every process
 runs with a throwaway HOME, config and dev root, and nothing touches the network."""
+import hashlib
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +15,7 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
@@ -458,21 +461,107 @@ class PackTests(unittest.TestCase):
             self.assertEqual(rep["size"], path.stat().st_size)
 
 
+OTHER = "26.10.0" if core.VERSION != "26.10.0" else "26.9.0"  # a version that is not this checkout's
+
+
 class StatusTests(unittest.TestCase):
-    def test_reads_what_claude_desktop_installed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            self.assertFalse(desktop.status(base)["installed"])
-            (base / "Claude Extensions Settings").mkdir()
-            (base / "extensions-installations.json").write_text(json.dumps({"extensions": {desktop.EXT_ID: {
-                "id": desktop.EXT_ID, "version": "26.10.0", "installedAt": "2026-10-01T09:00:00.000Z",
-                "manifest": {"name": "devkit"}, "signatureInfo": {"status": "unsigned"}}}}))
-            (base / "Claude Extensions Settings" / f"{desktop.EXT_ID}.json").write_text(json.dumps(
-                {"isEnabled": True, "userConfig": {"devkit_home": ""}}))
-            s = desktop.status(base)
-            self.assertEqual((s["installed"], s["installed_version"], s["current"], s["enabled"]),
-                             (True, "26.10.0", core.VERSION == "26.10.0", True))
-            self.assertEqual(s["signature"], "unsigned")
+    # desktop.status() reads Claude Desktop's settings folder: the older record (version and manifest in
+    # extensions-installations.json) and Desktop 19's (hash, id, installedAt, signatureInfo, source, with the version
+    # in Claude Extensions/<id>/manifest.json). The installed build is compared with this version's bundle only.
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name) / "Claude"
+        (self.base / "Claude Extensions Settings").mkdir(parents=True)
+        # the bundles' folder below the run's home, so the text shows it as ~/… like the real one
+        self.dist = Path(tempfile.mkdtemp(dir=core.HOME)) / "desktop"
+        self.dist.mkdir()
+        self.addCleanup(shutil.rmtree, self.dist.parent, True)
+        p = mock.patch.object(desktop, "dist_dir", return_value=self.dist)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def bundle(self, version, data: bytes, mtime=None) -> str:
+        path = self.dist / f"devkit-{version}.mcpb"
+        path.write_bytes(data)
+        if mtime:
+            os.utime(path, (mtime, mtime))
+        return hashlib.sha256(data).hexdigest()
+
+    def install(self, ext_id, entry, unpacked=None, enabled=True):
+        (self.base / "extensions-installations.json").write_text(json.dumps({"extensions": {ext_id: entry}}))
+        (self.base / "Claude Extensions Settings" / f"{ext_id}.json").write_text(json.dumps(
+            {"isEnabled": enabled, "userConfig": {"devkit_home": ""}}))
+        if unpacked is not None:
+            folder = self.base / "Claude Extensions" / ext_id
+            folder.mkdir(parents=True)
+            (folder / "manifest.json").write_text(json.dumps(unpacked))
+
+    def desktop19(self, ext_id, digest):
+        return {"hash": digest, "id": ext_id, "installedAt": "2026-12-14T09:00:00.000Z",
+                "signatureInfo": {"status": "unsigned"}, "source": "local"}
+
+    def test_reads_the_older_record_with_its_version_and_manifest(self):
+        self.assertFalse(desktop.status(self.base)["installed"])
+        self.install(desktop.EXT_ID, {"id": desktop.EXT_ID, "version": OTHER,
+                                      "installedAt": "2026-10-01T09:00:00.000Z", "manifest": {"name": "devkit"},
+                                      "signatureInfo": {"status": "unsigned"}})
+        s = desktop.status(self.base)
+        self.assertEqual((s["installed"], s["installed_version"], s["current"], s["enabled"]),
+                         (True, OTHER, False, True))
+        self.assertEqual((s["signature"], s["installed_hash"], s["build_matches"]), ("unsigned", None, None))
+        self.assertEqual(s["version_text"], f"{OTHER} (this checkout is {core.VERSION})")
+        # an older record that keeps the version only inside its manifest
+        self.install(desktop.EXT_ID, {"id": desktop.EXT_ID, "manifest": {"name": "devkit", "version": core.VERSION}})
+        s = desktop.status(self.base)
+        self.assertEqual((s["installed_version"], s["current"], s["version_text"]),
+                         (core.VERSION, True, core.VERSION))
+
+    def test_reads_desktop_19s_record_from_the_unpacked_manifest_and_the_bundles_hash(self):
+        digest = self.bundle(core.VERSION, b"this version's bundle")
+        self.install(desktop.EXT_ID, self.desktop19(desktop.EXT_ID, digest.upper()),
+                     unpacked={"name": "devkit", "version": core.VERSION})
+        s = desktop.status(self.base)
+        self.assertEqual((s["installed"], s["installed_version"], s["installed_hash"], s["build_matches"]),
+                         (True, core.VERSION, digest, True))
+        self.assertEqual((s["current"], s["enabled"], s["version_text"]), (True, True, core.VERSION))
+        self.assertEqual(s["installed_at"], "2026-12-14T09:00:00.000Z")
+
+    def test_the_same_version_from_another_build_is_not_current(self):
+        self.bundle(core.VERSION, b"this version's bundle")
+        self.install(desktop.EXT_ID, self.desktop19(desktop.EXT_ID, "ab" * 32),
+                     unpacked={"name": "devkit", "version": core.VERSION})
+        s = desktop.status(self.base)
+        self.assertEqual((s["installed_version"], s["build_matches"], s["current"]), (core.VERSION, False, False))
+        self.assertEqual(s["version_text"], f"{core.VERSION}, a different build than "
+                                            f"~/{self.dist.relative_to(core.HOME)}/devkit-{core.VERSION}.mcpb")
+
+    def test_a_newer_bundle_of_another_version_never_makes_an_older_install_current(self):
+        self.bundle(core.VERSION, b"this version's bundle", mtime=1_700_000_000)
+        newer = self.bundle(OTHER, b"another checkout's bundle", mtime=1_800_000_000)
+        self.install(desktop.EXT_ID, self.desktop19(desktop.EXT_ID, newer),
+                     unpacked={"name": "devkit", "version": OTHER})
+        s = desktop.status(self.base)
+        self.assertEqual((s["installed_version"], s["build_matches"], s["current"]), (OTHER, False, False))
+        self.assertEqual(s["version_text"], f"{OTHER} (this checkout is {core.VERSION})")
+        self.assertEqual(Path(s["bundle"]).name, f"devkit-{OTHER}.mcpb")  # the install hint keeps the newest file
+
+    def test_finds_devkit_under_another_id_by_its_unpacked_manifest_and_only_by_a_one_part_id(self):
+        outside = self.base / "Claude Extensions" / "x"
+        outside.mkdir(parents=True)
+        (outside / "manifest.json").write_text(json.dumps({"name": "devkit", "version": core.VERSION}))
+        (self.base / "extensions-installations.json").write_text(json.dumps({"extensions": {
+            "../Claude Extensions/x": self.desktop19("../Claude Extensions/x", "cd" * 32),
+            "..": self.desktop19("..", "cd" * 32)}}))
+        self.assertFalse(desktop.status(self.base)["installed"])  # an id that leaves the folder is never read
+        self.install("local.mcpb.someone-else.devkit", self.desktop19("local.mcpb.someone-else.devkit", "cd" * 32),
+                     unpacked={"name": "devkit", "version": OTHER})
+        s = desktop.status(self.base)
+        self.assertEqual((s["installed"], s["id"], s["installed_version"]),
+                         (True, "local.mcpb.someone-else.devkit", OTHER))
+        # a folder without an entry in the installations file is not installed
+        (self.base / "extensions-installations.json").write_text(json.dumps({"extensions": {}}))
+        self.assertFalse(desktop.status(self.base)["installed"])
 
 
 if __name__ == "__main__":
