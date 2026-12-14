@@ -1064,15 +1064,18 @@ _PIN_TEXT = re.compile(r"\d{1,10}\n?")
 
 
 def pin_dir():
-    """The per-user folder of call pins: devkit-calls-<uid>-<state> in the user's own $TMPDIR (macOS: /var/folders/…/T/,
-    which Codex's workspace-write sandbox and Claude Code's bash sandbox let a shell write), one per devkit state
-    folder; never the shared /tmp: devkit's state folder when $TMPDIR is unset or is /tmp."""
+    """The per-user folder of call pins: devkit-calls-<uid>-<state> in the temporary folder the system gives this
+    account (core.user_temp_dir; macOS: /var/folders/…/T/, which Codex's workspace-write sandbox and Claude Code's bash
+    sandbox let a shell write), one per devkit state folder, named by that folder's path with every link and `..`
+    resolved. Nothing a caller's environment says moves it: a hook that sets TMPDIR, or spells HOME another way, reads
+    the pins the PreToolUse hook wrote. Where the system names no such folder: devkit's state folder, resolved."""
     from pathlib import Path
     from . import core, progress
-    base = os.environ.get("TMPDIR") or ""
-    if not base or os.path.realpath(base).rstrip("/") in ("/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"):
-        return progress.CALLS / ".pins"
-    return Path(base) / f"devkit-calls-{os.getuid()}-{hashlib.sha256(str(core.STATE).encode()).hexdigest()[:8]}"
+    state = os.path.realpath(str(core.STATE))
+    base = core.user_temp_dir()
+    if not base:
+        return Path(os.path.realpath(str(progress.CALLS))) / ".pins"
+    return Path(base) / f"devkit-calls-{os.getuid()}-{hashlib.sha256(state.encode()).hexdigest()[:8]}"
 
 
 def pin_path(sid: str, tid: str):

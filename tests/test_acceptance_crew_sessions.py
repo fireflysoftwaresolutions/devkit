@@ -16,9 +16,11 @@ real claude and codex programs are stubs that record any call, and none may happ
 
 Run: python3 -m unittest tests.test_acceptance_crew_sessions -v (and with /usr/bin/python3, for Python 3.9)
 """
+import hashlib
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -402,6 +404,16 @@ class Mac(unittest.TestCase):
                                  "DEVKIT_NO_NOTIFY": "1", "DEVKIT_NO_CI_WATCH": "1", "DEVKIT_NO_AUTOSYNC": "1",
                                  **GIT_ID}, stubs=[bin_, stubs])
         self.hosts = {}
+        self.addCleanup(self._drop_call_pins)
+
+    def _drop_call_pins(self):
+        # this Mac's call pins live in the account's own temporary folder, named after its state folder (pin_dir)
+        sys.path.insert(0, str(ROOT / "lib"))
+        from devkit import core
+        base = core.user_temp_dir()
+        if base:
+            key = hashlib.sha256(os.path.realpath(str(self.state)).encode()).hexdigest()[:8]
+            shutil.rmtree(Path(base) / f"devkit-calls-{os.getuid()}-{key}", ignore_errors=True)
 
     def _no_agent_started(self):
         # `dev status` asks the programs for their version, sign-in state and Codex's usage (`codex app-server`):

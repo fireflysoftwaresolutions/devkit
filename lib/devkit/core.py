@@ -748,6 +748,28 @@ def proc_args(pid):
     return (exe_path(pid), argv) if argv else None
 
 
+_CS_DARWIN_USER_TEMP_DIR = 65537  # confstr's name for the account's temporary folder (<unistd.h>)
+
+
+def user_temp_dir() -> str:
+    """The temporary folder the system gives this account, links resolved: on macOS confstr(_CS_DARWIN_USER_TEMP_DIR)
+    (/var/folders/…/T/), which no environment variable changes (TMPDIR only usually names the same folder). "" where
+    the system names none (Linux) or the call fails."""
+    if sys.platform != "darwin":
+        return ""
+    try:
+        import ctypes
+        libc = user_temp_dir.libc = getattr(user_temp_dir, "libc", None) or ctypes.CDLL("/usr/lib/libc.dylib")
+        buf = ctypes.create_string_buffer(1024)
+        n = libc.confstr(ctypes.c_int(_CS_DARWIN_USER_TEMP_DIR), buf, ctypes.c_size_t(len(buf)))
+    except (OSError, AttributeError):
+        return ""
+    if not 0 < n <= len(buf):
+        return ""
+    path = buf.value.decode("utf-8", "surrogateescape")
+    return os.path.realpath(path) if os.path.isabs(path) and os.path.isdir(path) else ""
+
+
 def proc_info(pid):
     """(parent pid, start time in seconds with microseconds) of process `pid`, from the kernel: proc_pidinfo on macOS,
     /proc on Linux. None when it has exited or the system does not say."""

@@ -4,3 +4,6 @@
   escalations, whatever time zone it runs in: devkit compares the kernel's record of when a session's process
   started, not a start time that `ps` prints in the caller's time zone. The same holds for the check that a Claude
   Code hook runs below its session's process.
+- A devkit hook that a crew member's tool call runs with a `TMPDIR` of its own, or with `HOME` spelled another way,
+  still acts as no session: the call pins live in the temporary folder the system gives your account, which no
+  environment variable moves.
