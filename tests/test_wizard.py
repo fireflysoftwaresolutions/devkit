@@ -1419,8 +1419,9 @@ class PseudoTerminalTests(unittest.TestCase):
         ran = [c["argv"][0] if c["argv"][0] in ("brew", "npm") else dev_args(c["argv"])[0] for c in t.calls()]
         self.assertEqual(ran, ["brew", "npm", "npm", "install", "doctor"])  # the pinned packages in their own call
         pinned = [c["argv"] for c in t.calls() if c["argv"][0] == "npm"][1]
-        self.assertEqual(pinned[pinned.index("--ignore-scripts"):],
-                         ["--ignore-scripts", "@playwright/cli@0.1.24", "axe-core@4.14.0"])
+        shipped = [line.strip() for line in (Path(LIB).parent / "config" / "npm-globals.txt").read_text().splitlines()
+                   if line.strip() and not line.startswith("#") and "@" in line.strip()[1:]]  # its name@version lines
+        self.assertEqual(pinned[pinned.index("--ignore-scripts"):], ["--ignore-scripts"] + shipped)
         self.assertIn(["install", "--commit-template", "yes"], [dev_args(c["argv"]) for c in t.calls()])
         log = self.home / ".local" / "state" / "devkit" / "logs" / "setup.log"
         self.assertEqual(log.stat().st_mode & 0o777, 0o600)

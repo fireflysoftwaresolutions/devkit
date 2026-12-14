@@ -42,9 +42,10 @@ checked, or `n/a` with the reason, so the report shows what was checked and what
 
 You need:
 
-- The pinned browser tools: `@playwright/cli` 0.1.24 with Chromium 1254, and axe-core 4.14.0. Install them with
-  `dev install --only tools`; `dev doctor` reports a version that differs from the pin. Without axe-core, captures
-  still work, and the report says that the accessibility rules did not run.
+- The pinned browser tools: `@playwright/cli` 0.1.25 with Chromium 1255, and axe-core 4.14.0. Install them with
+  `dev install --only tools`, then download that Chromium with `playwright-cli install-browser chromium`, also
+  after a pin moves to a new Chromium; `dev doctor` reports a package version that differs from the pin. Without
+  axe-core, captures still work, and the report says that the accessibility rules did not run.
 - gitleaks, which every capture uses to find secrets in the page's text before anything is written. Without it, a
   capture fails and records nothing. `dev install --only tools` installs it too.
 - Your app running on this Mac (`localhost`, `127.0.0.1`, or `::1`) with **fixture or demo data**. Never capture
