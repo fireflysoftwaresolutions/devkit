@@ -47,7 +47,7 @@ class ScopeLinksWriteTests(unittest.TestCase):
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
         run = {"agents": {"t1": {"persona": "Tank"}}}
         for name, value in (("lane_of", lambda *a: (run, run["agents"]["t1"])), ("lane_chain", lambda r, a: [a]),
-                            ("lane_tools", lambda r, a: "write"), ("lane_scope", lambda r, a: [["docs/**"]])):
+                            ("lane_tools", lambda r, a: "write"), ("lane_scope", lambda r, a, top=None: [["docs/**"]])):
             p = mock.patch.object(progress, name, value)
             p.start()
             self.addCleanup(p.stop)

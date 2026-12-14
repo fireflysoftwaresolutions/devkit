@@ -1288,16 +1288,18 @@ def _commit_lane(c):
     """The crew lane that runs this `dev commit` -> (lane id, scope layers, the folder its globs count from), or None
     in the main session and a developer's shell. The lane is DEVKIT_FROM_AGENT when the hooks set it, else the member
     the call ledger names (progress._as_lane); its scope is the one its edits are advised against: its own globs
-    and those of the open steps it owns, inside its parents' (progress.lane_scope), counted from the checkout its
-    scope was given in (progress.lane_home), as `dev crew owner` counts it, else from lanescope.scope_base."""
+    and those of the open steps it owns that count in this checkout, inside its parents' (progress.lane_scope with
+    the checkout), counted from the checkout their scope was given in (progress.lane_home with the checkout: this
+    one when a step counts here, else the one its steps count in), as `dev crew owner` counts it, else from
+    lanescope.scope_base."""
     from . import progress
     aid = progress._as_lane(os.environ.get("DEVKIT_FROM_AGENT") or None, c.top)
     if not aid:
         return None
     agent, sid = progress.current_session(c.top)
     run, lane = progress.lane_of(agent, sid, aid)
-    layers = progress.lane_scope(run, aid) if lane else []
-    home = progress.lane_home(run, aid) if lane else ""
+    layers = progress.lane_scope(run, aid, c.top) if lane else []
+    home = progress.lane_home(run, aid, c.top) if lane else ""
     return aid, layers, home or lanescope.scope_base((run or {}).get("project"), c.top)
 
 

@@ -3343,13 +3343,15 @@ def _scope_advice(agent: str, data: dict) -> list:
     if lane.get("binding") in BINDING_ADVICE:
         return [BINDING_ADVICE[lane["binding"]]]
     cwd = data.get("cwd") or os.getcwd()
-    # a scope given in one checkout counts from it (progress._scope_checkout); a helper's, from its member's
-    home = next((x.get("checkout") for x in ((run["agents"].get(k) or {}) for k in progress.lane_chain(run, aid))
-                 if x.get("checkout")), "")
+    edits = _edit_paths(agent, data)
+    # a step's scope given in one checkout counts from it (progress._scope_checkout); a helper's, from its member's:
+    # the checkout of the edit picks the steps whose files it can be (progress.lane_home and lane_scope with it)
+    here = next((t for t in (_repo_top_of(p if os.path.isabs(p) else os.path.join(cwd, p)) for p in edits) if t), "")
+    home = progress.lane_home(run, aid, here or None)
     top = home or lanescope.scope_base((run or {}).get("project"), cwd)
-    layers = progress.lane_scope(run, aid)
+    layers = progress.lane_scope(run, aid, here or None)
     member = _member_folder(run, aid)
-    paths = [p for p in _edit_paths(agent, data) if not _scope_free(agent, data, p, layers, member, run, top)]
+    paths = [p for p in edits if not _scope_free(agent, data, p, layers, member, run, top)]
     if not paths:
         return []
     chain = [run["agents"][k] for k in progress.lane_chain(run, aid)]
