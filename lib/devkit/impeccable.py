@@ -14,12 +14,16 @@ command does the launcher's job from devkit's own paths instead:
    that same file (device, inode, size and times) just before it starts.
 3. The engine runs with an argument list (no shell), in the caller's folder, with the environment the launcher gives
    it: IMPECCABLE_SKILL_DIR, the skill folder, and IMPECCABLE_SELF, the name it prints in the commands it suggests
-   (`dev impeccable`); plus IMPECCABLE_NO_UPDATE_CHECK=1 and IMPECCABLE_NO_TELEMETRY=1. IMPECCABLE_CRITIQUE_META, the
-   critique's scores as JSON, passes through as data. Every other IMPECCABLE_* variable is dropped: IMPECCABLE_BIN
-   picks another engine, and the others move its downloads, caches and plugins.
+   (`dev impeccable`); plus devkit's SETTINGS: no update check, no telemetry, DO_NOT_TRACK, no hook wiring
+   (IMPECCABLE_HOOK_DISABLED) and no switch sync (IMPECCABLE_NO_SWITCH_SYNC), where the developer's own value of the
+   last two wins. IMPECCABLE_CRITIQUE_META, the critique's scores as JSON, passes through as data. Every other
+   IMPECCABLE_* variable is dropped: IMPECCABLE_BIN picks another engine, and the others move its downloads, caches
+   and plugins.
 
-An engine that fails these checks is refused with the fix, `dev install --only skills`. The verb and its words are the
-caller's: the engine runs them for any caller, in the caller's folder."""
+An engine that fails these checks is refused with the fix, `dev install --only skills`. So are the verbs that install
+or update impeccable, wire its hooks, sign in to its account, connect Loop or sync its switches (REFUSED), for every
+caller. Every other verb and its words are the caller's: the engine runs them for any caller, in the caller's
+folder."""
 from __future__ import annotations
 
 import argparse
@@ -33,7 +37,15 @@ from . import core, ui
 
 FIX = "dev install --only skills"
 SELF = "dev impeccable"
-SETTINGS = {"IMPECCABLE_NO_UPDATE_CHECK": "1", "IMPECCABLE_NO_TELEMETRY": "1"}
+# IMPECCABLE_HOOK_DISABLED keeps `context` from wiring the engine's hooks into ~/.claude/settings.json, and
+# IMPECCABLE_NO_SWITCH_SYNC keeps it from syncing its switches with its account service
+SETTINGS = {"IMPECCABLE_NO_UPDATE_CHECK": "1", "IMPECCABLE_NO_TELEMETRY": "1", "IMPECCABLE_HOOK_DISABLED": "1",
+            "IMPECCABLE_NO_SWITCH_SYNC": "1", "DO_NOT_TRACK": "1"}
+OWN_VARS = ("IMPECCABLE_HOOK_DISABLED", "IMPECCABLE_NO_SWITCH_SYNC")  # a developer's own value wins over SETTINGS
+# The verbs devkit runs for no caller: they install or update impeccable outside devkit's pinned copy, wire its hooks
+# into the agents' settings, sign in to its account, connect its Loop app, or sync its switches (`switches…`)
+REFUSED = ("install", "update", "hooks", "login", "loop")
+REFUSED_PREFIX = "switches"
 
 
 class Refused(core.Refusal):
@@ -96,11 +108,19 @@ DATA_VARS = ("IMPECCABLE_CRITIQUE_META",)
 
 def engine_env(skill, environ=None) -> dict:
     """The engine's environment (step 3 of the module's docstring): `environ` (default: this process's) without any
-    IMPECCABLE_* variable but the data ones (DATA_VARS), plus the launcher's two variables and devkit's settings."""
-    env = {k: v for k, v in (os.environ if environ is None else environ).items()
-           if not k.startswith("IMPECCABLE_") or k in DATA_VARS}
+    IMPECCABLE_* variable but the data ones (DATA_VARS), plus the launcher's two variables and devkit's settings, where
+    the developer's own value of OWN_VARS wins."""
+    src = os.environ if environ is None else environ
+    env = {k: v for k, v in src.items() if not k.startswith("IMPECCABLE_") or k in DATA_VARS}
     env.update(IMPECCABLE_SKILL_DIR=str(skill), IMPECCABLE_SELF=SELF, **SETTINGS)
+    env.update({k: src[k] for k in OWN_VARS if k in src})
     return env
+
+
+def refused_verb(args) -> str:
+    """The verb of `args` (its first word that is no option) when devkit runs it for no caller, else ''."""
+    verb = next((a for a in args if not a.startswith("-")), "")
+    return verb if verb in REFUSED or verb.startswith(REFUSED_PREFIX) else ""
 
 
 def _wait(proc) -> int:
@@ -119,8 +139,13 @@ def _wait(proc) -> int:
 
 def run(args, cwd=None) -> int:
     """Run the verified engine with the words `args` in `cwd` (default: the current folder) -> its exit code, or 1
-    when the engine cannot be verified or started (the reason and the fix on stderr)."""
+    when the verb is refused or the engine cannot be verified or started (the reason and the fix on stderr)."""
     args = [str(a) for a in args]
+    verb = refused_verb(args)
+    if verb:
+        ui.err(f"dev impeccable: `{verb}` installs or changes impeccable, its hooks, its account or its switches outside "
+               f"devkit, so devkit runs it for no caller. devkit installs and updates impeccable: run `{FIX}`.")
+        return 1
     try:
         here = cwd or os.getcwd()
     except OSError as e:

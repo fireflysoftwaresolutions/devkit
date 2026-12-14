@@ -146,7 +146,7 @@ class DoctorRowTests(Sandbox):
 class ShippedPinsTests(unittest.TestCase):
     def test_the_npm_list_pins_the_playwright_cli_and_axe_core_the_visual_checks_were_measured_on(self):
         node = wizard.filtered(REPO / "config" / "npm-globals.txt", {"node"})
-        self.assertIn("@playwright/cli@0.1.24", node)
+        self.assertIn("@playwright/cli@0.1.25", node)
         self.assertIn("axe-core@4.14.0", node)
 
 

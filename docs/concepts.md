@@ -19,9 +19,9 @@ each Mac.
 | Part | What it does | Where it lives | More |
 | --- | --- | --- | --- |
 | `dev` and its pinned copy | The command you and the agents run. `dev install` pins a read-only copy of a release, and the hooks run that copy, so an edit in the checkout never changes a live session | the devkit checkout; `~/.local/share/devkit/releases/<version>-<commit>/` | [Developing devkit › Trying a change](development.md#trying-a-change-in-your-own-sessions) |
-| Global instructions | One set of rules for both agents: the status block, the way of working, delivery | `agents/AGENTS.md`, installed as `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` | [Agents › Global instructions](agents.md#global-instructions) |
+| Global instructions | One set of rules for both agents: the status block, the way of working, delivery | `agents/AGENTS.md`, installed as `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` | [Agent setup › Global instructions](agent-setup.md#global-instructions) |
 | The plugin | The skills (how to do each kind of work), the slash commands, and the crew's agents | `plugin/` | [Skills and plugins](skills-and-plugins.md) |
-| Hooks | Run at every agent event: give the session its context, record calls and steps, add advice to a tool call, deliver crew messages, and check each final message and each member's report | `bin/dev hook <event>`, from the pinned copy | [Agents › Hooks](agents.md#hooks) |
+| Hooks | Run at every agent event: give the session its context, record calls and steps, add advice to a tool call, deliver crew messages, and check each final message and each member's report | `bin/dev hook <event>`, from the pinned copy | [Agent setup › Hooks](agent-setup.md#hooks) |
 | The pre-tool hook | The hook before each tool call: it records the call, routes a crew member's devkit calls to its lane, and adds advice; it never refuses a call | `dev hook pre-tool` | [Agents act with your permissions](#agents-act-with-your-permissions) |
 | The canary | The status block's marker proves that the rules are loaded; the end-of-turn hook checks it, scores it, and stores the block as the project's latest status | `dev canary` | [The status block](#the-status-block) |
 | The crew and its gates | The main session is the tech lead (Morpheus) and leads 25 specialist agents. The RACI decides who does and who approves each kind of work; each member works in a lane with its own files and time, and its report passes the crew gates before its step ends | `config/crew.json`; the team's changes in the handoff repository's `crew/` | [The crew](crew.md) |
@@ -424,8 +424,11 @@ commit, a push, or a test run, so a deck built inside a repository stays consult
   without the marker means the global instructions were not loaded or not followed. Only after a session has missed it
   once does every later prompt carry a reminder.
 - **It is checked after every development turn.** In sessions that devkit tracks under the dev root, the Stop hook reads the final
-  reply (Codex passes it as `last_assistant_message`; for Claude Code devkit reads the session transcript) and records
-  whether its first non-empty line starts with the marker. In Claude Code a missing marker also shows you a warning at
+  reply and records whether its first non-empty line starts with the marker. Both agents pass the reply as
+  `last_assistant_message`; devkit reads the session transcript only when an older Claude Code leaves the field out.
+  An empty or null field means the turn ended with no text (Claude Code 2.1.339 and later, and Codex): that is a
+  missing block too, recorded and reminded like any other, and never scored by text the agent wrote before a tool
+  call. In Claude Code a missing marker also shows you a warning at
   once. The hook never asks the agent to write the reply again, because you have already read it. With
   `canary.enforce` on (the default), your next prompt carries a short reminder that says what went wrong: the block is
   missing, or it is there but some lines come before it, quoting the first one. The agent follows it in that turn's
@@ -539,5 +542,5 @@ because another machine pushed first is rebased and tried once more.
   <img src="images/diagrams/session-lifecycle-light.svg" alt="A session with devkit: at session start the hooks read the handoff note, tasks, locks, and the lessons that apply and give the agent its context; on each prompt they start the turn clock and add progress records when you ask for status; the pre-tool hook records each tool call, routes crew calls, and adds advice, and the call runs; after a commit, push, merge, tag, PR, or release the hooks sync the handoff repository within seconds, and after slow work they remind the agent to update you; every final message starts with the status block, which the Stop hook records with the session line and the lock renewal, and after a fix it asks once for a lesson; at session end devkit syncs and pushes the private handoff repo to GitHub." width="100%">
 </picture>
 
-See also [Commands](commands.md), [Agents](agents.md), [Security policy](../SECURITY.md), [Teams and machines](teams.md), and
+See also [Commands](commands.md), [Agent setup](agent-setup.md), [Security policy](../SECURITY.md), [Teams and machines](teams.md), and
 [Work states](work-states.md).

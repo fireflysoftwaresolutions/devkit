@@ -65,7 +65,7 @@ Then follow one request the whole way:
 | --- | --- |
 | [Commands](commands.md) | Every `dev` command and option: git and GitHub, `dev progress` and `dev crew`, lessons, `dev bug`, jobs and audit, the file commands, `dev test` and `dev stubs`, `dev ci status`, `watch`, `audit`, and `init`, `dev delivery`, `dev ext`, `dev impeccable`, `dev update --check`, the `dcd` and `dwt` shell functions, and `dev completion` |
 | [Configuration](configuration.md) | Every key of `~/.config/devkit/config.json`, personal agent rules, environment variables, the files that apply to everyone |
-| [Agents](agents.md) | What devkit configures in Claude Code and Codex, the crew's agents and Codex roles, the global instructions, every hook, how devkit stays on |
+| [Agent setup](agent-setup.md) | What devkit configures in Claude Code and Codex, the crew's agents and Codex roles, the global instructions, every hook, how devkit stays on |
 | [Skills and plugins](skills-and-plugins.md) | The devkit plugin, required skills, the curated catalog and optional groups, impeccable and `dev impeccable`, who changes extensions with `dev ext` and how drift shows, and what was left out |
 | [Models and tokens](models-and-tokens.md) | Models, effort, and subagents; the Lookup scout (Sparks); Codex profiles; the routing rules |
 | [Templates](templates.md) | Plan, spec, spike, bug-fix, and ADR templates; task templates; the pull request template |

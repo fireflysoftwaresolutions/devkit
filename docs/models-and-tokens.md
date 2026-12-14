@@ -154,4 +154,4 @@ tokens. In short:
 
 The skill also has the briefing templates (lookup, worker, reviewer) and the tool notes for both agents.
 
-See also [Agents](agents.md), [Skills and plugins](skills-and-plugins.md), and [Configuration](configuration.md).
+See also [Agent setup](agent-setup.md), [Skills and plugins](skills-and-plugins.md), and [Configuration](configuration.md).

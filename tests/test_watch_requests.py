@@ -346,8 +346,13 @@ class MemberWaitEndToEndTests(unittest.TestCase):
                or k in ("DEVKIT_TEST_PATH", "DEVKIT_NO_NOTIFY")}
         env.update(HOME=str(tmp / "home"), TMPDIR=str(tmp / "tmp"))
         tree = str(Path(__file__).resolve().parents[1])
-        run = subprocess.run(["claude", "-I", str(script), tree, str(tmp)], executable=interpreter(), env=env,
-                             cwd=str(tmp), capture_output=True, text=True, timeout=300)
+        # the stand-in agent: the interpreter started from a link named claude, so the kernel's record of the path it
+        # started from names the agent (core.agent_process: argv[0] alone proves nothing)
+        agent = tmp / "agent-bin" / "claude"
+        agent.parent.mkdir()
+        os.symlink(interpreter(), agent)
+        run = subprocess.run(["/bin/sh", "-c", 'exec "$0" "$@"', str(agent), "-I", str(script), tree, str(tmp)],
+                             env=env, cwd=str(tmp), capture_output=True, text=True, timeout=300)
         line = next((ln for ln in run.stdout.splitlines() if ln.startswith("RESULT ")), "")
         self.assertTrue(line, run.stdout[-2000:] + run.stderr[-2000:])
         got = json.loads(line[len("RESULT "):])

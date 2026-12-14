@@ -192,7 +192,7 @@ the choice across tools, skills, and agent integrations. A partial install repai
 | `claude.default_mode` | `bypassPermissions` | Claude Code's permission mode: `bypassPermissions` (no prompts; what the agent runs is at your risk), `acceptEdits` or `default`. This setting, not devkit, decides what the agent may run. `dev doctor` checks the mode you chose |
 | `claude.subagent_model` · `claude.subagent_effort` | empty | Model and effort for every Claude subagent. Empty keeps the session's (recommended). See [Models and tokens](models-and-tokens.md#configuration-keys) |
 | `claude.fast_mode_per_session` | `true` | Keep `fastModePerSessionOptIn` in Claude's settings |
-| `claude.statusline` | `true` | Install devkit's status line when you have none (it records Claude's quota; see [Agents](agents.md#settings-claudesettingsjson)) |
+| `claude.statusline` | `true` | Install devkit's status line when you have none (it records Claude's quota; see [Agent setup](agent-setup.md#settings-claudesettingsjson)) |
 | `codex.mode` | `full` | The choice in `dev setup`: `full` (no prompts, full access) or `workspace` (sandboxed to the project, asks when it needs more) |
 | `codex.approval_policy` · `codex.sandbox_mode` | `never` · `danger-full-access` | Written to `~/.codex/config.toml`; `workspace` mode sets `on-request` · `workspace-write` |
 | `codex.max_subagent_threads` | `4` | Parallel subagent threads per Codex session |
@@ -414,7 +414,9 @@ See [Git and GitHub](git-and-github.md).
 Use the validated configuration commands to change `audit.*`. The team policy,
 `policy/audit.json` in the handoff repository, can raise the retention and the level and add redaction patterns for
 every machine; it can never lower or remove them. `dev config validate` checks every value; `dev audit config` shows the
-effective ones.
+effective ones. macOS loads the policy under any letter case (`Policy/audit.json`, `policy/AUDIT.json`), so `dev sync`
+checks every spelling and never publishes one that no Mac could load (see
+[The audit trail › Redaction and the team policy](audit.md#redaction-and-the-team-policy)).
 
 ```json
 {
@@ -573,7 +575,7 @@ These files apply to everyone who installs devkit. Change them in a branch of th
 | `config/git/` | Shared git defaults and the global ignore file |
 | `plugin/` | The devkit plugin: its skills, slash commands and the `scout` agent |
 | `templates/` | Plan, task, pull request and handoff templates (see [Templates](templates.md)) |
-| `Brewfile`, `config/npm-globals.txt` | Packages in `# @group` sections: the base groups (`core`, `docker`, `docs`, `security`), one per selected agent (`claude`, `codex`), one per stack, the Angular framework group (`angular`), and one per git host or cloud (`gitlab`, `azure-devops`, `aws`, `azure`, `gcp`, `digitalocean`, `kubernetes`, `terraform`). An npm line is a package name, or `name@version` to pin that exact version (`@playwright/cli@0.1.24`, `axe-core@4.14.0`): pinned packages install with `npm install -g --ignore-scripts`, and `dev install` finds a package by its name whatever version is installed |
+| `Brewfile`, `config/npm-globals.txt` | Packages in `# @group` sections: the base groups (`core`, `docker`, `docs`, `security`), one per selected agent (`claude`, `codex`), one per stack, the Angular framework group (`angular`), and one per git host or cloud (`gitlab`, `azure-devops`, `aws`, `azure`, `gcp`, `digitalocean`, `kubernetes`, `terraform`). An npm line is a package name, or `name@version` to pin that exact version (`@playwright/cli@0.1.25`, `axe-core@4.14.0`): pinned packages install with `npm install -g --ignore-scripts`, and `dev install` finds a package by its name whatever version is installed |
 | `config/profiles.json` | Language and framework capabilities: required runtimes, package groups, skills, language-server plugins, and MCP servers |
 
 Placeholders `{{DEVKIT}}`, `{{HOME}}`, `{{DEV}}`, and `{{UID}}` are expanded at install time. After editing:
@@ -589,10 +591,10 @@ To update a third-party skill, review the upstream change, put the new full comm
 `dev doctor`'s **pinned npm packages** row checks each pinned package of your stacks: installed at its pinned
 version, and, for `@playwright/cli`, the playwright-core inside it at the exact version the CLI's own `package.json`
 names. When the row fails, run the npm command it prints, for example
-`npm install -g --ignore-scripts @playwright/cli@0.1.24`, then `dev doctor` again. When it says
+`npm install -g --ignore-scripts @playwright/cli@0.1.25`, then `dev doctor` again. When it says
 `npm root -g gave no folder`, npm failed, did not answer in time, or printed nothing on both of its tries (15 s each),
 so the row could not check the pins: check that `npm root -g` prints a folder here, then run `dev doctor` again. To
 move a pin, change its version in `config/npm-globals.txt` in a branch: `dev doctor` then prints the command that
 installs it.
 
-See also [Agents](agents.md), [Skills and plugins](skills-and-plugins.md), and [Models and tokens](models-and-tokens.md).
+See also [Agent setup](agent-setup.md), [Skills and plugins](skills-and-plugins.md), and [Models and tokens](models-and-tokens.md).

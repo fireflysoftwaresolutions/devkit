@@ -189,5 +189,5 @@ where this one stopped.
 
 [Troubleshooting](../troubleshooting.md) has more problems and their fixes.
 
-See also [Where to use devkit](../surfaces.md), [The crew](../crew.md), and [Agents › Claude Desktop and the ChatGPT
-app](../agents.md#claude-desktop-and-the-chatgpt-app).
+See also [Where to use devkit](../surfaces.md), [The crew](../crew.md), and [Agent setup › Claude Desktop and the ChatGPT
+app](../agent-setup.md#claude-desktop-and-the-chatgpt-app).

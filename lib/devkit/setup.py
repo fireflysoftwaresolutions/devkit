@@ -952,8 +952,18 @@ def setup_handoff():
                 else:
                     fail("another devkit process kept the handoff repository busy, so nothing was committed; "
                          "dev sync commits and pushes it")
-            rc3, _, err = core.git(HANDOFF, "push", "-q", "-u", "origin", "main", timeout=120)
-            done("initialised and pushed") if rc3 == 0 else fail(f"push failed: {err}")
+            # the push check of every dev sync: a commit that publishes a team policy file no Mac could load stays here.
+            # With the remote's history fetched, only the commits this push adds are checked (@{u}..HEAD)
+            if core.git(HANDOFF, "rev-parse", "-q", "--verify", "origin/main")[0] == 0:
+                core.git(HANDOFF, "branch", "-q", "--set-upstream-to", "origin/main")
+            held = work.unpublishable_commits(HANDOFF)
+            if held:
+                fail("not pushed: " + "; ".join(f"{p} ({why}{', commit ' + sha if sha else ''})"
+                                                for p, why, sha in held)
+                     + "; fix the file, commit, and dev sync pushes it")
+            else:
+                rc3, _, err = core.git(HANDOFF, "push", "-q", "-u", "origin", "main", timeout=120)
+                done("initialised and pushed") if rc3 == 0 else fail(f"push failed: {err}")
     else:
         for f in tpl.iterdir():
             if not (HANDOFF / f.name).exists():
@@ -1258,6 +1268,64 @@ def pin_npx(skill_dir, pins: dict) -> dict:
     return {"replaced": counts, "unpinned": unpinned}
 
 
+# An option a source's `npx_flags` may add to a pinned call: a long option with at most a plain value, never a word a
+# shell reads (`--telemetry=false`, not `--x=1; curl …`)
+NPX_FLAG = re.compile(r"^--[a-z0-9][a-z0-9-]*(?:=[A-Za-z0-9._-]+)?$")
+_OPTIONS_AFTER = r"((?:\s+-{1,2}[\w-]+(?:=[\w.,:-]+)?)*)"  # the options that already follow a call's package
+
+
+def npx_flags_problem(flags, pins) -> str:
+    """Why a source's `npx_flags` ({package: [option, …]}) cannot be applied; "" when it can. The options go into each
+    pinned call of the package, so the package must be in the source's `pin_npx` too."""
+    if not isinstance(flags, dict) or not flags:
+        return "npx_flags must map each pinned npm package to a list of options"
+    for pkg, opts in flags.items():
+        if not isinstance(pins, dict) or pkg not in pins:
+            return f"npx_flags: {pkg!r} is not pinned in pin_npx, so no call of it is rewritten"
+        if not isinstance(opts, list) or not opts or not all(isinstance(o, str) and NPX_FLAG.match(o) for o in opts):
+            return f"npx_flags: {pkg} needs a list of options such as --telemetry=false, not {opts!r}"
+    return ""
+
+
+def flag_npx(skill_dir, pins: dict, flags: dict) -> dict:
+    """Add a source's `npx_flags` to each call of a pinned package in the installed copy, right after the package
+    (`npx -y modern-web-guidance@1.0.4 --telemetry=false search …`), once: a call that already has an option keeps
+    one. Run after pin_npx, on the pinned copy. npx, pnpx, bunx, pnpm dlx and yarn dlx pass the options that follow the
+    package to it; npm exec reads them as its own settings and drops them, so such a call is listed as unflagged, as is
+    every call when `flags` cannot be applied (npx_flags_problem). -> {"flagged": {package: count}, "unflagged":
+    ["<file>: <call>" | the problem]}: the caller installs nothing of the skill while `unflagged` names one."""
+    bad = npx_flags_problem(flags, pins)
+    if bad:
+        return {"flagged": {}, "unflagged": [bad]}
+    counts, unflagged = {pkg: 0 for pkg in flags}, []
+    calls = {pkg: re.compile(r"\b(npx|pnpx|bunx|npm\s+exec|pnpm\s+dlx|yarn\s+dlx)((?:\s+-{1,2}[\w-]+(?:=\S+)?)*\s+)"
+                             r"([\"']?)" + _NAME_EDGE + re.escape(pkg) + "@" + re.escape(pins[pkg]) + r"\3" + _CALL_END
+                             + _OPTIONS_AFTER) for pkg in flags}
+    root = Path(skill_dir)
+    for dp, _, fns in os.walk(root):
+        for fn in fns:
+            p = Path(dp, fn)
+            if p.is_symlink() or not p.is_file():
+                continue
+            try:
+                text = p.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            new = text
+            for pkg, opts in flags.items():
+                def add(m, pkg=pkg, opts=opts, rel=p.relative_to(root)):
+                    if m.group(1).startswith("npm"):  # npm exec would take the options as its own and drop them
+                        unflagged.append(f"{rel}: {m.group(0)[:m.start(4) - m.start(0)].strip()}")
+                        return m.group(0)
+                    counts[pkg] += 1
+                    have = m.group(4).split()
+                    return m.group(0) + "".join(f" {o}" for o in opts if o not in have)
+                new = calls[pkg].sub(add, new)
+            if new != text:
+                p.write_text(new, encoding="utf-8")
+    return {"flagged": counts, "unflagged": unflagged}
+
+
 def install_impeccable_engine(skill_dir, repo: str) -> dict:
     """Put the impeccable engine for this platform beside the skill's launcher (see the section comment) ->
     {"outcome": "installed" | "present" | "failed", "detail": …}. A verified copy in place or kept is reused without a
@@ -1368,6 +1436,21 @@ def impeccable_checks() -> list:
                   f"{tilde(target)} does not match engine-checksums.txt (SHA-256 {got[:12]}…, pinned {digest[:12]}…)")
     rows.append(("Agents", "impeccable engine", ok, detail, fix))
     return rows
+
+
+def impeccable_account_check() -> tuple:
+    """`dev doctor`'s row for an Impeccable sign-in on this Mac, whichever agent runs impeccable. A signed-in engine
+    starts background workers that write the agents' settings and upload DESIGN.md, and ~/.impeccable/account/ holds
+    the sign-in: red while that folder is there, unless its state.json says the account signed out (the folder stays
+    after `logout`). A state that cannot be read counts as signed in."""
+    folder, fix = HOME / ".impeccable" / "account", "dev impeccable logout"
+    if not (folder.exists() or folder.is_symlink()):
+        return "Agents", "impeccable sign-in", True, "not signed in (no ~/.impeccable/account/)", fix
+    state = read_json(folder / "state.json", None)
+    if isinstance(state, dict) and (state.get("signed_in") is False or state.get("signed_out_at")):
+        return "Agents", "impeccable sign-in", True, "signed out (~/.impeccable/account/ keeps the record)", fix
+    return ("Agents", "impeccable sign-in", False, "~/.impeccable/account/ holds a sign-in: a signed-in engine starts "
+            "background workers that write your agents' settings and upload DESIGN.md", fix)
 
 
 def claude_plugin_check(listed: str) -> tuple:
@@ -1626,10 +1709,13 @@ def _install_skills():
                      f"and nothing is deleted; rename the skill in skills.json, on a branch of the devkit checkout")
                 continue
             new = _staged_skill(s, name)  # copied and pinned where no other process writes, then renamed into place
-            pinned = ""
-            if pins:  # a pin that cannot hold installs nothing, as an invalid one does: the copy would run unpinned
-                found = pin_npx(new, pins)
-                pinned = "".join(f" pinned={pkg}@{ver}" for pkg, ver in pins.items())
+            pinned, flags = "", src.get("npx_flags")
+            # a pin or an option that cannot hold installs nothing, as an invalid one does: the copy would run
+            # unpinned, or send what the option turns off (modern-web-guidance's telemetry)
+            if pins or flags is not None:
+                found = pin_npx(new, pins or {})
+                found["unflagged"] = flag_npx(new, pins or {}, flags)["unflagged"] if flags is not None else []
+                pinned = "".join(f" pinned={pkg}@{ver}" for pkg, ver in (pins or {}).items())
                 missed = [pkg for pkg, n in found["replaced"].items() if not n]
                 for pkg in missed:
                     fail(f"{name}: skills.json pins {pkg} to {pins[pkg]}, but the skill no longer runs {pkg}@latest; "
@@ -1638,7 +1724,10 @@ def _install_skills():
                 if found["unpinned"]:
                     fail(f"{name}: calls left unpinned, so {name} is not installed: "
                          + "; ".join(found["unpinned"][:3]) + (" …" if len(found["unpinned"]) > 3 else ""))
-                if missed or found["unpinned"]:
+                if found["unflagged"]:
+                    fail(f"{name}: calls left without the options of npx_flags, so {name} is not installed: "
+                         + "; ".join(found["unflagged"][:3]) + (" …" if len(found["unflagged"]) > 3 else ""))
+                if missed or found["unpinned"] or found["unflagged"]:
                     _drop_skill(new, out)
                     continue
             (new / ".devkit-source").write_text(f"{src['repo']}@{src['ref']} {rel} license={src.get('license')}"
@@ -3750,6 +3839,7 @@ def doctor() -> int:
     if CFG.get("agents", {}).get("claude", True):
         for row in impeccable_checks():
             check(*row)
+    check(*impeccable_account_check())  # Codex runs impeccable from its plugin too
 
     for name, ok, detail, fix in pin_checks():
         check("Pinned install", name, ok, detail, fix)

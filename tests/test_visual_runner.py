@@ -33,6 +33,7 @@ import _hermetic  # noqa: E402
 _hermetic.activate()
 sys.path.insert(0, str(ROOT / "lib"))
 
+from devkit import core  # noqa: E402
 from devkit.visual import compare as vcompare  # noqa: E402
 from devkit.visual import judge  # noqa: E402
 from devkit.visual import map as vmap  # noqa: E402
@@ -164,6 +165,32 @@ class TheRunner(_StandIn):
         with self.assertRaises(ValueError):
             noderun.run([self.node("hang")], timeout=TIMEOUT, tmpdir="devkit-node-relative", cwd=self.top)
         self.assertFalse(self.pid_file.exists(), "the driver started")
+
+    # stop() kills every process group whose command line or environment names the run's folder, so a folder the
+    # caller gives must be one devkit made for this run: below the temporary folder (or devkit's own scratch and state
+    # folders), never one of them itself, a real folder and no link to one, this user's, and empty. A shared folder
+    # such as $HOME would name processes this run never started. Each is refused before the driver starts.
+    def test_a_folder_devkit_did_not_make_for_this_run_is_refused_before_the_driver_starts(self):
+        roots = self.top / "temporary"
+        fresh, used, elsewhere = roots / "fresh", roots / "used", self.top / "elsewhere"
+        for folder in (fresh, used, elsewhere):
+            folder.mkdir(mode=0o700, parents=True)
+        (used / "profile").mkdir()
+        (roots / "link").symlink_to(fresh)
+        for target, name in ((tempfile, "tempdir"), (core, "TMP_ROOT"), (core, "STATE")):
+            patch = mock.patch.object(target, name, str(roots) if name == "tempdir" else roots)
+            patch.start()
+            self.addCleanup(patch.stop)
+        cases = {"a folder in use": used, "a link to a fresh folder": roots / "link", "outside the temporary folders":
+                 elsewhere, "the temporary folder itself": roots, "a folder that does not exist": roots / "gone"}
+        for what, folder in cases.items():
+            with self.subTest(what), self.assertRaises(ValueError):
+                noderun.run([self.node("hang")], timeout=TIMEOUT, tmpdir=folder)
+        with mock.patch.object(noderun.os, "getuid", return_value=os.getuid() + 1), self.assertRaises(ValueError):
+            noderun.run([self.node("hang")], timeout=TIMEOUT, tmpdir=fresh)  # another user's
+        self.assertFalse(self.pid_file.exists(), "the driver started")
+        p = noderun.run([self.node("where")], timeout=30, tmpdir=fresh)  # the one devkit made, fresh, for this run
+        self.assertEqual(json.loads(p.stdout)["tmp"], str(fresh))
 
 
 class StoppingByFolder(_StandIn):

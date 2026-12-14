@@ -296,7 +296,7 @@ class EveryRegisteredEvent(Sandbox):
         outs = self.run_all("claude")
         self.assertIn("route each to its Responsible member", outs["prompt"]["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(decision(outs["pre-tool"]), "allow")
-        self.assertEqual(len(config_events("claude")), 14)  # docs/agents.md: Claude Code registers 14 events
+        self.assertEqual(len(config_events("claude")), 14)  # docs/agent-setup.md: Claude Code registers 14 events
         self.assertIn("devkit · workspace context", outs["session-start"]["hookSpecificOutput"]["additionalContext"])
         self.assertNotIn("decision", outs["stop"])
         self.assertEqual([r["evidence"]["rule"] for r in self.audit("canary.remind")], ["status"])
@@ -305,7 +305,7 @@ class EveryRegisteredEvent(Sandbox):
         outs = self.run_all("codex")
         self.assertIn("route each to its Responsible member", outs["prompt"]["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(decision(outs["pre-tool"]), "allow")
-        self.assertEqual(len(config_events("codex")), 10)  # docs/agents.md: Codex registers 10 of its 14 events
+        self.assertEqual(len(config_events("codex")), 10)  # docs/agent-setup.md: Codex registers 10 of its 14 events
         self.assertIn("devkit · workspace context", outs["session-start"]["hookSpecificOutput"]["additionalContext"])
         self.assertNotIn("decision", outs["stop"])
         self.assertEqual([r["evidence"]["rule"] for r in self.audit("canary.remind")], ["status"])  # Codex turns too

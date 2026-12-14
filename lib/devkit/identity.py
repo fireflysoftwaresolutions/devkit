@@ -606,11 +606,16 @@ def note_opened(agent: str, sid: str, tid: str = "", every: bool = False) -> boo
 
 def _drop_marks(sid: str, tid: str):
     """Call `tid`'s pin, its contested marker and contest flag, and its use marks go: the ones in the ledger through
-    the session's folder opened without following a link (ledger_folder)."""
+    the session's folder opened without following a link (ledger_folder). A pin whose shell still runs stays (a
+    background command, or what a call left running): it is how a hook tells it runs inside a tool call
+    (in_tool_call), and the call's token is no use without its ledger entry; in_tool_call removes it once the shell
+    is gone."""
     if not tid:
         return
     pin = pin_path(sid, tid)
     for f in (pin, pin.with_name(pin.name + ".contested")):
+        if f == pin and _pin_runs(pin):
+            continue
         try:
             f.unlink()
         except OSError:
@@ -1115,76 +1120,18 @@ def _pid() -> int:
 
 
 def _proc(pid):
-    """(parent pid, start time in seconds with microseconds) of process `pid`, from the kernel: proc_pidinfo on macOS,
-    /proc on Linux. None when it has exited or the system does not say."""
-    import struct
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return None
-    if sys.platform == "darwin":
-        import ctypes
-        try:
-            lib = _proc.lib = getattr(_proc, "lib", None) or ctypes.CDLL("/usr/lib/libproc.dylib")
-            buf = ctypes.create_string_buffer(136)  # struct proc_bsdinfo (PROC_PIDTBSDINFO)
-            if lib.proc_pidinfo(ctypes.c_int(pid), ctypes.c_int(3), ctypes.c_uint64(0), buf, ctypes.c_int(136)) != 136:
-                return None
-        except (OSError, AttributeError):
-            return None
-        sec, usec = struct.unpack_from("QQ", buf, 120)
-        return struct.unpack_from("I", buf, 16)[0], sec + usec / 1e6
-    try:
-        with open(f"/proc/{pid}/stat") as fh:
-            stat = fh.read()
-        fields = stat[stat.rindex(")") + 2:].split()
-        with open("/proc/stat") as fh:
-            boot = next(float(ln.split()[1]) for ln in fh if ln.startswith("btime"))
-        return int(fields[1]), boot + int(fields[19]) / os.sysconf("SC_CLK_TCK")
-    except (OSError, ValueError, StopIteration, IndexError):
-        return None
+    """(parent pid, start time in seconds with microseconds) of process `pid`, from the kernel (core.proc_info). None
+    when it has exited or the system does not say."""
+    from . import core
+    return core.proc_info(pid)
 
 
 def _argv(pid):
-    """The argument list of process `pid` as the kernel keeps it (sysctl KERN_PROCARGS2 on macOS, /proc/<pid>/cmdline
-    on Linux): each argument whole, never `ps`'s joined and escaped line. None when it cannot be read."""
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return None
-    if sys.platform == "darwin":
-        import ctypes
-        import struct
-        try:
-            libc = _argv.libc = getattr(_argv, "libc", None) or ctypes.CDLL("/usr/lib/libc.dylib", use_errno=True)
-            mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
-            size = ctypes.c_size_t(0)
-            if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0 or not size.value:
-                return None
-            buf = ctypes.create_string_buffer(size.value)
-            if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
-                return None
-        except (OSError, AttributeError):
-            return None
-        raw = buf.raw[:size.value]
-        if len(raw) < 4:
-            return None
-        argc = struct.unpack_from("i", raw, 0)[0]
-        rest = raw[4:]
-        at = rest.find(b"\0")  # the executable's path, then NUL padding, then argc arguments
-        if at < 0:
-            return None
-        while at < len(rest) and rest[at:at + 1] == b"\0":
-            at += 1
-        parts = rest[at:].split(b"\0")
-        if argc < 0 or len(parts) < argc:
-            return None
-        return [p.decode("utf-8", "surrogateescape") for p in parts[:argc]]
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as fh:
-            raw = fh.read()
-    except OSError:
-        return None
-    return [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0")[:-1]] if raw else None
+    """The argument list of process `pid` as the kernel keeps it (core.proc_args): each argument whole, never `ps`'s
+    joined and escaped line. None when it cannot be read."""
+    from . import core
+    got = core.proc_args(pid)
+    return got[1] if got else None
 
 
 def _children(parents) -> list:
@@ -1221,6 +1168,61 @@ def _born(path):
     except OSError:
         return None
     return float(getattr(st, "st_birthtime", 0) or st.st_mtime)
+
+
+def _pin_runs(path, pid=None, start=None) -> bool:
+    """Does the pin at `path` name a process that runs now and that wrote it: the pid it holds (or `pid`), started at
+    most PIN_CLOCK_S after the pin was born and no more than PIN_BIRTH_S before (`start`, else the kernel's), so a
+    pid the system gave to a newer process is not the pin's."""
+    named = _read_pin(path)
+    if not isinstance(named, int) or named <= 1 or (pid is not None and named != pid):
+        return False
+    if start is None:
+        info = _proc(named)
+        if info is None:
+            return False
+        start = info[1]
+    born = _born(path)
+    return born is not None and start - PIN_CLOCK_S <= born <= start + PIN_BIRTH_S
+
+
+PIN_GONE_S = 600.0  # seconds a pin whose process is gone stays (its call's end audits read it); in_tool_call drops it
+_PINS_MAX = 5000  # pin files in_tool_call reads at most: a flood past it reads as inside a call (fail closed)
+
+
+def in_tool_call(lineage: list) -> str:
+    """Does a process of `lineage` ([(pid, start time)], a hook's own process and its parents, core.lineage) run as
+    the shell of a recorded tool call, or below one? The PreToolUse hook pins every shell call it stamps to its shell
+    (the stamp's first action writes the shell's $$), and `exec` keeps that pid, so a `dev hook` that a call runs, or
+    that a call's shell replaces itself with, has the pinned process among its own. -> the call's pin file name, ""
+    when none holds one of them. Pins whose process is gone go once they are PIN_GONE_S old; more than _PINS_MAX pin
+    files read as inside a call."""
+    want = {pid: start for pid, start in lineage}
+    base, seen = pin_dir(), 0
+    try:
+        folders = [d for d in os.scandir(base) if d.is_dir(follow_symlinks=False)]
+    except OSError:
+        return ""
+    now = time.time()
+    for folder in folders:
+        try:
+            names = [e for e in os.scandir(folder.path) if e.name.endswith(".pin")]
+        except OSError:
+            continue
+        for e in names:
+            seen += 1
+            if seen > _PINS_MAX:
+                return "more pin files than devkit reads"
+            named = _read_pin(e.path)
+            if named in want and _pin_runs(e.path, named, want[named]):
+                return e.name
+            if isinstance(named, int) and _proc(named) is None:
+                try:
+                    if now - os.lstat(e.path).st_mtime > PIN_GONE_S:
+                        os.unlink(e.path)
+                except OSError:
+                    pass
+    return ""
 
 
 def _write_pin(path, pid: int) -> bool:
@@ -1400,7 +1402,7 @@ def _verify(agent: str, sid: str, value: str, now, args=()) -> _Verdict:
     caller = str(entry.get("caller") or "main")[:80]
     chain = _chain()
     pids = [p for p, _ in chain]
-    agents = [p for p, line in chain if core.is_agent_process(line)]
+    agents = [p for p, line in chain if core.is_agent_process(line, p)]
     owner = entry.get("agent_pid")
     above = tuple(pids[:pids.index(owner) + 1] if owner in pids else pids)
     if not isinstance(owner, int):  # the hook could not tell which agent runs the call: no binding to a process
@@ -1892,7 +1894,7 @@ def _text_verdict(agent: str, sid: str, args: list, changes: bool, now, strict: 
     above = tuple(pids[:pids.index(owner) + 1] if owner in pids else pids)
     if not isinstance(owner, int):
         return no("caller.token-unpinned", "its call's agent process is not known", UNPINNED, above)
-    agents = [p for p, line in chain if core.is_agent_process(line)]
+    agents = [p for p, line in chain if core.is_agent_process(line, p)]
     if not agents:
         return no("caller.stale-token", "no agent process runs it (detached)", STALE, above)
     if agents[0] != owner:

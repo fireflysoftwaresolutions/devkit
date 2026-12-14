@@ -377,7 +377,7 @@ with `dev install --only <step>`, which re-applies it from the copy that is inst
 | `prompt` | Keeps the [prompt helper](#the-prompt-helper) as you chose it: refreshes devkit's Starship block, or asks once when you have not answered yet (`dev setup prompt`) |
 | `shell` | Keeps the [zsh helpers](#tab-completion-and-the-zsh-helpers) as you chose them, or asks once when you have not answered yet (`dev setup shell`) |
 
-Details are in [Agents](agents.md) and [Configuration](configuration.md).
+Details are in [Agent setup](agent-setup.md) and [Configuration](configuration.md).
 
 ### The pinned copy
 

@@ -43,12 +43,13 @@ def parents_of(pid):
     return above, {p: LINES[p] for p in above if p in LINES}
 
 
-def is_agent_process(line):
-    # devkit reads the Code tab's program path whole (fix/crew-identity), whatever this checkout's core does
-    return line.startswith(CODE_TAB.split(" --")[0]) or REAL_IS_AGENT(line)
+def agent_process(line, pid=None):
+    # the Code tab's Claude Code is an agent (devkit reads its program from the kernel); the other made-up processes
+    # are read by their command line alone, never by a real process that has their pid on this Mac
+    return line.startswith(CODE_TAB.split(" --")[0]) or REAL_AGENT(line)
 
 
-REAL_IS_AGENT = core.is_agent_process
+REAL_AGENT = core.agent_process
 
 
 class DesktopSessionTests(unittest.TestCase):
@@ -59,7 +60,7 @@ class DesktopSessionTests(unittest.TestCase):
                   mock.patch.object(pg, "_terminal_of", lambda pid: ""), mock.patch.object(pg, "_ancestor_pids",
                                                                                          lambda: [99999, 1]),
                   mock.patch.object(pg, "_pid_running", lambda pid: True),
-                  mock.patch.object(core, "is_agent_process", is_agent_process)):
+                  mock.patch.object(core, "agent_process", agent_process)):
             p.start()
             self.addCleanup(p.stop)
         pg.SESSIONS.mkdir(parents=True, exist_ok=True)

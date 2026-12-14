@@ -81,5 +81,6 @@ Follow [Your first task in Claude Desktop's Code tab](claude-desktop.md) to make
 | The only devkit tool is `devkit_status`, and it says devkit is not found | Install devkit ([Getting started](../getting-started.md)). If devkit lives in another folder, set it in the extension's settings |
 | A new devkit tool is missing after `dev update` | Quit Claude Desktop (Command-Q) and open it again; the extension starts the updated devkit |
 | `dev desktop status` shows an older version | Run `dev install --only desktop` and choose **Install** to replace it |
+| `dev desktop status` shows the right version, then "a different build than" a `.mcpb` file | The extension came from another build of the same version. Run `dev install --only desktop` and choose **Install** to replace it with this version's bundle |
 
-See also [Where to use devkit](../surfaces.md) and [Agents › The devkit extension](../agents.md#the-devkit-extension).
+See also [Where to use devkit](../surfaces.md) and [Agent setup › The devkit extension](../agent-setup.md#the-devkit-extension).

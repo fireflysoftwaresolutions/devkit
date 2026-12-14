@@ -196,6 +196,11 @@ Out of scope:
 - attacks that need an already compromised machine or account;
 - a crew member, or another process of your user, that edits devkit's state files (the call ledger, the session
   records, the audit log) to act as another caller;
+- a process of your user that runs outside every agent's tool call and runs one of devkit's hooks by hand
+  (`dev hook prompt`, `dev hook session-start`) with a payload it wrote, to act as a session: the hooks read what the
+  agent sends them, and such a process can always send them something else. A hook that a crew member's tool call
+  runs, or that the call's shell replaces itself with, acts as no session (`caller.hook-refused` in the audit trail),
+  and so does a Claude Code hook that does not run below its session's agent process;
 - what an agent runs with the permissions you gave it: devkit does not limit agents (see
   [devkit is not a security boundary](#devkit-is-not-a-security-boundary)).
 
@@ -208,4 +213,4 @@ Out of scope:
 - devkit bundles no third-party code.
 
 See also [Concepts › Agents act with your permissions](docs/concepts.md#agents-act-with-your-permissions),
-[Agents](docs/agents.md), and the [contributing guide](CONTRIBUTING.md).
+[Agent setup](docs/agent-setup.md), and the [contributing guide](CONTRIBUTING.md).
