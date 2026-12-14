@@ -139,7 +139,7 @@ if args[:1] == ["setup"]:
     with mock.patch.object(wizard, "DEVKIT_HOME", Path(here)), mock.patch.object(wizard, "survey", survey), \
             mock.patch.object(wizard, "detect", survey), \
             mock.patch.object(core, "gh_user", lambda: {"login": "ada", "name": "Ada", "id": 1}), \
-            mock.patch.object(core, "_ancestry", return_value=["/bin/zsh"]), \
+            mock.patch.object(core, "_ancestry", lambda pids=False: [(101, "/bin/zsh")] if pids else ["/bin/zsh"]), \
             mock.patch.object(providers, "status", status), \
             mock.patch.object(wizard, "package_status",
                               lambda groups, folder=None:
