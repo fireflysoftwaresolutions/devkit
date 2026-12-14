@@ -250,9 +250,12 @@ class RecordReaderTests(TempFolder):
             self.addCleanup(p.stop)
 
     def test_a_deep_state_record_is_unreadable_and_never_written_over(self):
+        # a record others may write keeps the full check, and a message record's reader (load_bounded) always does;
+        # devkit's own private records read without the walk (tests/test_state_depth.py); none is ever written over
         for d in DEPTHS:
             with self.subTest(depth=d):
                 f = self.write("rec.json", '{"a": ' + deep(d) + "}")
+                os.chmod(f, 0o620)  # the group may write it: the full check
                 self.assertIsNone(state.read(f))
                 with self.assertRaises(state.StateBusy):
                     state.load(f)

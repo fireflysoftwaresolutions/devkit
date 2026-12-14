@@ -318,6 +318,15 @@ class GcStateRecordTests(unittest.TestCase):
         self.assertEqual([p.name for p in keep if p.exists()], [p.name for p in keep])
         self.assertEqual([p.name for p in gone if p.exists()], [])
 
+    def test_the_settled_messages_of_a_live_run_stay_and_an_ended_run_s_go_when_old(self):
+        live = "11111111-1111-4111-8111-111111111111"
+        self.record("runs/claude-s1.json", 0, {"agent": "claude", "session": "s1", "state": "running", "run_id": live})
+        keep = [self.record(f"messaging-v2/settled/{live}/1797000000000.json", 90),
+                self.record("messaging-v2/settled/22222222-2222-4222-8222-222222222222/1797000000000.json", 2)]
+        gone = [self.record("messaging-v2/settled/33333333-3333-4333-8333-333333333333/1797000000000.json", 90)]
+        gc.apply({"actions": gc.state_records()}, only_auto=True, remote=False)
+        self.assertEqual([p.exists() for p in keep + gone], [True, True, False])
+
     def test_a_temporary_file_an_interrupted_handoff_write_left_goes_after_an_hour(self):
         handoff = self.root / "handoff"
         with mock.patch.object(core, "HANDOFF", handoff):

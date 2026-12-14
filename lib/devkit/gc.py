@@ -255,7 +255,8 @@ def _old_record(path: Path, days: float, now: float) -> bool:
 def state_records(now: float | None = None) -> list:
     """The records devkit's messaging and desktop notifications leave in its state folder, once they are old: the
     canonical message store of a run that ended or whose run file is gone (the run file keeps its own copy), the
-    message store of a replaced run, and notification attempts. A live run's store is never touched. -> actions
+    messages such a run had settled out of its live record (progress._archive_settled), the message store of a
+    replaced run, and notification attempts. A live run's store is never touched. -> actions
     (purge-record, automatic)."""
     from . import messaging, notifications, progress
     now = now or time.time()
@@ -271,6 +272,8 @@ def state_records(now: float | None = None) -> list:
     found = [(p, MESSAGE_DAYS, "the messages of a run that ended or is gone")
              for p in sorted((store / "runs").glob("*.json")) if p.stem not in live]
     found += [(p, MESSAGE_DAYS, "the messages of a replaced run") for p in sorted((store / "archive").glob("*.json"))]
+    found += [(p, MESSAGE_DAYS, "the settled messages of a run that ended or is gone")
+              for p in sorted((store / "settled").glob("*/*.json")) if p.parent.name not in live]
     found += [(p, ATTEMPT_DAYS, "a desktop notification attempt")
               for p in sorted(Path(notifications.ATTEMPTS).glob("*.json"))]
     actions = [{"kind": "purge-record", "path": str(p), "kb": 0, "auto": True,

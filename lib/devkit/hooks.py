@@ -5087,7 +5087,7 @@ def run(event: str, agent: str) -> int:
         return 0  # devkit's own headless call (ai.ask): no session, no progress, no gates
     state.WAIT, state.SAY_BUSY = state.HOOK_WAIT, False  # a hook waits at most 2 s for a record, silently
     started = time.monotonic()
-    seconds = _budget_seconds(event)
+    seconds = _budget_seconds(event, agent)
     if seconds is not None:  # its deadline: lock waits end by it, and bookkeeping gives way to it (budget)
         budget.start(seconds)
     marked = _bug_marks_start(event)
@@ -5123,12 +5123,12 @@ def run(event: str, agent: str) -> int:
 HOOK_MARGIN = 2.0  # seconds a hook's budget keeps below its time limit: the interpreter's start, imports and output
 
 
-def _budget_seconds(event: str):
-    """How long a hook run of `event` may take: its time limit in devkit's hook settings (bugs._hook_limits) less
+def _budget_seconds(event: str, agent: str = None):
+    """How long a hook run of `event` may take: its time limit in `agent`'s hook settings (bugs._hook_limits) less
     HOOK_MARGIN, or less a fifth of a limit under 10 s. None for an event they give no limit (the status line)."""
     try:
         from . import bugs
-        limit = bugs._hook_limits().get(event)
+        limit = bugs._hook_limits(agent).get(event)
     except Exception:
         _log(f"budget {event}: {traceback.format_exc()[-300:]}")
         return None
@@ -5154,6 +5154,12 @@ def _must_run():
 BIND_FIELDS = ("session_id", "agent_id", "agent_type", "subagent_type", "transcript_path", "cwd")  # what bind reads
 BIND_RETRY_S = 86400  # a dropped binding older than this is let go: its launch record has expired
 BIND_RETRY_WAIT = 0.5  # seconds a retry waits for the session's record: a backstop takes no hook's budget
+
+
+def _linked(d: Path) -> bool:
+    """Is the session's binds folder, or the binds folder above it, a link? devkit then neither reads, writes nor
+    removes anything there: a link could point its writes and removals anywhere."""
+    return d.is_symlink() or d.parent.is_symlink()
 
 
 def _binds_dir(agent: str, sid: str) -> Path:
@@ -5182,6 +5188,8 @@ def _bind_dropped(event: str, agent: str, data: dict, exc: BaseException):
         entry = {k: data[k] for k in BIND_FIELDS if isinstance(data.get(k), str)}
         entry.update(ts=round(time.time(), 3), event=event)
         d = _binds_dir(agent, sid)
+        if _linked(d):
+            raise OSError(f"{d} is a link: devkit writes no binding there")
         d.mkdir(mode=0o700, parents=True, exist_ok=True)  # owner-only, as the session records are
         tmp = d / f".{aid}.{os.getpid()}.tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -5202,11 +5210,16 @@ def _retry_binds(agent: str):
     each as the member's stop binds, never resuming a lane that finished meanwhile. A backstop, never this hook's own
     must-run work: one hook of the session retries at a time (the others go on at once), and each retry waits at most
     BIND_RETRY_WAIT for the record. One that binds, or that its member's own hook bound since, leaves the record; one
-    the lock still keeps out stays for the next hook; one older than BIND_RETRY_S is let go."""
+    the lock still keeps out stays for the next hook; one older than BIND_RETRY_S is let go. A record that does not
+    parse, or a link, is set aside (<name>.unreadable), never removed; a binds folder that is a link is left alone
+    (_linked)."""
     sess = os.environ.get("DEVKIT_SESSION", "")
     if budget.current() is None or not sess.startswith(f"{agent}:"):
         return
     d = _binds_dir(agent, sess.split(":", 1)[1])
+    if _linked(d):
+        _log(f"bind retry {agent}: {d} is a link; devkit leaves it alone")
+        return
     if not d.is_dir():
         return
     from . import progress
@@ -5221,8 +5234,13 @@ def _retry_binds(agent: str):
                     entry = None if f.is_symlink() else core.load_json(f.read_text())
                 except (OSError, ValueError):
                     entry = None
-                if isinstance(entry, dict) and isinstance(entry.get("ts"), (int, float)) and \
-                        time.time() - entry["ts"] < BIND_RETRY_S:
+                if not (isinstance(entry, dict) and isinstance(entry.get("ts"), (int, float))):
+                    try:  # not devkit's record: kept for a look, and never read again
+                        f.rename(f.with_name(f.name + ".unreadable"))
+                    except OSError:
+                        pass
+                    continue
+                if time.time() - entry["ts"] < BIND_RETRY_S:
                     try:
                         if progress.bind(agent, entry, now=entry["ts"], resume=False):
                             _log(f"bind retry {agent}: {str(entry.get('agent_id'))[:16]}, dropped at "

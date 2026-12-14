@@ -67,9 +67,12 @@ def context_notifications():
 
 def confirm_context_notifications(rendered):
     """The frame is out: what it shows of the crew messages and other sessions' mail is taken now, and what the hook
-    claimed of the other sources but the frame does not show (cut for size) is given back."""
+    claimed of the other sources but the frame does not show (cut for size) is given back. In a hook with no time to
+    spare (budget.allows) nothing is taken: context_notifications gives every claim back when the hook ends, so what
+    the frame showed is shown once more by a later hook, and nothing is lost."""
+    from . import budget
     queue = _CONTEXT_NOTIFICATIONS.get()
-    if queue is None:
+    if queue is None or not budget.allows("messages"):
         return
     pending = list(queue)
     queue.clear()

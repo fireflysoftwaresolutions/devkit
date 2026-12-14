@@ -3810,11 +3810,16 @@ def hook_error(event: str, exc: BaseException, session: str = "") -> dict:
                              frames=frames, session=session, text=_message(exc), security=_exception_security(exc))
 
 
-@functools.lru_cache(maxsize=1)
-def _hook_limits() -> dict:
-    """{hook event: its time limit in seconds}, the longest any agent's hook settings give."""
+_HOOK_SETTINGS = {"claude": "config/claude/settings.json", "codex": "config/codex/hooks.json"}
+
+
+@functools.lru_cache(maxsize=4)
+def _hook_limits(agent: str = None) -> dict:
+    """{hook event: its time limit in seconds} in `agent`'s hook settings (Codex gives SessionEnd 3 s, Claude Code
+    10 s); without an agent, or for one devkit writes no settings for, the longest any agent's settings give, which is
+    what a start mark that names no agent may have had (stale_hooks)."""
     out = {}
-    for rel in ("config/claude/settings.json", "config/codex/hooks.json"):
+    for rel in [_HOOK_SETTINGS[agent]] if agent in _HOOK_SETTINGS else _HOOK_SETTINGS.values():
         data = core.read_json(SOURCE / rel, {}) or {}
         for groups in (data.get("hooks") or {}).values() if isinstance(data, dict) else []:
             for h in (h for g in groups or [] if isinstance(g, dict) for h in g.get("hooks") or []):

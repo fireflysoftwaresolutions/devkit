@@ -43,7 +43,8 @@ def _held(path):
 
 def _limits(**seconds):
     # the hook settings' time limits as the budget reads them (bugs._hook_limits), by event
-    return mock.patch.object(bugs, "_hook_limits", lambda: {k.replace("_", "-"): v for k, v in seconds.items()})
+    return mock.patch.object(bugs, "_hook_limits",
+                             lambda agent=None: {k.replace("_", "-"): v for k, v in seconds.items()})
 
 
 class LockWaitTests(BugState, HookCase):

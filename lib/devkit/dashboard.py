@@ -1268,7 +1268,8 @@ def run_detail(rid: str, now: float = None):
     decisions = [dict(d, id=progress.shown_id(run, d.get("id")), state=progress.decision_state(run, d),
                       **({"moot": progress.moot_text(run, d)} if progress.is_moot(run, d) else {}))
                  for d in run.get("decisions") or [] if isinstance(d, dict)]
-    msgs = [m for m in run.get("messages") or [] if isinstance(m, dict)]
+    # the messages settled out of the live run first (progress.settled_messages), then the live ones, as they were sent
+    msgs = progress.settled_messages(run) + [m for m in run.get("messages") or [] if isinstance(m, dict)]
     waiting = {m.get("id") for to in {m.get("to") for m in msgs} for m in progress.waiting_messages(run, to)}
     questions = [dict(m, id=progress.shown_id(run, m.get("id")), waiting=m.get("id") in waiting,
                       **({"reply_to": progress.shown_id(run, m["reply_to"])} if m.get("reply_to") else {}))
