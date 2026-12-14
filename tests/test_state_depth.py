@@ -52,6 +52,7 @@ class TrustedDepthTests(unittest.TestCase):
         f = self.handoff / "note.json"
         f.write_text(DEEP)
         self.assertIsNone(core.read_json(f))
+        self.assertIsInstance(state.read(self.record(DEEP)), dict)  # while devkit's own record reads
 
     def test_a_link_from_the_state_folder_to_a_handoff_file_is_checked_and_refused(self):
         target = self.handoff / "note.json"
@@ -60,11 +61,14 @@ class TrustedDepthTests(unittest.TestCase):
         link = self.state / "sessions" / "claude-s2.json"
         link.symlink_to(target)
         self.assertIsNone(state.read(link))
+        self.assertIsInstance(state.read(self.record(DEEP)), dict)  # the same text as devkit's own record reads
 
     def test_a_record_the_group_may_write_is_checked_and_refused(self):
         self.assertIsNone(state.read(self.record(DEEP, mode=0o620)))
+        self.assertIsInstance(state.read(self.record(DEEP, mode=0o600)), dict)  # owner-only, it reads
 
     def test_a_value_too_deep_to_parse_reads_as_unreadable_on_the_trusted_path(self):
+        self.assertIsInstance(state.read(self.record(DEEP, name="claude-s3.json")), dict)  # past the walk's limit
         f = self.record("[" * 200000 + "]" * 200000)
         self.assertIsNone(state.read(f))
         with self.assertRaises(state.StateBusy):  # a writer is told it does not parse, never crashes
