@@ -5167,7 +5167,7 @@ def _retry_binds(agent: str):
         try:
             for f in sorted(d.glob("*.json")):
                 try:  # devkit's own record: a regular file, never a link to another
-                    entry = None if f.is_symlink() else json.loads(f.read_text())
+                    entry = None if f.is_symlink() else core.load_json(f.read_text())
                 except (OSError, ValueError):
                     entry = None
                 if isinstance(entry, dict) and isinstance(entry.get("ts"), (int, float)) and \

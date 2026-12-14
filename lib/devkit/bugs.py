@@ -3932,7 +3932,7 @@ def hook_times(days: int = 7, now: float = None) -> dict:
             continue
         for line in lines:
             try:
-                r = json.loads(line)
+                r = core.load_json(line)
             except ValueError:
                 continue
             if not isinstance(r, dict):
