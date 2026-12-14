@@ -2182,7 +2182,7 @@ def claude_plugin_folder():
     line in its text list. None when neither says."""
     rc, out, _ = sh(["claude", "plugin", "list", "--json"], timeout=60)
     try:
-        doc = json.loads(out) if rc == 0 else None
+        doc = core.load_json(out) if rc == 0 else None
     except ValueError:
         doc = None
     if isinstance(doc, list):

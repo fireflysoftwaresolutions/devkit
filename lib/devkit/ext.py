@@ -1556,7 +1556,7 @@ def _read_codex_plugins(binary: str, marketplace, available: bool, run) -> Codex
     if _timed_out(rc, err):  # never the text list after a timeout: it would wait as long again
         return CodexPlugins(problem=f"timed out after {timeout} s")
     try:
-        doc = json.loads(out) if str(out or "").strip() else None
+        doc = core.load_json(out) if str(out or "").strip() else None
     except ValueError:
         doc = None
     if doc is None and rc != 0 and not available:  # an older Codex without --json answers at once: its text table
