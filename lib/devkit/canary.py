@@ -79,6 +79,9 @@ def last_assistant_text(transcript_path: str):
     return None
 
 
+NO_TEXT = "(the turn ended with no text)"  # a miss's excerpt when the final message was empty
+
+
 def final_message(data: dict, transcript_key: str = "transcript_path") -> str:
     """The final message of a Stop or SubagentStop input. A field that is present is the answer even when it is empty
     or null: since Claude Code 2.1.339 an empty `last_assistant_message` means the turn ended with no text, and Codex
@@ -103,7 +106,10 @@ def _is_human_turn(e) -> bool:
 def miss_reason(text: str) -> str:
     """Why a final message failed the canary, in words the agent can act on at once."""
     lines = [ln for ln in (text or "").splitlines() if ln.strip()]
-    first = re.sub(r"\s+", " ", lines[0].strip())[:90] if lines else ""
+    if not lines:
+        return ("Your turn ended with no text, so it had no status block. Every development turn ends with a final "
+                "message that starts with it, including short answers and updates while background work runs.")
+    first = re.sub(r"\s+", " ", lines[0].strip())[:90]
     at = next((i for i, ln in enumerate(lines) if MARKER_RE.match(ln.strip())), None)
     if at:
         return (f"Your final message has the status block, but {at} line(s) come before it, starting with \"{first}\". "
@@ -336,10 +342,7 @@ def progress_gate(agent: str, data: dict, sess: dict, now=None) -> str:
     try:
         from . import progress
         run = progress.load_run(agent, data.get("session_id") or "")
-        text = final_message(data)
-        if not text:  # a turn that ended with no text has no status block to check
-            return ""
-        why = progress_reason(text, run, now)
+        why = progress_reason(final_message(data), run, now)
     except Exception:
         return ""
     if why:
@@ -601,7 +604,7 @@ def check(agent: str, data: dict):
             return None
         cwd = top
     text = final_message(data)
-    if not text:  # a turn that ended with no text is no reply to score
+    if not text and "last_assistant_message" not in data:  # an older host whose transcript gave no text
         return None
     ok = has_marker(text)
     top = core.gitout(cwd, "rev-parse", "--show-toplevel")
@@ -619,8 +622,8 @@ def check(agent: str, data: dict):
         rec["format_ok"] = not issues
         if issues:
             rec["format"] = issues[:3]
-    else:
-        rec["excerpt"] = re.sub(r"\s+", " ", text.strip())[:120]
+    else:  # a turn that ended with no text is a miss of its own, recorded and reminded, never sent back
+        rec["excerpt"] = re.sub(r"\s+", " ", text.strip())[:120] or NO_TEXT
         rec["instructions_loaded"] = instructions_loaded(agent, data.get("session_id") or "")
     _append(rec)
     return ok, pid, line

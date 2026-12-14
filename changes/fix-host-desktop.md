@@ -19,7 +19,9 @@
 - A turn that ends with no text is no longer scored by the text it said before a tool call. Since Claude Code
   2.1.339 an empty final message means the turn had no text, and Codex sends null for it, so the status block,
   role, language, Progress and auto-mode You rules, a crew member's report check and the development-turn test
-  read the transcript only when the host leaves the field out.
+  read the transcript only when the host leaves the field out. A development turn that ends with no text is
+  recorded as a status block miss and reminded at the next prompt, never sent back; a crew member that ends with no
+  text still has no report.
 - `dev --help` lists `dev bug`, `dev visual` and `dev mcp`, the session coordination verbs and `dev progress note`,
   and no longer shows `ci init` as a command of its own. A test compares the overview with the parser, so a new
   command cannot ship without its line.

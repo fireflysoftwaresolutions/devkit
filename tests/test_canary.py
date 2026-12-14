@@ -274,13 +274,16 @@ class EmptyFinalMessageTests(unittest.TestCase):
         log = self.root / "canary.jsonl"
         return [json.loads(ln) for ln in log.read_text().splitlines()] if log.exists() else []
 
-    def test_the_progress_rule_does_not_score_text_said_before_a_tool_call(self):
+    def test_the_progress_rule_reads_the_empty_message_never_a_block_said_before_a_tool_call(self):
         from devkit import progress as pg
         pg.start("Hotfix", plan=["plan=10m", "api=20m"])
-        tr = self.transcript("Let me read the parser first.")
-        self.assertEqual(canary.progress_gate("claude", self.payload(tr, ""), {"turn_started": 1}), "")
-        self.assertIn("- **Progress:** 0 of 2 steps", canary.progress_gate("claude", self.payload(tr, self.ABSENT),
+        line = pg.headline(pg.load_run("claude", "s1"))
+        tr = self.transcript(f"**[Firefly> DevKit]** api · `main` · x\n- **Done:** x\n- **Progress:** {line}\n"
+                             "- **Next:** y")
+        # the turn ended with no text: no status block, so the reminder gives the run's line
+        self.assertIn("- **Progress:** 0 of 2 steps", canary.progress_gate("claude", self.payload(tr, ""),
                                                                            {"turn_started": 1}))
+        self.assertEqual(canary.progress_gate("claude", self.payload(tr, self.ABSENT), {"turn_started": 1}), "")
 
     def test_the_language_rule_does_not_score_text_said_before_a_tool_call(self):
         from test_language_samples import PROMPTS, REPLIES
@@ -299,16 +302,44 @@ class EmptyFinalMessageTests(unittest.TestCase):
         self.assertIn("asks the developer to approve or decide",
                       canary.you_gate("claude", self.payload(tr, self.ABSENT), {"turn_started": 1}))
 
-    def test_a_turn_that_ended_with_no_text_is_not_scored_as_a_miss(self):
+    def dev_folder(self) -> str:
         canary.DEV.mkdir(parents=True, exist_ok=True)
         cwd = tempfile.mkdtemp(dir=canary.DEV)
         self.addCleanup(shutil.rmtree, cwd, True)
+        return cwd
+
+    def test_a_turn_that_ended_with_no_text_is_a_miss_of_its_own_never_the_earlier_text(self):
+        cwd = self.dev_folder()
         tr = self.transcript("Let me read the parser first.")
         for message in ("", None):  # Claude Code's empty field, Codex's null
-            self.assertIsNone(canary.check("claude", dict(self.payload(tr, message), cwd=cwd)), repr(message))
-        self.assertEqual(self.logged(), [])
+            self.assertEqual(canary.check("claude", dict(self.payload(tr, message), cwd=cwd)), (False, None, ""),
+                             repr(message))
         self.assertEqual(canary.check("claude", dict(self.payload(tr, self.ABSENT), cwd=cwd))[0], False)
-        self.assertEqual([(r["ok"], r["excerpt"]) for r in self.logged()], [(False, "Let me read the parser first.")])
+        self.assertEqual([(r["ok"], r["excerpt"]) for r in self.logged()],
+                         [(False, "(the turn ended with no text)")] * 2 + [(False, "Let me read the parser first.")])
+
+    def test_the_stop_hook_records_a_turn_without_text_and_reminds_it_never_sends_it_back(self):
+        from devkit import hooks, scope
+        from devkit import progress as pg
+        tr = self.transcript("**[Firefly> DevKit]** api · `main` · the parser\n- **Done:** said before a tool call")
+        sf = pg.SESSIONS / "claude-s1.json"
+        sf.write_text(json.dumps({"agent": "claude", "session": "s1", "started": time.time() - 600,
+                                  "turn_started": time.time() - 60}))
+        out = io.StringIO()
+        data = dict(self.payload(tr, ""), cwd=self.dev_folder(), stop_hook_active=False)
+        with mock.patch.object(scope, "decide", lambda data, sess: True), \
+                mock.patch.object(hooks, "_session_file", lambda a, sid: pg.SESSIONS / f"{a}-{sid}.json"), \
+                mock.patch.object(hooks, "STATE", self.root), \
+                mock.patch.object(hooks, "_continuity", lambda *a, **k: None), \
+                mock.patch.object(hooks, "_spawn_sync", lambda args: None), \
+                mock.patch("sys.stdin", io.StringIO(json.dumps(data))), contextlib.redirect_stdout(out):
+            hooks.stop("claude")
+        self.assertNotIn("decision", json.loads(out.getvalue() or "{}"))  # never sent back
+        self.assertNotIn("status", json.loads(sf.read_text()))  # the block said before a tool call is no status
+        with mock.patch.object(hooks, "_session_file", lambda a, sid: pg.SESSIONS / f"{a}-{sid}.json"):
+            due = hooks._presentation_due("claude", "s1")  # what the next prompt reminds
+        self.assertEqual([n["rule"] for n in due], ["status"])
+        self.assertIn("Your turn ended with no text, so it had no status block", due[0]["text"])
 
     def test_a_member_that_ended_with_no_text_has_no_report(self):
         tr = self.transcript(self.TANK)
