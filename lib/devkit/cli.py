@@ -277,7 +277,7 @@ def _waiting(root: Path) -> bool:
     return bool(_handoff_changes(root)[0]) or _ahead(root) > 0
 
 
-def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None) -> bool:
+def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: str = "") -> bool:
     """Stage and commit every change but a file over the size limit, which is left out (unstaged when someone staged
     it) and recorded once: a critical, blocked `handoff.push` that names it. A team policy file no Mac could load is
     moved out of the repository first (work.hold_broken_policies): the repository keeps the version it last pulled,
@@ -285,8 +285,9 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None) -> bool:
     written, the disk is full) is left out of the commit and stays on this Mac: it may stop a pull, never reach the
     remote. A record a running devkit command has written and not committed yet (work.writing) is left out too: its
     writer commits it with its own message and audit record. `policies`: what work.hold_broken_policies returned
-    when the caller ran it under the same lock, so a file it could not move is not recorded twice.
-    -> whether it committed."""
+    when the caller ran it under the same lock, so a file it could not move is not recorded twice. `message`: the
+    commit's message (an import's), else a sync's. Every devkit writer that commits the whole handoff commits here,
+    under work._repo_lock. -> whether it committed."""
     from . import audit, identity, work
     paths, held = _handoff_changes(root)
     policies = work.hold_broken_policies(root, paths) if policies is None else policies
@@ -322,7 +323,8 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None) -> bool:
     n = len(core.gitout(root, "diff", "--cached", "--name-only").splitlines())
     # the machine id, as presence and locks name the Mac: the handoff's history is shared, and a hostname often
     # names the person
-    core.git(root, *work.NO_AUTO_GC, "commit", "-q", "-m", f"sync: {n} file(s) from {identity.machine().id}")
+    core.git(root, *work.NO_AUTO_GC, "commit", "-q", "-m",
+             message or f"sync: {n} file(s) from {identity.machine().id}")
     return True
 
 

@@ -98,5 +98,65 @@ class LetterCaseTests(unittest.TestCase):
                 self.assertEqual(_git(remote, "show", f"main:{rel}"), good)
 
 
+class ImportCommitTests(unittest.TestCase):
+    def importing(self, m, staging):
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(migrate, "HANDOFF", m.here))
+        stack.enter_context(mock.patch.object(migrate, "NOTES", m.here / "projects"))
+        stack.enter_context(mock.patch.object(gc, "LOGDIR", m.here / "log"))
+        Path(staging, "README.md").write_text(README)
+        return stack
+
+    def test_an_import_never_commits_a_file_over_the_size_a_handoff_file_may_have(self):
+        # migrate staged the whole handoff with its own git add -A, which had no size hold: a file GitHub refuses
+        # was committed, and every later push of every Mac failed. It commits through cli._commit_handoff now:
+        # the file stays on this Mac, recorded, and the import's commit keeps its own message.
+        with TwoMacs() as m, tempfile.TemporaryDirectory() as staging, self.importing(m, staging), \
+                mock.patch.object(audit, "PUBLISH_LIMIT", 4096):
+            big = m.here / "plans" / "dump.bin"
+            big.parent.mkdir(parents=True)
+            big.write_bytes(b"x" * 8192)
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                self.assertEqual(migrate.run(Path(staging), "payments"), 0)
+            committed = _git(m.here, "show", "--name-only", "--format=", "HEAD").splitlines()
+            self.assertIn("initiatives/payments/README.md", committed)
+            self.assertNotIn("plans/dump.bin", _tracked(m.here))
+            self.assertTrue(big.exists())
+            self.assertTrue(_git(m.here, "log", "-1", "--format=%s").startswith("import initiative payments"))
+            blocked = [(r["target"], r["severity"]) for r in audit.query()
+                       if r["action"] == "handoff.push" and r["outcome"] == "blocked"]
+            self.assertEqual(blocked, [("plans/dump.bin", "critical")])
+            self.assertIn("plans/dump.bin", err.getvalue())
+
+    def test_an_import_never_commits_a_broken_policy_under_another_letter_case(self):
+        with TwoMacs() as m, tempfile.TemporaryDirectory() as staging, self.importing(m, staging):
+            f = m.here / "Policy" / "audit.json"
+            f.parent.mkdir(parents=True)
+            f.write_text('{"redact": ' + json.dumps(TOKEN))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(migrate.run(Path(staging), "payments"), 0)
+            self.assertIn("initiatives/payments/README.md", _tracked(m.here))
+            self.assertNotIn("Policy/audit.json", _tracked(m.here))
+            self.assertEqual([h["path"] for h in work.held_policies()], ["Policy/audit.json"])
+
+    def test_an_import_with_the_handoff_busy_commits_nothing_and_says_dev_sync_will(self):
+        # busy, the import committed anyway without the lock, leaving out only the changed policy files: it raced a
+        # sync, and an oversized file rode along. It leaves its files for dev sync, which runs every guard.
+        @contextlib.contextmanager
+        def busy(*_a, **_k):
+            yield False
+
+        with TwoMacs() as m, tempfile.TemporaryDirectory() as staging, self.importing(m, staging):
+            head = _git(m.here, "rev-parse", "HEAD")
+            err = io.StringIO()
+            with mock.patch.object(work, "_repo_lock", busy), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(err):
+                self.assertEqual(migrate.run(Path(staging), "payments"), 0)
+            self.assertEqual(_git(m.here, "rev-parse", "HEAD"), head)
+            self.assertTrue((m.here / "initiatives" / "payments" / "README.md").exists())
+            self.assertIn("dev sync", err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

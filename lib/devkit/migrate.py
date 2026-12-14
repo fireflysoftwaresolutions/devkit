@@ -138,11 +138,17 @@ def run(staging: Path, slug: str, dry_run: bool = False) -> int:
     from . import gc
     gc._log(f"import · initiative {slug} from {', '.join(meta.get('source') or [])}")
     os.environ.pop("DEVKIT_NO_AUTOSYNC", None)
-    with work._repo_lock() as got:  # a team policy file no Mac could load is moved aside, or else left out
-        stuck = [p for p, _, saved in work.hold_broken_policies(HANDOFF) if saved is None] if got else \
-            work._changed_policies(HANDOFF)  # busy: every changed one waits for dev sync, which checks it
-    core.git(HANDOFF, "add", "-A", "--", ".", *(f":(exclude,literal){p}" for p in stuck))
-    core.git(HANDOFF, "commit", "-q", "-m", f"import initiative {slug} from {', '.join(meta.get('source') or [])} "
-             f"({work.actor_str(a)})")
+    from . import cli
+    # the handoff's one committer, as every dev sync: a team policy file no Mac could load and a file over the size a
+    # handoff file may have stay out, on this Mac
+    with work._repo_lock() as got:
+        if got:
+            st = cli._push_state(HANDOFF)
+            cli._commit_handoff(HANDOFF, st, quiet=False, message=f"import initiative {slug} from "
+                                f"{', '.join(meta.get('source') or [])} ({work.actor_str(a)})")
+            cli._save_push_state(st)
+        else:  # never committed without the lock: dev sync commits it, through the same guards
+            ui.warn("another devkit process kept the handoff repository busy, so the import is not committed yet; "
+                    "dev sync commits and pushes it")
     print(f"  {ui.OK} {fetched}/{len(docs)} documents · {len(legacy)} work items · {len(members)} member projects")
     return 0
