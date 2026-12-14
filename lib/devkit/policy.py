@@ -14,11 +14,14 @@ manages means changing devkit's configuration and running `dev install` (or
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -363,21 +366,72 @@ def _older_refuses(what: str, quiet: bool = False) -> bool:
 
 class Repaired(list):
     """What repair restored, a list of Drift, and `left`: why it left the others as they were (a writer that refused:
-    the user settings it cannot parse or write), each naming the file and the fix. The caller checks `left`."""
+    the user settings it cannot parse or write; another repair that kept the lock), each naming the file or the
+    process and the fix. The caller checks `left`."""
 
     def __init__(self, drifts=(), left=()):
         super().__init__(drifts)
         self.left = list(left)
 
 
+REPAIR_LOCK = "config-repair"  # core.Lock's name for repair_lock
+REPAIR_WAIT = 120  # seconds a repair waits for the one running: a skills step may fetch a source or an engine
+_REPAIRING = threading.local()  # per thread: how deep its holds of the repair lock go
+
+
+@contextlib.contextmanager
+def repair_lock(wait: float = None):
+    """One repair of devkit's managed agent settings at a time on this Mac. Two sessions that start together, the
+    ConfigChange hook of every session (a repair's own write fires it in each), the scheduled job, `dev install` and
+    `dev ext` otherwise compare at once, then delete and copy the same skill folders and rotate the same backups at
+    once. repair holds it from its comparison to its last write; the skills step holds it around its copies
+    (setup.install_skills), and takes it again inside a repair without waiting for itself (reentrant within a
+    thread). -> whether it is held: False after `wait` seconds (REPAIR_WAIT) while another devkit process keeps it."""
+    if getattr(_REPAIRING, "depth", 0):
+        _REPAIRING.depth += 1
+        try:
+            yield True
+        finally:
+            _REPAIRING.depth -= 1
+        return
+    with core.Lock(REPAIR_LOCK, wait=REPAIR_WAIT if wait is None else wait) as got:
+        if not got:
+            yield False
+            return
+        _REPAIRING.depth = 1
+        try:
+            yield True
+        finally:
+            _REPAIRING.depth = 0
+
+
+def repair_busy(what: str) -> str:
+    """Why `what` changed nothing: repair_lock stayed with another devkit process."""
+    return (f"another devkit process is repairing devkit's agent settings and kept at it for {REPAIR_WAIT} s, so "
+            f"{what} changed nothing. Run dev config repair again once it ends.")
+
+
 def repair(quiet=False, include_codex=True) -> list:
     """Restore every drifted managed key. Returns the Drift that was repaired (Repaired: its `left` says what was not,
     and why). A copy older than the pinned release repairs nothing: what it would restore are its own, older values.
-    The pinned release first retires the other pinned copies (core.retire_other_pins), so a session that still runs
-    one runs the pinned release instead."""
-    from . import setup
+    It compares and writes under repair_lock, so a repair that waited for another compares what that one left, and
+    one that could not get the lock changes nothing and says so in `left`. The pinned release first retires the other
+    pinned copies (core.retire_other_pins), so a session that still runs one runs the pinned release instead."""
     if _older_refuses("dev config repair", quiet):
         return []
+    with repair_lock() as held:
+        if not held:
+            why = repair_busy("this repair")
+            _log(f"left everything unrepaired: {why}")
+            return Repaired(left=[why])
+        return _repair(include_codex)
+
+
+def _repair(include_codex: bool) -> list:
+    """repair's comparison and writes, under repair_lock. A writer that wrote nothing (the settings already held
+    devkit's values: another writer restored them since the comparison) repaired nothing, so its drifts are neither
+    logged nor returned."""
+    from . import setup
     if core.is_current_pin():
         try:
             core.retire_other_pins()
