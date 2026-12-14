@@ -961,6 +961,40 @@ def codex_task_name(step_name: str) -> str:
     return "step_" + hashlib.sha256(step_name.strip().encode("utf-8")).hexdigest()[:8]
 
 
+def _brief_step(step):
+    """The plan step a brief links (by number or by name) in the current session's run, or None: no step, no run, no
+    such step in it, or a run that cannot be read (a record that does not parse, is busy or cannot be opened, as
+    _folder_step reads it); any other error is a defect, and it surfaces."""
+    w = str(step if step is not None else "").strip()
+    if not w:
+        return None
+    from . import messaging, progress, state
+    try:
+        run = progress.load_run(*progress.current_session())
+    except (OSError, state.StateBusy, messaging.MessageError, progress.CodexSessionError):
+        return None
+    return progress._find_step(progress.normalize(run), w) if isinstance(run, dict) and run.get("plan") else None
+
+
+def _assign_for_brief(m: dict, step, scope: str = "", activity=None) -> str:
+    """`dev crew brief --step` for a step nobody was given: it is assigned to the briefed member now, with assign's
+    own checks (the RACI, the scope's paths and overlaps: progress.assign), so the launch the brief starts holds it
+    and its scope. A step given to a member already keeps its assignment (the brief prints the command that
+    reassigns it), and a brief without a run, or for a step the run does not have, assigns nothing. -> '' when the
+    brief may print; else why the step was not assigned, and what to do first."""
+    from . import progress
+    s = _brief_step(step)
+    if s is None or s.get("label") or s.get("state") in progress.DONE:
+        return ""
+    try:
+        progress.assign(s["name"], m["name"], scope=scope or "", activity=activity or "")
+    except ValueError as e:
+        return (f"“{s['name']}” is nobody's step yet, and devkit could not give it to {who(m)}: "
+                f"{str(e).rstrip('. ')}. A launch without it would hold no step, so devkit printed no brief: assign "
+                f"the step first (dev progress assign), then brief again")
+    return ""
+
+
 def _step_name(step) -> str:
     """The name of the plan step a brief links (by number or by name), from the current session's run; the text as
     given when the run does not name it by its number either; '' without a step."""
@@ -1125,7 +1159,11 @@ def brief_text(m: dict, task: str, scope: str = "", step=None, roster=None, cwd=
     globs = [g.strip() for g in (scope or "").split(",") if g.strip()]
     step_name = _step_name(step)
     head = [ui.section(f"Brief for {who(m)}")] + [f"  {ln}" for ln in _spawn_lines(m, codex_task_name(step_name))]
-    if step is not None and str(step).strip():
+    mine = _brief_step(step)
+    mine = mine if mine and (_for_label(mine.get("label") or "", roster) or {}).get("id") == m["id"] else None
+    if mine:  # its member's step already (dev crew brief assigned it, or the tech lead did)
+        head.append(f"  Step  “{mine['name']}” is {who(m)}'s: the launch takes it")
+    elif step is not None and str(step).strip():
         w = str(step).strip()
         head.append(f"  Link the lane dev progress assign {w if w.isdigit() else _dq(w)} --to {_dq(m['name'])}"
                     + (f" --scope {_dq(','.join(globs))}" if globs else "") + "   (run it before you spawn)")
@@ -1185,8 +1223,10 @@ def brief_text(m: dict, task: str, scope: str = "", step=None, roster=None, cwd=
     if not _shell(m):
         b.append("You have no shell, so the tech lead runs these for you: put your progress in your report and your "
                  'questions under `Needs from the tech lead:`.')
-    b += ['- After each finished step: `dev progress step "<what finished>" --check "✓ <evidence>"` (⚠ when it '
-          'passed only in part, ✗ when it failed; words alone leave the step unverified)',
+    # the step the brief is for, named, so the record closes it even when another step joined the lane
+    on = f" --step {_dq(step_name)}" if step_name else ""
+    b += [f'- After each finished step: `dev progress step "<what finished>"{on} --check "✓ <evidence>"` '
+          '(⚠ when it passed only in part, ✗ when it failed; words alone leave the step unverified)',
           '- A question for the tech lead (or another crew member with `--to <name>`): `dev crew ask "<question>"`',
           '- Answer a message: `dev crew answer <id> "<text>"`']
     return "\n".join(head) + "\n\n" + "\n".join(b)
@@ -2306,6 +2346,10 @@ def cmd_crew(a) -> int:
             print(show_text(m, roster))
             return 0
         try:
+            refused = _assign_for_brief(m, a.step, a.scope or "", a.activity) if a.step and not m.get("main") else ""
+            if refused:
+                ui.err(refused)
+                return 2
             print(brief_text(m, " ".join(a.task), a.scope or "", a.step, roster, activity=a.activity))
         except ValueError as e:
             ui.err(str(e))
