@@ -578,7 +578,9 @@ class LineModeTests(unittest.TestCase):
     def test_the_developers_yes_with_no_terminal_and_no_agent_runs_the_line_prompts(self):
         bare = {k: v for k, v in os.environ.items() if k not in core.AGENT_MARKERS}
         with mock.patch.object(core, "_has_terminal", lambda: False), \
-                mock.patch.object(core, "_ancestry", lambda: ["/bin/bash -s -- --yes", "/sbin/launchd"]), \
+                mock.patch.object(core, "_ancestry", lambda pids=False: (
+                    [(101, "/bin/bash -s -- --yes"), (1, "/sbin/launchd")] if pids
+                    else ["/bin/bash -s -- --yes", "/sbin/launchd"])), \
                 mock.patch.dict(os.environ, bare, clear=True), \
                 mock.patch.object(tui, "available", lambda: False), \
                 mock.patch.object(wizard, "_run_lines", return_value=7) as lines, \
