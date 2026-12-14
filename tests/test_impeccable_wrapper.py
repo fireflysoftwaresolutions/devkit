@@ -214,6 +214,24 @@ class RefusedVerbTests(WrapperCase):
                 self.assertEqual((rc, argv), (1, None), err)
                 self.assertIn(FIX, err)
 
+    def test_verbs_beyond_the_ones_the_skill_runs_are_refused(self):
+        # the engine's alias of hooks, the skills installer and its link (both take --trust-hooks), Loop's designer,
+        # the agent-lines sync, and a first word that is no verb of the skill: a path or an option runs detect
+        for args in (["hook-admin", "install-codex"], ["skills", "install"], ["skills", "update"], ["skills", "link"],
+                     ["link", "--providers=claude"], ["designer", "--wait"], ["agent-lines-refresh"], ["setup", "on"],
+                     ["whoami"], ["Install"], ["--json", "install"], ["src/"]):
+            with self.subTest(args=args):
+                rc, err, argv = self.run_as(args)
+                self.assertEqual((rc, argv), (1, None), err)
+                self.assertIn(FIX, err)
+
+    def test_trust_hooks_is_refused_on_any_verb(self):
+        for args in (["doctor", "--trust-hooks"], ["context", "--trust-hooks=yes"], ["detect", "src", "--", "--trust-hooks"]):
+            with self.subTest(args=args):
+                rc, err, argv = self.run_as(args)
+                self.assertEqual((rc, argv), (1, None), err)
+                self.assertIn("--trust-hooks", err)
+
     def test_the_developers_own_shell_is_refused_too(self):
         for args in (["login"], ["hooks", "on"]):
             with self.subTest(args=args):
@@ -223,17 +241,17 @@ class RefusedVerbTests(WrapperCase):
 
 
 class AnyCallerTests(WrapperCase):
-    # The verb and its words are the caller's: once the engine is verified, an agent's call runs any verb the engine
-    # has but the ones devkit refuses for every caller (RefusedVerbTests), in any folder, with any path.
-    def test_an_agents_call_runs_any_verb(self):
-        for args in (["doctor", "--fix"], ["skills", "update"], ["polish"], ["concept-seed"], ["logout"], ["whoami"],
-                     ["build-phase", "advance", "--force", "--reason", "x"], []):
+    # The verb and its words are the caller's: once the engine is verified, any caller runs every verb the impeccable
+    # skill runs, and logout, in any folder, with any path; every other verb is refused (RefusedVerbTests).
+    def test_an_agents_call_runs_the_skills_verbs(self):
+        for args in (["doctor", "--fix"], ["concept-seed"], ["logout"], ["live-poll", "--timeout", "5"],
+                     ["pin", "pin", "polish"], ["build-phase", "advance", "--force", "--reason", "x"], []):
             with self.subTest(args=args):
                 rc, err, argv = self.run_as(args)
                 self.assertEqual((rc, argv), (0, args), err)
         # through bin/dev with Claude Code's marker: its parser drops one first `--`, and the rest reaches the engine
-        rc, err, got = self.dev("--", "--", "doctor", "--fix", env={"CLAUDECODE": "1"})
-        self.assertEqual((rc, got and got["argv"]), (0, ["--", "doctor", "--fix"]), err)
+        rc, err, got = self.dev("--", "doctor", "--fix", env={"CLAUDECODE": "1"})
+        self.assertEqual((rc, got and got["argv"]), (0, ["doctor", "--fix"]), err)
 
     def test_an_agents_call_runs_outside_a_project_checkout_and_with_paths_outside_it(self):
         claude = core.HOME / ".claude"

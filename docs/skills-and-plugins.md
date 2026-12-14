@@ -336,10 +336,14 @@ no telemetry, and `IMPECCABLE_NO_SWITCH_SYNC=1`, so it does not sync its switche
 
 `dev impeccable <verb> [args…]` does the launcher's job from devkit's own paths, without a shell:
 
-1. It refuses `install`, `update`, `hooks`, `login`, `loop`, and every verb that starts with `switches`, for every
-   caller, your own shell included: they install or update impeccable outside devkit's pinned copy, wire its hooks
-   into the agents' settings, sign in to its account, connect its Loop app, or sync its switches. It prints why and
-   exits with `1`; devkit installs and updates impeccable with `dev install --only skills`.
+1. It runs only the engine verbs the impeccable skill runs, such as `context`, `detect`, `doctor`, `shot`, `live` and
+   the other `live-…` verbs, `critique-storage`, and `pin`, plus `logout`, and it refuses `--trust-hooks` on any verb.
+   Every other first word is refused for every caller, your own shell included: the other verbs install, update, or
+   link impeccable outside devkit's pinned copy (`install`, `update`, `skills`, `link`), wire hooks into the agents'
+   settings (`hooks`, `hook-admin`), sign in or connect a service (`login`, `loop`, `designer`), or sync switches
+   (`switches…`, `agent-lines-refresh`). A path, URL, or option as the first word, which the engine would scan with
+   `detect`, is refused too: name `detect`. It prints why and exits with `1`; devkit installs and updates impeccable
+   with `dev install --only skills`.
 2. It takes the engine from devkit's skills folder,
    `~/.local/share/devkit/skills/impeccable/scripts/bin/<os>-<arch>/impeccable`, and refuses a path that goes
    through a symbolic link. It never takes the engine's path from the current folder, an argument, or the
@@ -360,7 +364,7 @@ no telemetry, and `IMPECCABLE_NO_SWITCH_SYNC=1`, so it does not sync its switche
 
 Agents and crew members run impeccable with `dev impeccable`, never by the launcher's path: the launcher runs
 whatever engine sits beside the path it was run by, while `dev impeccable` runs only the engine devkit installed and
-checked. Every other verb runs for whoever calls it, from any folder. Some verbs reach the internet, cost money,
+checked. The skill's verbs run for whoever calls it, from any folder. Some of them reach the internet, cost money,
 write outside the project, skip one of the skill's gates, or change the agents' settings (`detect` on a remote URL,
 `generate-image`, `doctor --fix`): in
 guided mode, the global instructions have the agent ask you first, as for any decision about risk.
