@@ -1060,7 +1060,7 @@ def _unroled(data: dict, transcript: str) -> list:
         return []
     try:
         from . import canary
-        text = data.get("last_assistant_message") or canary.last_assistant_text(data.get(transcript)) or ""
+        text = canary.final_message(data, transcript)
         return canary.bare_names(text)
     except Exception:
         _log(f"roles: {traceback.format_exc()[-300:]}")
@@ -1241,11 +1241,10 @@ def stop(agent: str):
                 if agent == "claude":
                     out["systemMessage"] = canary.miss_message(agent, sid)
                 if core.CFG.get("canary", {}).get("enforce", True):
-                    text_ = data.get("last_assistant_message") or canary.last_assistant_text(
-                        data.get("transcript_path")) or ""
+                    text_ = canary.final_message(data)
                     notes.append(("status", canary.status_reason(text_)))
         elif data.get("stop_hook_active"):
-            text = data.get("last_assistant_message") or canary.last_assistant_text(data.get("transcript_path")) or ""
+            text = canary.final_message(data)
             if canary.has_marker(text):  # the corrected reply after a reminder: keep it as the latest status
                 line = canary.status_text(text)
                 sess["status"] = line

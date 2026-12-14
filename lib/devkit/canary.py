@@ -79,6 +79,18 @@ def last_assistant_text(transcript_path: str):
     return None
 
 
+def final_message(data: dict, transcript_key: str = "transcript_path") -> str:
+    """The final message of a Stop or SubagentStop input. A field that is present is the answer even when it is empty
+    or null: since Claude Code 2.1.339 an empty `last_assistant_message` means the turn ended with no text, and Codex
+    declares the field required and nullable. Reading the transcript then would score text the turn said before a
+    tool call as its reply. Only a host that leaves the field out (an older Claude Code) falls back to the transcript
+    at `data[transcript_key]`."""
+    if "last_assistant_message" in data:
+        text = data.get("last_assistant_message")
+        return text if isinstance(text, str) else ""
+    return last_assistant_text(data.get(transcript_key)) or ""
+
+
 def _is_human_turn(e) -> bool:
     content = (e.get("message") or {}).get("content")
     if isinstance(content, str):
@@ -324,7 +336,9 @@ def progress_gate(agent: str, data: dict, sess: dict, now=None) -> str:
     try:
         from . import progress
         run = progress.load_run(agent, data.get("session_id") or "")
-        text = data.get("last_assistant_message") or last_assistant_text(data.get("transcript_path")) or ""
+        text = final_message(data)
+        if not text:  # a turn that ended with no text has no status block to check
+            return ""
         why = progress_reason(text, run, now)
     except Exception:
         return ""
@@ -365,7 +379,7 @@ def language_gate(agent: str, data: dict, sess: dict) -> str:
         want, how = language.wanted(None, transcript)
         if not want:
             return ""
-        text = data.get("last_assistant_message") or last_assistant_text(transcript) or ""
+        text = final_message(data)
         got = language.other_language(text, want)
         if not got or (agent == "codex" and language.member_rollout(transcript)):
             return ""
@@ -424,7 +438,7 @@ def you_gate(agent: str, data: dict, sess: dict) -> str:
     if not (core.CFG.get("canary") or {}).get("enforce", True):
         return ""
     try:
-        text = data.get("last_assistant_message") or last_assistant_text(data.get("transcript_path")) or ""
+        text = final_message(data)
         you = (parse_status(text) or {}).get("you") or ""
         if not (_NAMES_DECISION.search(you) or _ASKS_DECISION.search(you)):
             return ""
@@ -586,10 +600,8 @@ def check(agent: str, data: dict):
         if not isinstance(top, str) or not top or not core.is_under(top, DEV) or not scope.decide(data, dict(sess)):
             return None
         cwd = top
-    text = data.get("last_assistant_message")
-    if not text:
-        text = last_assistant_text(data.get("transcript_path"))
-    if not text:
+    text = final_message(data)
+    if not text:  # a turn that ended with no text is no reply to score
         return None
     ok = has_marker(text)
     top = core.gitout(cwd, "rev-parse", "--show-toplevel")
@@ -734,7 +746,7 @@ def corrected(days: int = 7) -> int:
 def check_subagent(agent: str, data: dict, sess: dict, pid=None, member: str = "") -> bool:
     """SubagentStop: does the crew member's report start with its own status block (**[Firefly> DevKit · Neo]**)?
     Records the result next to the main sessions' results (kind "crew"). -> ok"""
-    text = data.get("last_assistant_message") or last_assistant_text(data.get("agent_transcript_path")) or ""
+    text = final_message(data, "agent_transcript_path")
     lines = [ln for ln in text.splitlines() if ln.strip()]
     ok = bool(lines) and bool(MARKER_RE.match(lines[0].strip()))
     rec = {"ts": round(time.time()), "agent": agent, "kind": "crew", "session": (data.get("session_id") or "")[:12],

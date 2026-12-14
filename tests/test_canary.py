@@ -8,14 +8,18 @@
 # other (the developer's decision): "Tech lead (Morpheus)", and reports end with "Needs from the tech lead:".
 # Tests carry comments, not docstrings (`dev test prove` leaves out tests with one).
 # Run: python3 -m unittest tests.test_canary
+import contextlib
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent / "lib"))
@@ -225,6 +229,133 @@ class SharedStateTests(unittest.TestCase):
         lines = [json.loads(ln) for ln in canary.LOG.read_text().splitlines()]
         self.assertEqual(len(lines), 4, lines)
         self.assertEqual(lines[-1].get("status"), "the late result")
+
+
+class EmptyFinalMessageTests(unittest.TestCase):
+    # Since Claude Code 2.1.339, a Stop or SubagentStop input whose `last_assistant_message` is empty means the turn
+    # ended with no text, and Codex declares the field required and nullable (null: no message). Then the turn has no
+    # final message, and no rule scores the text it said before a tool call. Only a host that leaves the field out
+    # (an older Claude Code) falls back to the transcript.
+    TANK = ("**[Firefly> DevKit · Backend engineer (Tank)]** api · `main` · the API\n- **Done:** half way\n"
+            "- **Check:** ✓ 3 tests pass\n- **Next:** the rest")
+
+    def setUp(self):
+        from test_progress import TempState
+        self.state = TempState()
+        self.state.__enter__()
+        self.addCleanup(self.state.__exit__, None, None, None)
+        self.root = Path(self.state.tmp.name)
+        for name, value in (("LOG", self.root / "canary.jsonl"), ("STATE", self.root)):
+            p = mock.patch.object(canary, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def transcript(self, said, prompt="Please fix the parser.", tool=("Bash", {"command": "ls"})):
+        # a turn that said `said` before a tool call, then ran another tool and ended with no text
+        tool = {"type": "tool_use", "id": "t1", "name": tool[0], "input": tool[1]}
+        result = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1",
+                                                           "content": "ok"}]}}
+        rows = [{"type": "user", "message": {"role": "user", "content": prompt}},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": said}, tool]}}, result,
+                {"type": "assistant", "message": {"content": [tool]}}, result]
+        path = self.root / f"t{len(list(self.root.glob('t*.jsonl')))}.jsonl"
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return str(path)
+
+    ABSENT = object()  # an older Claude Code: no last_assistant_message at all
+
+    def payload(self, transcript, message, key="transcript_path"):
+        data = {"session_id": "s1", key: transcript}
+        if message is not self.ABSENT:
+            data["last_assistant_message"] = message
+        return data
+
+    def logged(self):
+        log = self.root / "canary.jsonl"
+        return [json.loads(ln) for ln in log.read_text().splitlines()] if log.exists() else []
+
+    def test_the_progress_rule_does_not_score_text_said_before_a_tool_call(self):
+        from devkit import progress as pg
+        pg.start("Hotfix", plan=["plan=10m", "api=20m"])
+        tr = self.transcript("Let me read the parser first.")
+        self.assertEqual(canary.progress_gate("claude", self.payload(tr, ""), {"turn_started": 1}), "")
+        self.assertIn("- **Progress:** 0 of 2 steps", canary.progress_gate("claude", self.payload(tr, self.ABSENT),
+                                                                           {"turn_started": 1}))
+
+    def test_the_language_rule_does_not_score_text_said_before_a_tool_call(self):
+        from test_language_samples import PROMPTS, REPLIES
+        tr = self.transcript(REPLIES["en"], prompt=PROMPTS["es"][0])
+        with mock.patch.dict(canary.core.CFG, {"language": "auto", "canary": {"enforce": True}}):
+            self.assertEqual(canary.language_gate("claude", self.payload(tr, ""), {"turn_started": 1}), "")
+            self.assertIn("reply in Spanish", canary.language_gate("claude", self.payload(tr, self.ABSENT),
+                                                                   {"turn_started": 1}))
+
+    def test_the_auto_mode_you_rule_does_not_score_text_said_before_a_tool_call(self):
+        from devkit import progress as pg
+        pg.start("Hotfix", plan=["plan=10m", "api=20m"], mode="auto")
+        tr = self.transcript("**[Firefly> DevKit]** api · `main` · x\n- **Done:** x\n- **You:** decide D2: A or B\n"
+                             "- **Next:** y")
+        self.assertEqual(canary.you_gate("claude", self.payload(tr, ""), {"turn_started": 1}), "")
+        self.assertIn("asks the developer to approve or decide",
+                      canary.you_gate("claude", self.payload(tr, self.ABSENT), {"turn_started": 1}))
+
+    def test_a_turn_that_ended_with_no_text_is_not_scored_as_a_miss(self):
+        canary.DEV.mkdir(parents=True, exist_ok=True)
+        cwd = tempfile.mkdtemp(dir=canary.DEV)
+        self.addCleanup(shutil.rmtree, cwd, True)
+        tr = self.transcript("Let me read the parser first.")
+        for message in ("", None):  # Claude Code's empty field, Codex's null
+            self.assertIsNone(canary.check("claude", dict(self.payload(tr, message), cwd=cwd)), repr(message))
+        self.assertEqual(self.logged(), [])
+        self.assertEqual(canary.check("claude", dict(self.payload(tr, self.ABSENT), cwd=cwd))[0], False)
+        self.assertEqual([(r["ok"], r["excerpt"]) for r in self.logged()], [(False, "Let me read the parser first.")])
+
+    def test_a_member_that_ended_with_no_text_has_no_report(self):
+        tr = self.transcript(self.TANK)
+        member = "agent_transcript_path"
+        self.assertFalse(canary.check_subagent("claude", self.payload(tr, "", key=member), {}))
+        self.assertTrue(canary.check_subagent("claude", self.payload(tr, self.ABSENT, key=member), {}))
+        self.assertEqual([r["ok"] for r in self.logged()], [False, True])
+
+    def test_a_member_that_ended_with_no_text_earns_no_pass_from_an_earlier_check_mark(self):
+        from devkit import gates
+        tr = self.transcript(self.TANK)
+        for message, passed in (("", False), (self.ABSENT, True)):
+            sess = {}
+            data = dict(self.payload(tr, message, key="agent_transcript_path"), agent_id="a1")
+            self.assertIsNone(gates.check("tank", data, sess, judge=lambda *a, **k: []))
+            self.assertEqual("a1" in sess.get(gates.PASSED, {}), passed, repr(message))
+
+    def test_the_role_rule_does_not_score_text_said_before_a_tool_call(self):
+        from devkit import hooks
+        tr = self.transcript("Tank fixed the parser; let me run the tests.")
+        self.assertEqual(hooks._unroled(self.payload(tr, ""), "transcript_path"), [])
+        self.assertEqual(hooks._unroled(self.payload(tr, self.ABSENT), "transcript_path"), ["Tank"])
+
+    def test_a_status_block_said_before_a_tool_call_does_not_make_the_turn_development_work(self):
+        from devkit import scope
+        tr = self.transcript("**[Firefly> DevKit]** - · `-` · a recipe\n- **Done:** x", tool=("WebSearch", {"query": "x"}))
+        self.assertFalse(scope.decide(self.payload(tr, ""), {}))
+        self.assertTrue(scope.decide(self.payload(tr, self.ABSENT), {}))
+
+    def test_a_reply_to_a_send_back_that_ended_with_no_text_keeps_the_last_status(self):
+        from devkit import hooks, scope
+        from devkit import progress as pg
+        tr = self.transcript("**[Firefly> DevKit]** api · `main` · the parser\n- **Done:** fixed it")
+        sf = pg.SESSIONS / "claude-s1.json"
+        for message, status in (("", None), (self.ABSENT, "api · main ❯ the parser ❯ fixed it")):
+            sf.write_text(json.dumps({"agent": "claude", "session": "s1", "started": time.time() - 600,
+                                      "turn_started": time.time() - 60}))
+            data = dict(self.payload(tr, message), cwd=str(self.root), stop_hook_active=True)
+            with mock.patch.object(scope, "decide", lambda data, sess: True), \
+                    mock.patch.object(hooks, "_session_file", lambda a, sid: pg.SESSIONS / f"{a}-{sid}.json"), \
+                    mock.patch.object(hooks, "STATE", self.root), \
+                    mock.patch.object(hooks, "_continuity", lambda *a, **k: None), \
+                    mock.patch.object(hooks, "_spawn_sync", lambda args: None), \
+                    mock.patch("sys.stdin", io.StringIO(json.dumps(data))), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                hooks.stop("claude")
+            self.assertEqual(json.loads(sf.read_text()).get("status"), status, repr(message))
 
 
 if __name__ == "__main__":
