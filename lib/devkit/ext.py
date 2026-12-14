@@ -572,7 +572,7 @@ def observe(h: Homes = None) -> dict:
         text = ""
     toml = _toml_sections(text)
     cache = h.codex / "plugins" / "cache"
-    remote, remote_current = _remote_answer()
+    remote, remote_current, remote_codex = _remote_answer()
     if cache.is_dir():
         for market in sorted(p for p in cache.iterdir() if p.is_dir()):
             for plug in sorted(p for p in market.iterdir() if p.is_dir()):
@@ -592,7 +592,8 @@ def observe(h: Homes = None) -> dict:
                 said = remote.get(pid)
                 if isinstance(said, dict) and str(said.get("version") or "") == versions[-1]:
                     # Codex's own answer names this plugin at this version as one of its remote catalog
-                    o["remote"] = {"policy": str(said.get("install_policy") or ""), "current": remote_current}
+                    o["remote"] = {"policy": str(said.get("install_policy") or ""), "current": remote_current,
+                                   "codex": remote_codex}
                     if o["remote"]["policy"] == INSTALLED_BY_DEFAULT and "app" not in o:
                         o["app"] = "account"
                 out[plugin_id("codex", pid)] = o
@@ -903,8 +904,12 @@ def _kept_current(lk: dict, o: dict) -> dict:
     """The drift of a remote catalog plugin Codex updated itself, at the version Codex's own answer names: a change
     to review before accepting it (dev ext update --apply), not a fault. Unchecked when Codex's newest answer could
     not reach the remote catalog."""
-    how = KEPT_CURRENT + "; review before accepting" if (o.get("remote") or {}).get("current") else \
-        f"not checked: {UNREACHABLE}"
+    remote = o.get("remote") or {}
+    how = KEPT_CURRENT + "; review before accepting" if remote.get("current") else f"not checked: {UNREACHABLE}"
+    m = re.match(r"(\d+)\.(\d+)", str(remote.get("codex") or ""))
+    if m and (int(m.group(1)), int(m.group(2))) < CODEX_SIGNED_REMOTE:
+        how += (f"; Codex {remote['codex']} installs remote plugins without a signature check (0.174 and later "
+                f"check it): brew upgrade --cask codex")
     return {"kind": "kept-current", "detail": f"{_vs(lk)} → {_vs(o)}, {how}", "from": _vs(lk), "to": _vs(o)}
 
 
@@ -1472,6 +1477,7 @@ INSTALLED_BY_DEFAULT = "INSTALLED_BY_DEFAULT"
 WITHDRAWN = "withdrawn from OpenAI's catalog"
 UNREACHABLE = "remote catalog unreachable"
 KEPT_CURRENT = "kept current by Codex"
+CODEX_SIGNED_REMOTE = (0, 174)  # the first Codex that checks the signature of a remote plugin it installs
 
 
 @dataclass(frozen=True)
@@ -1496,24 +1502,36 @@ class CodexPlugins:
 
 
 _CODEX_READS = {}
+_CODEX_TIMED_OUT = {}  # (Codex home, runner) -> the binary whose whole list timed out in this process
 
 
 def forget_codex_plugin_reads() -> None:
     """Forget the answers read so far, so the next question asks Codex again (after `dev install` changed plugins)."""
     _CODEX_READS.clear()
+    _CODEX_TIMED_OUT.clear()
 
 
 def codex_plugin_list(binary="codex", marketplace: str = None, available: bool = False, run=None) -> CodexPlugins:
     """What the Codex `binary` says is installed, read once per process (and per runner and Codex home): the whole
     list (up to CODEX_LIST_TIMEOUT), one `marketplace` alone (no remote request), or with `available` also what the
-    catalog offers. A whole list that reached the remote catalog is remembered for observe() (codex_remote_file)."""
+    catalog offers. A whole list that reached the remote catalog is remembered for observe() (codex_remote_file).
+    The binaries of one Codex home share its remote catalog: once a whole list timed out, another binary's whole
+    list is not read in the same process, so a cold catalog costs one wait."""
     run = run or core.sh
-    key = (str(binary), marketplace or "", bool(available), run, str(core.CODEX_HOME))
+    home = str(core.CODEX_HOME)
+    key = (str(binary), marketplace or "", bool(available), run, home)
+    whole = not marketplace and not available
     if key not in _CODEX_READS:
-        got = _read_codex_plugins(str(binary), marketplace, available, run)
+        first = _CODEX_TIMED_OUT.get((home, run)) if whole else None
+        if first:
+            got = CodexPlugins(problem=f"codex plugin list timed out for {first}")
+        else:
+            got = _read_codex_plugins(str(binary), marketplace, available, run)
+            if whole and str(got.problem or "").startswith("timed out"):
+                _CODEX_TIMED_OUT[(home, run)] = str(binary)
+            elif whole:
+                _remember_remote(got, str(binary), run)
         _CODEX_READS[key] = got
-        if not marketplace and not available:
-            _remember_remote(got, str(binary), run)
     return _CODEX_READS[key]
 
 
@@ -1648,13 +1666,14 @@ def codex_remote_file() -> Path:
 
 
 def _remote_answer() -> tuple:
-    """({pluginId: {"version", "install_policy"}}, whether the newest whole answer reached the remote catalog) from
-    codex_remote_file(); ({}, False) when there is none. A file read, never a process: observe() runs in hooks."""
+    """({pluginId: {"version", "install_policy"}}, whether the newest whole answer reached the remote catalog, the
+    version of the Codex that gave it) from codex_remote_file(); ({}, False, "") when there is none. A file read,
+    never a process: observe() runs in hooks."""
     doc = _read_json(codex_remote_file())
     plugins = doc.get("plugins") if isinstance(doc, dict) else None
     if not isinstance(plugins, dict):
-        return {}, False
-    return plugins, doc.get("remote_unreachable") is False
+        return {}, False, ""
+    return plugins, doc.get("remote_unreachable") is False, str(doc.get("codex_version") or "")
 
 
 def _remember_remote(got: CodexPlugins, binary: str, run) -> None:

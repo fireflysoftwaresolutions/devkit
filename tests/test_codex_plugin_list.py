@@ -194,6 +194,24 @@ class StatesTests(ReaderCase):
         self.assertNotIn("available", [k for _, k, _ in fake.calls])
 
 
+class ColdCatalogTests(ReaderCase):
+    """Both Codex binaries share ~/.codex and its remote catalog: when the whole list timed out for the first, a
+    second binary in the same run does not wait for the same cold catalog again."""
+
+    APP = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+
+    def test_a_whole_list_that_timed_out_is_read_once_per_run(self):
+        fake = FakeCodex(full=TIMEOUT)
+        with mock.patch.object(setup, "sh", fake), mock.patch.dict(core.CFG, {"ext": {}}):
+            setup.codex_plugins_read("codex")
+            app = setup.codex_plugins_read(self.APP)
+            states = setup._codex_states([DEVKIT, "impeccable@openai-curated-remote"], app)
+        self.assertEqual([k for _, k in fake.lists()].count("full"), 1, fake.lists())
+        self.assertEqual(app["full"].problem, "codex plugin list timed out for codex")
+        self.assertEqual(states[DEVKIT], ("enabled", ""))  # from the app's own marketplace read
+        self.assertEqual(states["impeccable@openai-curated-remote"][0], "unchecked")
+
+
 class DoctorRowTests(ReaderCase):
     """The rows doctor prints for Codex's plugins, from the team's set and the developer's overlay."""
 
@@ -439,9 +457,17 @@ class KeptCurrentTests(RemoteAnswerCase):
                 mock.patch.dict(core.CFG, {"agents": {"claude": True, "codex": True}}):
             return next(r for r in ext.doctor_checks() if r[1] == "vendor plugins match the lock")
 
+    def test_a_codex_without_signature_checks_says_so_and_how_to_upgrade(self):
+        self.cache("impeccable@openai-curated-remote", "4.13.8")
+        self.answer()  # Codex 0.167.2, as on the PATH of the Mac the fixtures come from
+        (drift,) = self.rows(self.LOCKED)[REMOTE]["drift"]
+        self.assertEqual(drift["detail"], "4.3.1 → 4.13.8, kept current by Codex; review before accepting; Codex "
+                                          "0.167.2 installs remote plugins without a signature check (0.174 and "
+                                          "later check it): brew upgrade --cask codex")
+
     def test_a_plugin_codex_updated_itself_is_a_warning_that_names_the_drift(self):
         self.cache("impeccable@openai-curated-remote", "4.13.8")
-        self.answer()
+        self.answer(version=(0, "codex-cli 0.177.4", ""))  # checks the signature of what it installs
         rows = self.rows(self.LOCKED)
         self.assertEqual(rows[REMOTE]["drift"], [{"kind": "kept-current", "from": "4.3.1", "to": "4.13.8",
                                                   "detail": "4.3.1 → 4.13.8, kept current by Codex; review before "
@@ -457,7 +483,8 @@ class KeptCurrentTests(RemoteAnswerCase):
         self.answer()
         self.answer(full=OFFLINE)
         (drift,) = self.rows(self.LOCKED)[REMOTE]["drift"]
-        self.assertEqual(drift["detail"], "4.3.1 → 4.13.8, not checked: remote catalog unreachable")
+        self.assertTrue(drift["detail"].startswith("4.3.1 → 4.13.8, not checked: remote catalog unreachable"), drift)
+        self.assertNotIn(ext.KEPT_CURRENT, drift["detail"])
 
     def test_a_version_codex_did_not_report_is_still_a_change_outside_devkit(self):
         self.cache("impeccable@openai-curated-remote", "4.13.8")

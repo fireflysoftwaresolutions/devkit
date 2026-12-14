@@ -11,7 +11,8 @@
 - A remote catalog plugin that Codex updated itself, such as impeccable 4.3.1 → 4.13.8, is a warning to review in
   `vendor plugins match the lock` ("kept current by Codex; review before accepting"), no longer a failure, and
   `dev ext update <name> --apply` can now accept it. `dev ext outdated` reports Codex's own version for these
-  plugins.
+  plugins. On Codex older than 0.174, which installs them without a signature check, the warning says so and names
+  `brew upgrade --cask codex`.
 - The plugins Codex installs by default for the ChatGPT account (`plugin-management`, `work-pets`, `visualize`) are
   listed as the account's, no longer as installed outside devkit, when Codex's own answer names them at the version
   in its cache.
