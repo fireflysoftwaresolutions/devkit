@@ -545,7 +545,9 @@ def _args_version(args) -> str:
 def observe(h: Homes = None) -> dict:
     """What is installed now, by catalog id: {"installed", "version", "sha", "enabled", "ref", "path"}; a skill folder
     devkit did not put in an agent's skills folder has "unmanaged", and a managed skill whose folder is not devkit's
-    copy has "foreign". Reads only the agents' files, so it is fast and safe in a hook."""
+    copy has "foreign"; a Codex plugin that Codex's last remembered answer names at its cached version has "remote"
+    (codex_remote_file), and `app` "account" when Codex installs it by default for the account. Reads only files
+    (the agents' and that answer), so it is fast and safe in a hook."""
     h = h or homes()
     out = {}
     inst = (_read_json(h.claude / "plugins" / "installed_plugins.json") or {}).get("plugins") or {}
@@ -570,6 +572,7 @@ def observe(h: Homes = None) -> dict:
         text = ""
     toml = _toml_sections(text)
     cache = h.codex / "plugins" / "cache"
+    remote, remote_current, remote_codex = _remote_answer()
     if cache.is_dir():
         for market in sorted(p for p in cache.iterdir() if p.is_dir()):
             for plug in sorted(p for p in market.iterdir() if p.is_dir()):
@@ -586,6 +589,13 @@ def observe(h: Homes = None) -> dict:
                     # the app copies its bundled plugin into the cache, so a copy of the bundle's files vouches
                     # for itself; one the app rewrote, or anyone changed, only once dev install recorded it
                     o["app"] = "bundle" if _bundle_copy(h.apps, plug.name, plug / versions[-1]) else "record"
+                said = remote.get(pid)
+                if isinstance(said, dict) and str(said.get("version") or "") == versions[-1]:
+                    # Codex's own answer names this plugin at this version as one of its remote catalog
+                    o["remote"] = {"policy": str(said.get("install_policy") or ""), "current": remote_current,
+                                   "codex": remote_codex}
+                    if o["remote"]["policy"] == INSTALLED_BY_DEFAULT and "app" not in o:
+                        o["app"] = "account"
                 out[plugin_id("codex", pid)] = o
     servers, loose = codex_mcp_servers(text)
     for name, entry in servers.items():
@@ -821,7 +831,8 @@ def status(cat: list, observed: dict, lock: dict = None, project: dict = None, r
             drift.append({"kind": "changed", "detail": UNREAD_DETAIL.format(where=o["unread"])})
         if installed and e.pin_kind == "observed" and lk:
             if (lk.get("version"), lk.get("sha") or r["sha"]) != (r["version"], r["sha"]):
-                drift.append({"kind": "changed", "detail": f"{_vs(lk)} → {_vs(r)} outside devkit",
+                drift.append(_kept_current(lk, o) if o.get("remote") else
+                             {"kind": "changed", "detail": f"{_vs(lk)} → {_vs(r)} outside devkit",
                               "from": _vs(lk), "to": _vs(r)})
             elif lk.get("digest") and "path" in o and content_digest(o["path"]) != lk["digest"]:
                 drift.append({"kind": "changed", "detail": f"the files of {_vs(r)} changed outside devkit (same "
@@ -862,7 +873,11 @@ def status(cat: list, observed: dict, lock: dict = None, project: dict = None, r
         if kind not in OUTSIDE_DETAIL or (kind == "skill" and not o.get("unmanaged")):
             continue  # a managed skill of a group this Mac does not install: the skills step's business
         app, lk = (o.get("app") if agent == "codex" else ""), lock.get(rid)
-        if app == "bundle" or (app and lk):  # what the bundle's own files or dev install's record vouch for
+        if app == "account":  # Codex's own answer: installed by default for the account, at this very version
+            rows.append(_extra_row(rid, "agent", "installed by default for the ChatGPT account", STATE_WORD[kind], o,
+                                   o.get("enabled") is not False,
+                                   [_kept_current(lk, o)] if lk and lk.get("version") != o.get("version") else []))
+        elif app == "bundle" or (app and lk):  # what the bundle's own files or dev install's record vouch for
             rows.append(_extra_row(rid, "agent", f"ships with the {agent} app", STATE_WORD[kind], o,
                                    o.get("enabled") is not False, _app_drift(o, lk)))
         else:
@@ -883,6 +898,19 @@ def status(cat: list, observed: dict, lock: dict = None, project: dict = None, r
 def _vs(d: dict) -> str:
     v, s = str(d.get("version") or ""), str(d.get("sha") or "")[:7]
     return " ".join(x for x in (v, s) if x) or "?"
+
+
+def _kept_current(lk: dict, o: dict) -> dict:
+    """The drift of a remote catalog plugin Codex updated itself, at the version Codex's own answer names: a change
+    to review before accepting it (dev ext update --apply), not a fault. Unchecked when Codex's newest answer could
+    not reach the remote catalog."""
+    remote = o.get("remote") or {}
+    how = KEPT_CURRENT + "; review before accepting" if remote.get("current") else f"not checked: {UNREACHABLE}"
+    m = re.match(r"(\d+)\.(\d+)", str(remote.get("codex") or ""))
+    if m and (int(m.group(1)), int(m.group(2))) < CODEX_SIGNED_REMOTE:
+        how += (f"; Codex {remote['codex']} installs remote plugins without a signature check (0.174 and later "
+                f"check it): brew upgrade --cask codex")
+    return {"kind": "kept-current", "detail": f"{_vs(lk)} → {_vs(o)}, {how}", "from": _vs(lk), "to": _vs(o)}
 
 
 def pin_text(r: dict) -> str:
@@ -1052,7 +1080,8 @@ def _list_failure(e, path, again: str) -> tuple:
 
 # --------------------------------------------------------------------------- lock and drift (step 3)
 
-REPORTED = ("changed", "pin", "required-off", "enabled", "retired", "not-in-catalog")  # `missing`: doctor's own checks
+REPORTED = ("changed", "kept-current", "pin", "required-off", "enabled", "retired",
+            "not-in-catalog")  # `missing`: doctor's own checks
 
 
 def drift_seen_file() -> Path:
@@ -1268,8 +1297,8 @@ def _lockable(agent: str, h: Homes = None, t: dict = None, user: dict = None, on
     out = {e.id: obs[e.id] for e in cat if e.agent == agent and e.pin_kind == "observed"
            and (obs.get(e.id) or {}).get("installed")}
     listed = {e.id for e in cat}
-    out.update({rid: o for rid, o in obs.items() if o.get("app") and o.get("installed") and rid not in listed
-                and rid.split(":")[1:2] == [agent]})
+    out.update({rid: o for rid, o in obs.items() if o.get("app") and o.get("app") != "account" and o.get("installed")
+                and rid not in listed and rid.split(":")[1:2] == [agent]})  # Codex's own answer vouches: no record
     return {k: v for k, v in out.items() if only is None or k in only}
 
 
@@ -1424,8 +1453,251 @@ def doctor_checks(cwd: str = None) -> list:
                                                                       "plugin: from the project's .claude/settings "
                                                                       "files)")):
         items = of(kind)
-        out.append((g, name, not items, names(items) if items else "none", fix))
+        kept = of("kept-current") if kind == "changed" else []
+        if kept and not items:  # Codex updated them itself: a warning to review, accepted only on purpose
+            from .setup import DOCTOR_WARN
+            out.append((g, name, DOCTOR_WARN, names(kept), "review with dev ext outdated <name>; accept with dev ext "
+                                                           "update <name> --apply"))
+            continue
+        out.append((g, name, not items, "; ".join(x for x in (names(items), names(kept)) if x) or "none", fix))
     return out
+
+
+# --------------------------------------------------------------------------- what Codex says is installed
+#
+# `codex plugin list --json` is the contract; the text table is not (20,000 lines, and its marketplace ids change
+# when the remote catalog cannot be reached). A cold read of the remote catalog takes about two minutes, a warm one
+# about a second, and a read of one local marketplace (`-m`) makes no remote request. Each question is asked once per
+# process, and a list that could not be read is a problem, never an empty list: callers say "could not read", not
+# "0 of N" or "missing".
+
+CODEX_LIST_TIMEOUT = 180  # a cold read of the remote catalog took 113 s (Codex 0.167.2)
+CODEX_LOCAL_TIMEOUT = 30  # one local marketplace: no remote request
+INSTALLED_BY_DEFAULT = "INSTALLED_BY_DEFAULT"
+WITHDRAWN = "withdrawn from OpenAI's catalog"
+UNREACHABLE = "remote catalog unreachable"
+KEPT_CURRENT = "kept current by Codex"
+CODEX_SIGNED_REMOTE = (0, 174)  # the first Codex that checks the signature of a remote plugin it installs
+
+
+@dataclass(frozen=True)
+class CodexPlugins:
+    """One answer of `codex plugin list`. `plugins`: {pluginId: {"enabled", "version", "install_policy", "remote",
+    "marketplace"}} of what is installed, `remote` when Codex says its source is the remote catalog; `offered`: the
+    ids the catalog offers that are not installed (asked with --available); `problem`: why the list could not be read
+    (a timeout, an exit code, no JSON list), with nothing read; `remote_unreachable`: Codex warned that it could not
+    reach the remote catalog, so the answer lacks the remote plugins; `remote_marketplaces`: the marketplaces of the
+    remote entries in the answer."""
+    plugins: dict = field(default_factory=dict)
+    offered: frozenset = frozenset()
+    problem: str = None
+    remote_unreachable: bool = False
+    remote_marketplaces: frozenset = frozenset()
+
+    @property
+    def marketplaces(self) -> frozenset:
+        """The marketplaces the answer names."""
+        return frozenset(p["marketplace"] for p in self.plugins.values()) | \
+            frozenset(pid.partition("@")[2] for pid in self.offered)
+
+
+_CODEX_READS = {}
+_CODEX_TIMED_OUT = {}  # (Codex home, runner) -> the binary whose whole list timed out in this process
+
+
+def forget_codex_plugin_reads() -> None:
+    """Forget the answers read so far, so the next question asks Codex again (after `dev install` changed plugins)."""
+    _CODEX_READS.clear()
+    _CODEX_TIMED_OUT.clear()
+
+
+def codex_plugin_list(binary="codex", marketplace: str = None, available: bool = False, run=None) -> CodexPlugins:
+    """What the Codex `binary` says is installed, read once per process (and per runner and Codex home): the whole
+    list (up to CODEX_LIST_TIMEOUT), one `marketplace` alone (no remote request), or with `available` also what the
+    catalog offers. A whole list that reached the remote catalog is remembered for observe() (codex_remote_file).
+    The binaries of one Codex home share its remote catalog: once a whole list timed out, another binary's whole
+    list is not read in the same process, so a cold catalog costs one wait."""
+    run = run or core.sh
+    home = str(core.CODEX_HOME)
+    key = (str(binary), marketplace or "", bool(available), run, home)
+    whole = not marketplace and not available
+    if key not in _CODEX_READS:
+        first = _CODEX_TIMED_OUT.get((home, run)) if whole else None
+        if first:
+            got = CodexPlugins(problem=f"codex plugin list timed out for {first}")
+        else:
+            got = _read_codex_plugins(str(binary), marketplace, available, run)
+            if whole and str(got.problem or "").startswith("timed out"):
+                _CODEX_TIMED_OUT[(home, run)] = str(binary)
+            elif whole:
+                _remember_remote(got, str(binary), run)
+        _CODEX_READS[key] = got
+    return _CODEX_READS[key]
+
+
+def _timed_out(rc: int, err: str) -> bool:
+    return rc == 127 and "timed out" in str(err or "")  # core.sh's answer for a command past its timeout
+
+
+def _failure(rc: int, err: str) -> str:
+    lines = [ln.strip() for ln in str(err or "").splitlines() if ln.strip()]
+    return (lines[-1] if lines else f"exit {rc}")[:160]
+
+
+def _unreachable(err: str) -> bool:
+    return "remote marketplace" in str(err or "").lower()
+
+
+def _read_codex_plugins(binary: str, marketplace, available: bool, run) -> CodexPlugins:
+    timeout = CODEX_LOCAL_TIMEOUT if marketplace else CODEX_LIST_TIMEOUT
+    scope = ["-m", marketplace] if marketplace else []
+    rc, out, err = run([binary, "plugin", "list", "--json", *scope, *(["--available"] if available else [])],
+                       timeout=timeout)
+    if _timed_out(rc, err):  # never the text list after a timeout: it would wait as long again
+        return CodexPlugins(problem=f"timed out after {timeout} s")
+    try:
+        doc = core.load_json(out) if str(out or "").strip() else None
+    except ValueError:
+        doc = None
+    if doc is None and rc != 0 and not available:  # an older Codex without --json answers at once: its text table
+        rc, text, err = run([binary, "plugin", "list", *scope], timeout=timeout)
+        if _timed_out(rc, err):
+            return CodexPlugins(problem=f"timed out after {timeout} s")
+        if rc != 0:
+            return CodexPlugins(problem=_failure(rc, err))
+        return codex_plugins_from_text(text, err)
+    if rc != 0:
+        return CodexPlugins(problem=_failure(rc, err))
+    if doc is None:
+        return CodexPlugins(problem="its answer is not JSON")
+    return codex_plugins_from_json(doc, err)
+
+
+def _codex_entry(e: dict) -> tuple:
+    """(pluginId, its record, whether its source is the remote catalog) of one entry of the JSON answer."""
+    pid = e["pluginId"]
+    src = e.get("source") if isinstance(e.get("source"), dict) else {}
+    remote = src.get("source") == "remote"
+    return pid, {"enabled": e.get("enabled") is True, "version": str(e.get("version") or ""),
+                 "install_policy": str(e.get("installPolicy") or ""), "remote": remote,
+                 "marketplace": str(e.get("marketplaceName") or pid.partition("@")[2])}, remote
+
+
+def codex_plugins_from_json(doc, err: str = "") -> CodexPlugins:
+    """The answer of `codex plugin list --json [--available]`: {"installed": [...], "available": [...]}."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("installed"), list):
+        return CodexPlugins(problem="its answer has no list of installed plugins")
+    plugins, offered, remote = {}, set(), set()
+    for part, items in (("installed", doc["installed"]), ("available", doc.get("available"))):
+        for e in items if isinstance(items, list) else []:
+            if not isinstance(e, dict) or not isinstance(e.get("pluginId"), str) or "@" not in e["pluginId"]:
+                continue
+            pid, rec, is_remote = _codex_entry(e)
+            if is_remote:
+                remote.add(rec["marketplace"])
+            if part == "installed" and e.get("installed") is not False:
+                plugins[pid] = rec
+            else:
+                offered.add(pid)
+    return CodexPlugins(plugins=plugins, offered=frozenset(offered), remote_unreachable=_unreachable(err),
+                        remote_marketplaces=frozenset(remote))
+
+
+def codex_plugins_from_text(text: str, err: str = "") -> CodexPlugins:
+    """The text table of a Codex without --json: the installed rows of each marketplace's PLUGIN / STATUS / VERSION
+    / SOURCE columns (a row without a header is split on runs of spaces). It tells no remote source and no policy."""
+    plugins, cols = {}, None
+    for line in str(text or "").splitlines():
+        if line.startswith("Marketplace "):
+            cols = None
+            continue
+        if line.startswith("PLUGIN") and "STATUS" in line:
+            cols = [line.find(h) for h in ("STATUS", "VERSION", "SOURCE")]
+            continue
+        if not line.strip():
+            continue
+        if cols and min(cols) > 0:
+            pid, status, version = (line[:cols[0]].strip(), line[cols[0]:cols[1]].strip(),
+                                    line[cols[1]:cols[2]].strip())
+        else:
+            parts = re.split(r"\s{2,}", line.strip())
+            pid, status = parts[0], parts[1] if len(parts) > 1 else ""
+            version = parts[2] if len(parts) > 2 and not parts[2].startswith("/") else ""
+        if "@" in pid and status.startswith("installed"):
+            plugins[pid] = {"enabled": status == "installed, enabled", "version": version, "install_policy": "",
+                            "remote": False, "marketplace": pid.partition("@")[2]}
+    return CodexPlugins(plugins=plugins, remote_unreachable=_unreachable(err))
+
+
+def _market(pid: str) -> str:
+    return pid.partition("@")[2]
+
+
+def codex_plugin_states(want, full: CodexPlugins, own: CodexPlugins = None, available=None) -> dict:
+    """{pluginId: (state, reason)} of each wanted Codex plugin, from Codex's answers: `full` (the whole list), `own`
+    (devkit's local marketplace alone, which never waits for the remote catalog) and `available` (the catalog with
+    --available, or a function that reads it, asked only when a wanted remote plugin is absent). States: enabled,
+    disabled, missing, withdrawn (the catalog Codex reached has no such plugin any more) and unchecked (the reason)."""
+    out, absent = {}, []
+    for pid in want:
+        src = own if own is not None and not own.problem and _market(pid) in LOCAL_MARKETPLACES else full
+        if src.problem:
+            out[pid] = ("unchecked", f"could not read `codex plugin list`: {src.problem}")
+        elif pid in src.plugins:
+            out[pid] = ("enabled" if src.plugins[pid]["enabled"] else "disabled", "")
+        elif src.remote_unreachable and _market(pid) not in src.marketplaces:
+            out[pid] = ("unchecked", UNREACHABLE)
+        else:
+            out[pid] = ("missing", "")
+            if _market(pid) not in LOCAL_MARKETPLACES:
+                absent.append(pid)
+    if absent and available is not None:
+        av = available() if callable(available) else available
+        if not av.problem:
+            for pid in absent:
+                if pid not in av.plugins and pid not in av.offered and _market(pid) in av.remote_marketplaces:
+                    out[pid] = ("withdrawn", WITHDRAWN)
+    return out
+
+
+def codex_remote_file() -> Path:
+    """Codex's last answer about its remote plugins, next to the extension lock: what observe() reads."""
+    return lock_file().with_name("codex-remote-plugins.json")
+
+
+def _remote_answer() -> tuple:
+    """({pluginId: {"version", "install_policy"}}, whether the newest whole answer reached the remote catalog, the
+    version of the Codex that gave it) from codex_remote_file(); ({}, False, "") when there is none. A file read,
+    never a process: observe() runs in hooks."""
+    doc = _read_json(codex_remote_file())
+    plugins = doc.get("plugins") if isinstance(doc, dict) else None
+    if not isinstance(plugins, dict):
+        return {}, False, ""
+    return plugins, doc.get("remote_unreachable") is False, str(doc.get("codex_version") or "")
+
+
+def _remember_remote(got: CodexPlugins, binary: str, run) -> None:
+    """Write the remote part of a whole answer for observe(), atomically. An answer that did not reach the remote
+    catalog keeps the last one that did, marked as not current."""
+    if got.problem:
+        return
+    f = codex_remote_file()
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if got.remote_unreachable:
+            doc = _read_json(f)
+            if isinstance(doc, dict) and not doc.get("remote_unreachable"):
+                core.replace_text(f, json.dumps({**doc, "remote_unreachable": True}, indent=1) + "\n")
+            return
+        rc, v, _ = run([binary, "--version"], timeout=15)
+        doc = {"checked_at": int(time.time()), "binary": binary,
+               "codex_version": str(v).split()[-1] if rc == 0 and str(v).split() else "",
+               "remote_unreachable": False,
+               "plugins": {pid: {"version": p["version"], "install_policy": p["install_policy"]}
+                           for pid, p in sorted(got.plugins.items()) if p["remote"]}}
+        core.replace_text(f, json.dumps(doc, indent=1) + "\n")
+    except OSError:
+        pass
 
 
 
@@ -1435,8 +1707,29 @@ class UpstreamError(RuntimeError):
     """An upstream that could not be checked; the message is the reason."""
 
 
+class Withdrawn(UpstreamError):
+    """The catalog no longer has the plugin: nothing to update to; the message says how to take it out."""
+
+
+class NotComparable(UpstreamError):
+    """Nothing to compare, by design: the source gives no version (a marketplace entry without one, a registry
+    devkit does not check yet, a local plugin), or the agent has not installed it (dev doctor reports that). No
+    failure of `dev ext outdated`, unlike an upstream that could not be reached."""
+
+
 def _sh(argv, timeout=15):
     return core.sh(argv, timeout=timeout)
+
+
+def _in_repo_version(market: Path, rel: str) -> str:
+    """The version in the .claude-plugin/plugin.json of a plugin that lives in the marketplace copy `market` at the
+    relative `rel` ("./plugins/<name>"), or "". UpstreamError when `rel`, links resolved, leaves the copy."""
+    root = os.path.realpath(market)
+    target = os.path.realpath(os.path.join(root, rel))
+    if not (target + os.sep).startswith(root + os.sep):
+        raise UpstreamError(f"{rel} leaves the marketplace folder: its version is not read")
+    doc = _read_json(Path(target) / ".claude-plugin" / "plugin.json")
+    return str(doc.get("version") or "") if isinstance(doc, dict) else ""
 
 
 class Upstream:
@@ -1468,7 +1761,7 @@ class Upstream:
         if e.pin_kind == "version":
             reg, _, pkg = e.upstream.partition(":")
             if reg != "npm":
-                raise UpstreamError(f"no upstream check for {reg or 'this registry'} packages yet")
+                raise NotComparable(f"no upstream check for {reg or 'this registry'} packages yet")
             doc = self._json(["npm", "view", pkg, "version", "time", "repository", "--json"])
             repo = str((doc.get("repository") or {}).get("url") or "")
             m = re.search(r"github\.com[/:]([\w.\-]+/[\w.\-]+?)(?:\.git)?$", repo)
@@ -1487,15 +1780,37 @@ class Upstream:
             src = p.get("source") if isinstance(p.get("source"), dict) else {}
             up = e.upstream or (str(src.get("url") or "").replace("https://github.com/", "").removesuffix(".git"))
             ref = str(p.get("version") or src.get("sha") or "")
+            if not ref and isinstance(p.get("source"), str):  # a plugin that lives in the marketplace itself
+                ref = _in_repo_version(f.parent.parent, p["source"])
             if not ref:
-                raise UpstreamError(f"the {e.source} marketplace copy gives no version for {e.name}")
+                raise NotComparable(f"the {e.source} marketplace copy gives no version for {e.name}")
             return {"ref": ref, "sha": str(src.get("sha") or ""), "label": "marketplace copy",
                     "link": f"https://github.com/{up}/releases" if up else ""}
+        if e.pin_kind == "observed" and e.agent == "codex":
+            return self._codex_latest(e)
         if e.pin_kind == "observed":
             raise UpstreamError("the remote catalog reports only the installed version")
         if e.pin_kind == "url":
             raise UpstreamError(f"remote server at {e.source}: nothing local to pin")
         raise UpstreamError("devkit's own: dev update --check")
+
+    def _codex_latest(self, e: Ext) -> dict:
+        """A Codex plugin of the remote catalog: Codex keeps it current itself, so the newest is the version Codex
+        reports (codex_plugin_list); one the catalog Codex reached no longer has is Withdrawn."""
+        pid = e.id.split(":", 2)[2]
+        listed = codex_plugin_list(run=self.run)
+        got = listed.plugins.get(pid)
+        if got and got["remote"]:
+            return {"ref": got["version"], "label": KEPT_CURRENT, "link": ""}
+        if got:  # a local marketplace's plugin: no catalog to compare with
+            raise NotComparable(f"{_market(pid)} is a local marketplace: nothing upstream to compare")
+        state, why = codex_plugin_states([pid], listed, None,
+                                         lambda: codex_plugin_list(available=True, run=self.run))[pid]
+        if state == "withdrawn":
+            raise Withdrawn(f'{WITHDRAWN}: dev ext remove {e.id} --why "{WITHDRAWN}"')
+        if state == "unchecked":
+            raise UpstreamError(why)
+        raise NotComparable("not installed in Codex: dev install --only codex")
 
     def on_default_branch(self, e: Ext, sha: str) -> str:
         """GitHub's compare status of the default branch against `sha`: behind or identical when the default
@@ -1529,7 +1844,9 @@ def _base_license(text: str) -> str:
 def outdated(cat: list, upstream, name: str = None, agent: str = None, observed: dict = None) -> list:
     """One row per checked entry: {"id", "name", "kind", "agent", "current", "latest", "link", "status", "reason"};
     status is outdated, current, off-branch (a commit pin its repository's default branch does not contain, such as a
-    fork's commit GitHub serves under the parent's name), unchecked (with the reason) or unpinned. Every commit pin
+    fork's commit GitHub serves under the parent's name), unchecked (its upstream could not be reached; with the
+    reason), not-comparable (nothing to compare by design; with the reason), withdrawn (gone from its catalog) or
+    unpinned; a plugin its host keeps current is current at the host's version. Every commit pin
     is checked against its default branch, once per repository and commit, whether or not upstream moved. With
     `name`: also `detail` (commits, files, license change, host)."""
     picked = select(cat, name, agent) if name else [e for e in cat if not agent or e.agent == agent]
@@ -1552,10 +1869,11 @@ def outdated(cat: list, upstream, name: str = None, agent: str = None, observed:
             try:
                 seen[key] = upstream.latest(e)
             except UpstreamError as err:
-                seen[key] = str(err)
+                seen[key] = err
         up = seen[key]
-        if isinstance(up, str):  # the same upstream failed for an entry before: the same reason
-            r.update(status="unchecked", reason=up)
+        if isinstance(up, UpstreamError):  # the same upstream failed for an entry before: the same reason
+            r.update(status="withdrawn" if isinstance(up, Withdrawn) else "not-comparable"
+                     if isinstance(up, NotComparable) else "unchecked", reason=str(up))
             rows.append(r)
             continue
         latest = up["ref"]
@@ -1728,14 +2046,21 @@ def outdated_lines(rows: list) -> list:
              + (f" ({r['label']})" if r.get("label") and r["pin_kind"] != "observed" else "")
              + f" → {_short(r['latest'])}  {r.get('link') or ''}".rstrip() for r in old]
     current = [r for r in rows if r["status"] == "current"]
+    kept = sum(1 for r in current if r.get("label") == KEPT_CURRENT)
     if current:
-        lines.append(f"{len(current)} up to date")
+        lines.append(f"{len(current)} up to date" + (f" ({kept} {KEPT_CURRENT})" if kept else ""))
     for r in rows:
+        if r["status"] == "withdrawn":
+            lines.append(f"{r['name']} ({r['agent']} {r['kind']}) is {r['reason']}")
         if r["status"] == "unpinned":
             lines.append(f"{r['name']} ({r['agent']} {r['kind']}) is unpinned: {r['reason']}")
         if r["status"] == "off-branch":
             lines.append(f"{r['name']} ({r['agent']} {r['kind']}) pins a commit that is not on its default branch: "
                          f"{r['reason']}")
+    plain = [r for r in rows if r["status"] == "not-comparable"]
+    if plain:
+        lines.append(f"{len(plain)} not comparable: " +
+                     "; ".join(f"{r['name']} ({r['agent']}): {r['reason']}" for r in plain))
     unchecked = [r for r in rows if r["status"] == "unchecked"]
     if unchecked:
         lines.append(f"{len(unchecked)} could not be checked: " +
@@ -1755,11 +2080,12 @@ def cmd_outdated(a) -> int:
         print(json.dumps(rows, indent=1, ensure_ascii=False))
     else:
         for ln in outdated_lines(rows):
-            print(ui.yellow(ln) if "could not be checked" in ln or "not on its default branch" in ln else ln)
+            print(ui.yellow(ln) if "could not be checked" in ln or "not on its default branch" in ln
+                  or WITHDRAWN in ln else ln)
         for r in rows if a.name else []:
             if r["status"] == "outdated":
                 print("\n".join(detail_lines(r)))
-    return 1 if any(r["status"] in ("unchecked", "off-branch") for r in rows) else 0
+    return 1 if any(r["status"] in ("unchecked", "off-branch", "withdrawn") for r in rows) else 0
 
 
 def _review(e: Ext, latest: str, up, label: str = "", link: str = "") -> dict:

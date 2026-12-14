@@ -103,7 +103,7 @@ The project you are in, or `<name>`, in the order of its questions:
    here: it may be done already. A question or decision of another session's run shows with that run's session,
    `M3@9448c4d0`; one of your own session's run keeps its bare id, `M3`. A run that ended lists none. An open
    escalation between agent sessions shows its question and options, and the line you type in any agent session to
-   settle it, such as `settle E-7k2m9xq4: A` (see [Teams and machines › Sessions on one Mac](teams.md#sessions-on-one-mac)).
+   settle it, such as `settle E-7k2m9xq4: A` (see [Sessions on one Mac](sessions.md)).
 2. **Right now:** the checks of the branch or its open PR, the crew members working now (role, name, and what their
    step does, never its code), and the plan's steps done and time left while a run works. A run works while it or one
    of its crew reported in the last 30 minutes. A **Tasks** row warns when the project's Now holds more than five open
@@ -555,8 +555,8 @@ that run is still running.
 Agent sessions on this Mac (Claude Code and Codex, any project or initiative) see each other, send notes and
 questions, hold a shared resource for a while, and escalate a disagreement to you. Only the tech lead's main session
 runs the verbs that send, read its mail, or hold something; a crew member asks its tech lead with `dev crew ask`, and
-your own terminal has no session mailbox, so it cannot send. [Teams and machines › Sessions on one
-Mac](teams.md#sessions-on-one-mac) explains when to use each one.
+your own terminal has no session mailbox, so it cannot send. [Sessions on one
+Mac](sessions.md) explains when to use each one.
 
 | Verb | Effect | Who |
 | --- | --- | --- |
@@ -633,11 +633,11 @@ written. The query can also be `status`, `watch`, `audit`, or `init`; each has i
 ### `dev ci --run | --mark-passed | --evidence`
 
 Local CI evidence: proof that what CI runs passed on your Mac, on exactly the files you push. `dev push`,
-`dev pr create`, and `dev release` require it. See [Git and GitHub › Local CI evidence](git-and-github.md#local-ci-evidence).
+`dev pr create`, and `dev release` require it. See [Run CI on your Mac](local-ci.md).
 
 | Option | Effect |
 | --- | --- |
-| `--run` | Runs the `run:` steps of the workflows that run on pushes and pull requests, in order, and records the evidence when all pass. Setup actions, dependency installs, side effects, a hosted runner's own setup (deletions outside the checkout, Docker prunes, setup run with `sudo`, OS package installs, `playwright install`, `git config --global`, Linux-only system setup such as `fc-cache`, `ldconfig`, or `locale-gen`, and `mkdir`, `cp`, `mv`, `ln`, `install`, `touch`, `tee`, or `rsync` writes and shell redirects (`>`, `>>`, `2>`, `&>`) into the home folder outside the checkout, unless the same pipeline runs a check, as `pytest \| tee ~/pytest.log` and `pytest > ~/pytest.log` do; a check that writes into a dotfile such as `~/.bashrc`, through `tee` or a redirect (also through a variable the step set, as in `LOG=~/.bashrc; pytest > $LOG`), that writes to a path this Mac cannot tell, such as a command's output (`LOG=$(echo ~/.bashrc); pytest > $LOG`) or a variable that `read` sets (a fresh `mktemp` path is known), or that pipes into any `sudo` command (`sudo tee`, `sudo dd of=`, `sudo cat`), blocks the evidence instead; a download written as root into a system folder stays setup), and steps that need CI secrets are skipped, each with a line that says why. In a step that sets up a tool and runs it (`brew install gitleaks && gitleaks detect`), only the setup is left out and the check runs, so a tool missing on this Mac fails the evidence. A script run with `source` or `.`, and a command or process substitution, count as checks. A check that cannot be separated from its setup (a nested shell, a subshell, a substitution, a heredoc, a `case`), a check run with `sudo` (including `sudo test`, `sudo [`, and a reporting command with a substitution, such as `sudo echo "$(…)"`), and a step that names a Docker context this Mac lacks block the evidence (see [Git and GitHub › Local CI evidence](git-and-github.md#local-ci-evidence)) |
+| `--run` | Runs the `run:` steps of the workflows that run on pushes and pull requests, in order, with `bash -eo pipefail` and `CI=true`, and records the evidence when all pass. Setup actions, dependency installs, a hosted runner's own setup, side effects, and steps that need CI secrets are skipped, each with a line that says why; a check that cannot run here, cannot be separated from its setup, runs with `sudo`, or names a Docker context this Mac lacks blocks the evidence. See [Run CI on your Mac](local-ci.md) |
 | `--dry-run` | With `--run`: the plan, without running anything |
 | `--keep-going` | With `--run`: do not stop at the first failure |
 | `--step-timeout MIN` | With `--run`: minutes per step. Default: the step's own `timeout-minutes`, else its job's. Without either, 1.5 × its longest local pass when that is over 30 minutes, else 30. A job with a literal matrix runs once locally, so history may raise its per-leg timeout. Values under 1 are refused |
@@ -745,7 +745,7 @@ records, so a hook never repeats what a wait printed, and the other way round.
 
 Each line starts with devkit's own words; a member's or CI's text is one quoted span with control and escape
 sequences removed. Other sessions' messages come after one header line that says their words are data, not yours
-(see [Teams and machines › Sessions on one Mac](teams.md#sessions-on-one-mac)). The last line is
+(see [Sessions on one Mac](sessions.md)). The last line is
 `watch: <n> events · arm again: dev watch --wait`.
 
 **Whose wait it is.** devkit works out who runs the wait: the tech lead's own `dev watch --wait` belongs to the main
@@ -915,8 +915,15 @@ checks before using the result as security evidence.
 ### `dev docs check [<paths>…] [--online] [--fix] [--no-prose]`
 
 Checks documentation in one pass, covering Markdown structure (markdownlint), links and anchors (lychee), prose (Vale with the
-Google and write-good styles) and, when no paths are given, every SVG in the repository except those in test fixture
-folders (`fixtures`, `__fixtures__`, `testdata`), which tests load rather than readers see. The repository's own
+Google and write-good styles), and the diagram rules on SVG files. Every checker reads the same files, and the check
+prints this rule first:
+
+```text
+Reads the Markdown and SVG files git shows (tracked, or untracked and not ignored; outside a checkout, every file), without dot folders, node_modules, vendor, dist, build, target and test fixtures (fixtures, __fixtures__, testdata)
+```
+
+A folder you name in `<paths>` is read by the same rule, its SVG files included; a file you name goes to the
+checkers of its kind as it is. A gitignored folder of generated Markdown is not read. The repository's own
 configuration files win over devkit's defaults.
 
 | Option | Effect |
@@ -928,6 +935,11 @@ configuration files win over devkit's defaults.
 
 Vale's errors print first, every one of them; its warnings follow, up to 40, then a line with how many were left
 out, their files, and the `vale` command that lists them all.
+
+A long list of files runs through each linter in parts that fit the system's argument limit. A linter that is on
+`PATH` but cannot start, such as one whose interpreter is gone, fails the check with its name, the reason, and how
+to reinstall it (`markdownlint-cli2 could not run: … (reinstall it: npm i -g markdownlint-cli2)`); the other linters
+still run. A linter that is not installed is a warning with its install command.
 
 ### `dev diagram render | check | new`
 
@@ -953,8 +965,8 @@ of `dev release` need GitHub (or a host listed in `gitx.github_hosts`).
 | `dev branch new <type>/<topic> [--ticket KEY] [--base REF]` | Fetches, then creates the branch from `origin/<default>` (or `--base`) and switches to it; uncommitted changes come along. The name is normalized: `feat/Invoice Export --ticket PROJ-142` → `feat/PROJ-142-invoice-export` |
 | `dev branch rename <type>/<topic> [--ticket KEY]` | Renames the current branch before its first push (or names a detached HEAD); refuses permanent branches and branches already on `origin` |
 | `dev branch ls [--offline] [--json]` | The branch map: every local branch, where it lives (local only, or local and its remote), ahead and behind its upstream and `origin/<default>`, the branch that has its commits (`merged into …`), its last backup or why it is not backed up, its embargo, worktree, PR (draft or ready, checks) and linked task. `--offline` uses the cached PR list; `--json` prints the rows (below) |
-| `dev branch clean [--apply] [--offline] [--json]` | The local branches that the merge test of `dev branch prune` finds merged (so also by squash or cherry-pick), or that are gone upstream with every commit on the remote; deleted only with `--apply` |
-| `dev branch prune [--apply] [--remote \| --local] [--offline] [--json]` | Every local and remote branch with its state: merged and how (its tip is in `origin/<default>`, its PR from this repository was merged, or every commit has an equivalent there), an open PR, not merged (commits ahead, age of the last commit), or protected. Fetches `origin` first and changes nothing else. `--apply` deletes the merged ones: the remote branch (with a lease on the listed commit), the local branch, and its worktree when that is clean. It never deletes the default or a permanent branch, the current branch or the main checkout's, a branch with an open PR, a remote branch whose open PRs it cannot read (GitHub unreachable, 1,000 or more open, or another host), an embargoed branch, a worktree that has uncommitted changes, is locked, belongs to the Codex app, or has a live session, a branch created in the last 24 hours with no commit of its own, or a branch with commits the default branch lacks. Each deletion is audited as `branch.pruned` with how it was merged. `--remote` or `--local` limits it to one side; `--offline` skips the fetch and GitHub and keeps remote branches. `--apply` without `--local` or `--offline` also deletes on `origin`, which cannot be undone from there. Exits with `1` when a deletion failed. See [Git and GitHub › Close merged branches](git-and-github.md#close-merged-branches) |
+| `dev branch clean [--apply] [--offline] [--json]` | The local branches that the merge test of `dev branch prune` finds merged (so also by squash or cherry-pick), or that are gone upstream with every commit on the remote; deleted only with `--apply`. It keeps the default and permanent branches and a long-lived branch the delivery policy names, with the reason (`a long-lived branch the delivery policy's release_flow names`) |
+| `dev branch prune [--apply] [--remote \| --local] [--offline] [--json]` | Every local and remote branch with its state: merged and how (its tip is in `origin/<default>`, its PR from this repository was merged, or every commit has an equivalent there), an open PR, not merged (commits ahead, age of the last commit), or protected. Fetches `origin` first and changes nothing else. `--apply` deletes the merged ones: the remote branch (with a lease on the listed commit), the local branch, and its worktree when that is clean. It never deletes the default or a permanent branch, a long-lived branch the delivery policy's `branch_model` or `release_flow` names as a step of its own or in backticks (the row names the field), the current branch or the main checkout's, a branch with an open PR, a remote branch whose open PRs it cannot read (GitHub unreachable, 1,000 or more open, or another host), an embargoed branch, a worktree that has uncommitted changes, is locked, belongs to the Codex app, or has a live session, a branch created in the last 24 hours with no commit of its own, or a branch with commits the default branch lacks. Each deletion is audited as `branch.pruned` with how it was merged. `--remote` or `--local` limits it to one side; `--offline` skips the fetch and GitHub and keeps remote branches. `--apply` without `--local` or `--offline` also deletes on `origin`, which cannot be undone from there. Exits with `1` when a deletion failed. See [Git and GitHub › Close merged branches](git-and-github.md#close-merged-branches) |
 | `dev branch embargo <branch> --why "…" [--until "<step or date>"]` | Keeps the branch off the remote in devkit's own commands: `dev backup`, `dev sync`, and `dev push` never push it, nor a branch that holds any of its commits. A raw `git push` does not check it. Stored in the `embargo:` list of the handoff note's metadata (with who and when), so every machine sees it; audited as `git.embargo`. The record also keeps the branch's tips (`commits:`, updated by every backup run), so the embargo holds its commits after the branch is merged into another and deleted. Every branch view shows it. Without a branch, lists the embargoes (`--json` too) |
 | `dev branch embargo --lift <branch>` | Ends the embargo; the next backup may push the branch and the branches that carry its commits. It runs for whoever calls it, and records who lifted it and when |
 
@@ -1105,7 +1117,7 @@ a fresh fetch, that `origin` has nothing you lack, no WIP or fixup commits, a fi
 | `dev pr view [n] [--body] [--json]` | One-line state: branches, checks, review, conflicts, size, author, age, address |
 | `dev pr ls [--all] [--all-projects [--offline]] [--json]` | Your open PRs and those waiting for your review; `--all` adds the others; `--all-projects` covers every project |
 | `dev pr checks [n] [--watch [--fail-fast] [--interval S] [--timeout MIN]] [--lines N] [--json]` | Pass, fail, and pending counts; each failing job with its trimmed log (25 lines), or, for a job that never started, its check run's annotation and the next action. Exits with `0` (passed), `1` (failed), or `8` (pending). When every check was skipped (a draft's run skips the jobs with the draft gate), it reports no checks yet and exits with `8`, never passed. `--watch` waits and prints only the result; it also waits up to two minutes for the real run after `dev pr ready` |
-| `dev pr merge [n] [--squash \| --merge \| --rebase] [--auto] [--keep-branch] [--dry-run]` | Merges when the checks passed and the reviews allow it, with the repository's method (checks that were all skipped have not passed: it waits for the real run); a squash commit gets the PR title and its "What and why"; then deletes the remote branch and, when the merge test finds it merged, the local branch with its clean worktree (or switches to the default branch and updates it), and marks the open work items linked to the merged branch as done (`merged in PR #<n> (<short sha>)` in their changelog; the output names them). `--auto` lets GitHub merge once the checks and reviews the base branch requires pass, which can be before every job ends, and closes no item until then. With checks still running, `--auto` is allowed only when GitHub's merge state is `BLOCKED` (something on GitHub holds the merge until they pass); otherwise it is refused, because GitHub could merge before they end. A repository that does not allow auto-merge is refused too. A PR that can merge now (its checks passed and nothing on GitHub holds it) gets a plain merge, with its cleanup. After `gh` returns, devkit reads the PR again: merged, it does the cleanup; waiting, it says so; neither, it exits with `1` |
+| `dev pr merge [n] [--squash \| --merge \| --rebase] [--auto] [--keep-branch] [--dry-run]` | Merges when the checks passed and the reviews allow it, with the repository's method (checks that were all skipped have not passed: it waits for the real run); a squash commit gets the PR title and its "What and why"; then deletes the remote branch (and says it did only once `origin` no longer has it: `remote branch not deleted yet` after an auto-merge GitHub completed at once) and, when the merge test finds it merged, the local branch with its clean worktree (or switches to the default branch and updates it); a long-lived branch (the default and permanent branches, and any branch the delivery policy's `branch_model` or `release_flow` names) stays here and on GitHub; and marks the open work items linked to the merged branch as done (`merged in PR #<n> (<short sha>)` in their changelog; the output names them). `--auto` lets GitHub merge once the checks and reviews the base branch requires pass, which can be before every job ends, and closes no item until then. With checks still running, `--auto` is allowed only when GitHub's merge state is `BLOCKED` (something on GitHub holds the merge until they pass); otherwise it is refused, because GitHub could merge before they end. A repository that does not allow auto-merge is refused too. A PR that can merge now (its checks passed and nothing on GitHub holds it) gets a plain merge, with its cleanup. After `gh` returns, devkit reads the PR again: merged, it does the cleanup; waiting, it says so; neither, it exits with `1` |
 | `dev pr ready [n] [--ci-passed] [--lang L]` | Marks a draft ready after checking its title and required sections. Marking ready starts the one CI run, so it needs local CI evidence for the PR's head, for any PR. For the current branch's PR, the head must be your HEAD, and `--ci-passed` can attest the evidence. For another branch's PR, the head must be in this checkout and have its own evidence (`git switch <branch>`, `dev ci --run`); `--ci-passed` does not count for it |
 | `dev pr comment [n] -m "…" \| --body-file F` | Comments on a PR |
 | `dev pr review [n] --approve \| --request-changes \| --comment [-m "…"]` | Reviews a PR; `--request-changes` and `--comment` need a message |
@@ -1146,7 +1158,7 @@ ends, also after a failure, so another agent session on this Mac cannot release,
 default branch meanwhile. A claim its own session already held stays as it was. When another session holds the claim,
 it exits with `3`, names the holder, and says how to break a stale claim
 (`dev session release release:<project> --why "…"`); `--dry-run` and your own terminal only warn. See
-[Teams and machines › Sessions on one Mac](teams.md#sessions-on-one-mac).
+[Sessions on one Mac](sessions.md).
 
 ### `dev issue ls | view | create`
 
@@ -1271,6 +1283,7 @@ do, and exits 1 having written nothing; a usage error exits 2.
 | `dev visual report` | The audit's HTML report in the local store (`--open` opens it), or `--md` for a pull request |
 | `dev visual share` | Copies the pictures a finding or audit uses into the handoff repository as WebP: 400 KB each, 8 MB an audit |
 | `dev visual ls` | The project's audits: their open findings by severity, and the signals not triaged yet |
+| `dev visual scrub` | Names each Mac in older visual records by its machine id, never its hostname: a dry run until `--apply`; `--all` covers every project the handoff repository holds visual records of. See [Visual diagnosis › Older records that name a Mac by its hostname](visual-diagnosis.md#older-records-that-name-a-mac-by-its-hostname) |
 
 Every option, by command:
 
@@ -1333,6 +1346,7 @@ dev visual compare <VC-before> <VC-after>
 dev visual report [VA-…] [--md] [--open]
 dev visual share <VF-…|VA-…>
 dev visual ls [--json]
+dev visual scrub [--apply] [--all]
 ```
 
 A finding's `--selector` names an element of the capture's description: its own selector or locator, as
@@ -1552,12 +1566,16 @@ release, and handoff change (see [Teams and machines › Near-real-time sync](te
 What fills your disk, why, and what you can safely free. For each project on this Mac (a footer counts the portfolio
 projects that are not): the main checkout, managed worktrees, Claude Code and Codex worktrees, and copies outside the
 layout (flagged `!`), each with its size, branch or PR state, changes, last activity, and its largest ignored folders
-by kind (build output, dependencies, caches), found by measuring. Then Colima (its disk on the Mac, what Docker holds,
-and the free space macOS has not got back), agent data and caches with whether each is safe to clear, and a plan to
-free space, ranked by the space each item frees, with its safety, its risk, and its command. Nothing is deleted.
+by kind (build output, dependencies, caches), found by measuring. Then Colima, one line per profile (its status, its
+disk on the Mac, and, for a running profile, what its virtual machine uses and the free space macOS has not got
+back), what Docker holds, agent data and caches with whether each is safe to clear, and a plan to free space, ranked
+by the space each item frees, with its safety, its risk, and its command. Only running profiles count as space to
+return to macOS. A stopped profile other than `default` is a `check first` item with the
+`colima delete -p <profile> --data` command to run yourself. Nothing is deleted.
 
 The measurement is cached with its time and shown in under 2 seconds; it is taken again when it is older than 12
-hours. What it measures and what is safe to delete are in [Disk use](disk.md).
+hours, or when it dates from before devkit measured each Colima profile. What it measures and what is safe to delete are in
+[Disk use](disk.md).
 
 | Option | Effect |
 | --- | --- |
@@ -1754,7 +1772,7 @@ extension](agents.md#the-devkit-extension)).
 | Command | Effect |
 | --- | --- |
 | `dev desktop status [--json]` | The installed version, whether it is enabled, since when, the **devkit folder** setting, and whether its launcher finds your devkit checkout |
-| `dev desktop pack [--no-validate]` | Builds the bundle in `dist/desktop/devkit-<version>.mcpb` and validates it with the `mcpb` CLI; `--no-validate` skips that check (no `npx` download). `dev install --only desktop` packs it and opens it in Claude Desktop |
+| `dev desktop pack [--no-validate]` | Builds the bundle `devkit-<version>.mcpb` (in `dist/desktop/` of a checkout; from the pinned copy, which is read-only, in `~/.local/share/devkit/desktop/`) and validates it with the `mcpb` CLI; `--no-validate` skips that check (no `npx` download). `dev install --only desktop` packs it and opens it in Claude Desktop |
 
 ### `dev mcp`
 
@@ -1836,16 +1854,28 @@ For each extension, shows what upstream has now against its pin, and the compare
 `claude plugin marketplace update` keeps. Agents may run it.
 
 ```text
-$ dev ext outdated --agent claude
-impeccable  skill  claude  414603bf → 687bc381  https://github.com/pbakaus/impeccable/compare/414603bf…687bc381
-42 up to date
-4 could not be checked: frontend-design (claude): the claude-plugins-official marketplace copy gives no version …
+$ dev ext outdated --agent codex
+50 up to date (6 kept current by Codex)
+sites (codex plugin) is withdrawn from OpenAI's catalog: dev ext remove plugin:codex:sites@openai-curated-remote --why "withdrawn from OpenAI's catalog"
 ```
 
 A skill compares its pinned commit with the default branch and counts only the files in its own folder: a repository
-that moved elsewhere leaves the skill up to date. An entry whose upstream could not be reached is listed as could not
-be checked, with the reason, never as up to date, and the command exits with `1`. A remote MCP server shows its host,
-with nothing to pin. With a `<name>`, it also prints the number of commits, the files changed, and a license change.
+that moved elsewhere leaves the skill up to date. A plugin inside the `claude-plugins-official` marketplace without a
+version of its own there (frontend-design, commit-commands, claude-md-management, claude-security) is read from its
+own `plugin.json`. A Codex plugin from OpenAI's remote catalog is kept current by Codex itself: it counts as up to
+date at Codex's own version, and the count says how many are. A remote MCP server shows its host, with nothing to
+pin. With a `<name>`, it also prints the number of commits, the files changed, and a license change.
+
+| Status | Means | Exit |
+| --- | --- | --- |
+| Outdated | Upstream moved past the pin: one line with both versions and the compare link | `0` |
+| Up to date | The pin is current, or Codex keeps the plugin current | `0` |
+| Not comparable | Nothing to compare by design, with the reason, such as a marketplace entry without a version, a local marketplace, or a plugin not installed in Codex | `0` |
+| Could not be checked | Its upstream could not be reached, with the reason; never listed as up to date | `1` |
+| Off its default branch | The pinned commit is not on its repository's default branch | `1` |
+| Withdrawn | OpenAI took the plugin out of its catalog: the line gives the `dev ext remove` command | `1` |
+
+The command exits with `1` only for what needs you, and with `2` when the catalog cannot be read.
 
 ### `dev ext update <name> [--to <ref>] --why "…" [--agent claude|codex] [--apply]`
 

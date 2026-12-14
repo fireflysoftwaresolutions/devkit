@@ -14,6 +14,8 @@ Mac:
 | Every project and initiative, one project's state, its tasks, a standup, a status report | `devkit_overview`, `devkit_project_status`, `devkit_tasks`, `devkit_standup`, `devkit_report` |
 | CI runs, the delivery policy, unfinished work, which tests a change can break, a pipeline audit | `devkit_ci_status`, `devkit_delivery_policy`, `devkit_stubs`, `devkit_test_plan`, `devkit_ci_audit` |
 | The crew: who does and approves each kind of work, who works now, and the decisions waiting for you | `devkit_crew` |
+| One crew message, page by page, without acknowledging it | `devkit_message_read` |
+| What devkit kept of a project's latest agent session, to pick it up in a new chat: the run, the crew working now, what waits for you | `devkit_resume` |
 | devkit's rules for agents, whole or one section (for example the status block, or how the tech lead routes work) | `devkit_rules` |
 | Who works on what, the setup's health, the audit trail, the scheduled jobs, lessons learned | `devkit_team`, `devkit_doctor`, `devkit_audit`, `devkit_jobs`, `devkit_lessons` |
 | Add a task, or start, finish, block, unblock, or release one | `devkit_task_add`, `devkit_task_update` |

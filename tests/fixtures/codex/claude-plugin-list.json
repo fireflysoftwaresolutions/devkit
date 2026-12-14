@@ -1,0 +1,24 @@
+[
+ {
+  "id": "devkit@firefly-devkit",
+  "version": "26.11.28",
+  "scope": "user",
+  "enabled": true,
+  "installPath": "/Users/devuser/.claude/plugins/cache/firefly-devkit/devkit/26.11.28",
+  "readFromFolder": "/Users/devuser/.local/share/devkit/releases/26.11.28-4d9b3c0/plugin",
+  "folderVersion": "26.11.28",
+  "installedAt": "2026-11-24T22:51:29.394Z",
+  "lastUpdated": "2026-11-24T22:51:29.394Z",
+  "projectEnabled": false
+ },
+ {
+  "id": "frontend-design@claude-plugins-official",
+  "version": "1.1.1",
+  "scope": "user",
+  "enabled": true,
+  "installPath": "/Users/devuser/.claude/plugins/cache/claude-plugins-official/frontend-design/1.1.1",
+  "installedAt": "2026-11-06T03:17:16.198Z",
+  "lastUpdated": "2026-11-06T03:17:16.198Z",
+  "projectEnabled": false
+ }
+]

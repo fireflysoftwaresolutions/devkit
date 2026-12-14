@@ -65,17 +65,17 @@ jobs:
       # weeks before it was pinned. Vale's archive must match its release checksum; npm installs markdownlint-cli2
       # without running any package's install scripts. dev ci --run skips these steps and uses the linters installed
       # on this Mac.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
       - name: Install the docs linters
         env:
-          VALE_VERSION: "3.26.0"
+          VALE_VERSION: "3.29.0"
         run: |
-          build=macOS_arm64 sum=a6c3370f53bad93086c6b85f3163676e44e08049d69743afdcc13f3aab5b7482
+          build=macOS_arm64 sum=62b0eb911aa9255ad4520afa5284d0b8a27f11eea5ffe40390a1eaaca9baab73
           if [ "$(uname -m)" = x86_64 ]; then
-            build=macOS_64-bit sum=df42b317be6ece6a6a70d06b952deec581d047046eb93ea4632f58da56a86ff9
+            build=macOS_64-bit sum=5c983d634074ea0a7a9b40e6450dff1035f2b406a3f79b130ec4cddd8ff14675
           fi
           tools="$RUNNER_TEMP/docs-linters"
           mkdir -p "$tools/bin"
@@ -83,7 +83,7 @@ jobs:
             "https://github.com/errata-ai/vale/releases/download/v${VALE_VERSION}/vale_${VALE_VERSION}_${build}.tar.gz"
           echo "$sum  $tools/vale.tar.gz" | shasum -a 256 -c -
           tar -xzf "$tools/vale.tar.gz" -C "$tools/bin" vale
-          npm install --global --prefix="$tools" --ignore-scripts --no-audit --no-fund markdownlint-cli2@0.24.0
+          npm install --global --prefix="$tools" --ignore-scripts --no-audit --no-fund markdownlint-cli2@0.24.2
           "$tools/bin/vale" --version
           npm ls --global --prefix "$tools" markdownlint-cli2
           echo "$tools/bin" >> "$GITHUB_PATH"
@@ -144,11 +144,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Dependencies (osv-scanner)
-        run: docker run --rm -v "$PWD:/src" -w /src ghcr.io/google/osv-scanner:v2.7.0@sha256:4f3b7e2c64b9d38a5febc5a7e4a3dfef1d1362f726dea7a2ef4762b46469fcd0 scan source -r --allow-no-lockfiles .
+        run: docker run --rm -v "$PWD:/src" -w /src ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde scan source -r --allow-no-lockfiles .
       - name: Filesystem and IaC (trivy)
         run: >-
-          docker run --rm -v "$PWD:/src" -w /src ghcr.io/aquasecurity/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+          docker run --rm -v "$PWD:/src" -w /src ghcr.io/aquasecurity/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
           fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1
           --skip-dirs node_modules --skip-dirs .venv .
       - name: Workflows (zizmor)
-        run: docker run --rm -v "$PWD:/src" -w /src ghcr.io/zizmorcore/zizmor:1.31.1@sha256:42d409dbb851d4c5d35a058cf042b828bea1e3f2884378c526eb0974780e18d9 --offline --min-severity medium .github/workflows
+        run: docker run --rm -v "$PWD:/src" -w /src ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 --offline --min-severity medium .github/workflows
