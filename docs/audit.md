@@ -383,8 +383,8 @@ falls under `dev` (change, info), `dev.release` is release and notice, `crew.gat
 Severities run `info`, `notice`, `warning`, `critical`. An outcome of `failed` or `blocked` raises a record to at
 least `warning`, and a tampered result raises it to `critical`.
 
-Agent sessions on this Mac that talk to each other (see [Teams and machines › Sessions on one
-Mac](teams.md#sessions-on-one-mac)) write `peer.*` records. Each keeps the kind of message (`ref.kind`), the sessions
+Agent sessions on this Mac that talk to each other (see [Sessions on one
+Mac](sessions.md)) write `peer.*` records. Each keeps the kind of message (`ref.kind`), the sessions
 it went to (`ref.recipients`), and the claimed resource (`ref.resource`), never the text:
 
 | Action | Category and severity | Records |

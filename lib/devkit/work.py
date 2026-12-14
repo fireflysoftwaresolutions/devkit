@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import time
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -891,6 +892,41 @@ def push_failed_file() -> Path:
 # the developer drops the held copy (deletes it), after putting the repaired change back if they want it.
 
 _POLICY_FILE = re.compile(r"policy/[^/]+\.json")
+# The policy folder under any letter case: macOS opens policy/audit.json from Policy/audit.json or policy/AUDIT.json,
+# so a file git tracks under another spelling is the team policy on every case-insensitive Mac. git's icase magic
+# folds ASCII letters, which is every letter of "policy".
+_POLICY_DIR = ":(icase)policy"
+
+
+def _folded(rel: str) -> str:
+    """`rel` as a case-insensitive Mac compares it: composed, then case-folded (str.casefold)."""
+    return unicodedata.normalize("NFC", rel).casefold()
+
+
+def _is_policy(rel: str) -> bool:
+    """Is `rel` a team policy file (policy/<name>.json) under any letter case?"""
+    return bool(_POLICY_FILE.fullmatch(_folded(rel)))
+
+
+def _policy_name(rel: str) -> str:
+    """The name a Mac loads the team policy file `rel` as (audit.json for policy/AUDIT.json): what
+    audit.publishable_text checks it as."""
+    return Path(_folded(rel)).name
+
+
+def _policy_problem(root: Path, rel: str) -> str:
+    """audit.publishable_policy for the team policy file `rel` at `root`, checked as the name a Mac loads it as."""
+    from . import audit
+    src = root / rel
+    if Path(rel).name == _policy_name(rel):
+        return audit.publishable_policy(src)
+    try:
+        if not src.exists():
+            return ""
+        data = src.read_bytes()
+    except OSError:
+        return "cannot be read"
+    return audit.publishable_text(_policy_name(rel), data)
 
 
 def held_policy_dir() -> Path:
@@ -898,8 +934,9 @@ def held_policy_dir() -> Path:
 
 
 def _changed_policies(root: Path) -> list:
-    """The team policy files (policy/<name>.json) changed in the repository at `root` and not committed yet."""
-    parts = core.gitout(root, "status", "--porcelain", "-z", "--untracked-files=all", "--", "policy").split("\0")
+    """The team policy files (policy/<name>.json, under any letter case) changed in the repository at `root` and not
+    committed yet."""
+    parts = core.gitout(root, "status", "--porcelain", "-z", "--untracked-files=all", "--", _POLICY_DIR).split("\0")
     out, i = [], 0
     while i < len(parts):
         entry, i = parts[i], i + 1
@@ -907,7 +944,7 @@ def _changed_policies(root: Path) -> list:
             continue
         if "R" in entry[:2] or "C" in entry[:2]:  # a rename or copy names its source next
             i += 1
-        if _POLICY_FILE.fullmatch(entry[3:]):
+        if _is_policy(entry[3:]):
             out.append(entry[3:])
     return out
 
@@ -991,9 +1028,9 @@ def hold_broken_policies(root: Path, paths=None) -> list:
     -> [(path, reason, held copy, or None when it could not be moved)]."""
     from . import audit
     out, stuck, problems = [], {}, {}
-    for rel in [p for p in paths if _POLICY_FILE.fullmatch(p)] if paths is not None else _changed_policies(root):
-        src = root / rel
-        why = audit.publishable_policy(src)
+    for rel in [p for p in paths if _is_policy(p)] if paths is not None else _changed_policies(root):
+        src, name = root / rel, _policy_name(rel)
+        why = _policy_problem(root, rel)
         if not why:
             continue
         literal = f":(literal){rel}"
@@ -1001,7 +1038,7 @@ def hold_broken_policies(root: Path, paths=None) -> list:
         staged_text = _blob(root, f":{rel}") if staged else None  # None too for a staged deletion
         deleted = staged and bool(core.gitout(root, "diff", "--cached", "--name-only", "--no-renames",
                                               "--diff-filter=D", "--", literal))
-        keep_index = staged_text is not None and not audit.publishable_text(Path(rel).name, staged_text)
+        keep_index = staged_text is not None and not audit.publishable_text(name, staged_text)
         saved = problem = None
         try:
             saved = _held_copy(rel)
@@ -1019,7 +1056,7 @@ def hold_broken_policies(root: Path, paths=None) -> list:
             if staged_text is not None and not keep_index:  # staged and broken too: held as well, once
                 with contextlib.suppress(OSError):
                     if saved.read_bytes() != staged_text:
-                        _hold_text(rel, staged_text, audit.publishable_text(Path(rel).name, staged_text))
+                        _hold_text(rel, staged_text, audit.publishable_text(name, staged_text))
             if deleted:  # the deletion the developer staged stays staged, and the file goes
                 rc, drop = 0, True
             elif keep_index:  # the working copy back to the staged version
@@ -1036,7 +1073,7 @@ def hold_broken_policies(root: Path, paths=None) -> list:
                 except OSError:  # a folder this Mac cannot write: the file stays, as a restore that failed
                     rc = 1
             if rc == 0 and not drop and src.exists():  # git put the repository's version back: broken too?
-                theirs = audit.publishable_policy(src)
+                theirs = _policy_problem(root, rel)
             if rc != 0 or drop and src.exists():  # git could not put the file back
                 problem = "git could not restore the repository's version"
                 with contextlib.suppress(OSError):
@@ -1047,7 +1084,7 @@ def hold_broken_policies(root: Path, paths=None) -> list:
                     saved.with_suffix(".why").unlink(missing_ok=True)
         if problem is not None:
             unstaged = _blob(root, f":{rel}")
-            if unstaged is not None and audit.publishable_text(Path(rel).name, unstaged) and \
+            if unstaged is not None and audit.publishable_text(name, unstaged) and \
                     core.git(root, "diff", "--cached", "--quiet", "--", literal)[0] == 1:
                 core.git(root, "reset", "-q", "--", literal)  # never committed from the index either
             stuck[rel], problems[rel] = why, problem
@@ -1112,7 +1149,7 @@ def held_policy_line() -> str:
 
     def theirs(rel: str) -> str:  # the repository's own version is broken too (an older Mac pushed it)
         f = HANDOFF / rel
-        why = audit.publishable_policy(f) if _POLICY_FILE.fullmatch(rel) and f.is_file() else ""
+        why = _policy_problem(HANDOFF, rel) if _is_policy(rel) and f.is_file() else ""
         return f", and the handoff repository's version cannot be loaded either: it {why}" if why else ""
     each = "; ".join(f"{h['path']}{' ' + h['why'] if h['why'] else ''} (held {h['time']}: {core.tilde(h['saved'])})"
                      f"{theirs(h['path'])}" for h in held[:5])
@@ -1603,9 +1640,10 @@ POLICY_REFUSED = "refused to push: "
 
 
 def unpublishable_commits(root: Path) -> list:
-    """The team policy files (policy/<name>.json) that a commit of this Mac not pushed yet (@{u}..HEAD; every commit
-    when there is no upstream) changes to a version no Mac could load (audit.publishable_text): committed by a raw git
-    commit, an import, or an older devkit whose push failed, they never went through hold_broken_policies. Every such
+    """The team policy files (policy/<name>.json, under any letter case: _is_policy) that a commit of this Mac not
+    pushed yet (@{u}..HEAD; every commit when there is no upstream) changes to a version no Mac could load
+    (audit.publishable_text, for the name a Mac loads it as): committed by a raw git commit, an import, or an older
+    devkit whose push failed, they never went through hold_broken_policies. Every such
     commit counts, not only HEAD's version: a repair on top still publishes the broken text in the history. A merge
     counts for what it changes itself (git's combined diff), so a broken file the remote already has publishes
     nothing new. A deletion publishes nothing broken. One git log reads the policy paths each commit changed, then
@@ -1617,13 +1655,14 @@ def unpublishable_commits(root: Path) -> list:
     has_upstream = core.git(root, "rev-parse", "-q", "--verify", "@{u}")[0] == 0
     rc, log, _ = core.git(root, "log", "-z", "--reverse", "--format=%x01%h", "--name-only", "--no-renames",
                           "--full-history", "--diff-merges=combined", "@{u}..HEAD" if has_upstream else "HEAD",
-                          "--", "policy", timeout=120)
+                          "--", _POLICY_DIR, timeout=120)
     if rc != 0 and core.git(root, "rev-parse", "-q", "--verify", "HEAD")[0] == 0:
         return [("policy", "git log failed", "")]
     out, sha, seen = [], "", set()
     # -z ends every commit id and every name with NUL, which no path can hold. A field is a commit when it begins with
-    # \x01 and a name when it begins with "policy" (git names only the paths under the pathspec), so a name that holds
-    # \x01 or copies a commit id stays a name; any other field is output this check cannot read.
+    # \x01 and a name when it begins with "policy" under any letter case (git names only the paths under the
+    # pathspec, which folds the case as macOS does), so a name that holds \x01 or copies a commit id stays a name; any
+    # other field is output this check cannot read.
     for field in log.split("\0"):
         field = field.lstrip("\n")
         if not field:
@@ -1633,15 +1672,15 @@ def unpublishable_commits(root: Path) -> list:
             if not _SHORT_SHA.fullmatch(sha):
                 return [("policy", "git log gave a commit id that cannot be read", "")]
             continue
-        if not sha or not (field == "policy" or field.startswith("policy/")):
+        if not sha or not (_folded(field) == "policy" or _folded(field).startswith("policy/")):
             return [("policy", "git log gave a line that is no commit and no policy file", "")]
-        if not _POLICY_FILE.fullmatch(field) or (sha, field) in seen:
+        if not _is_policy(field) or (sha, field) in seen:
             continue
         seen.add((sha, field))
         data = _blob(root, f"{sha}:{field}")
         if data is None and core.git(root, "cat-file", "-e", f"{sha}:{field}")[0] == 0:
             return [("policy", f"{field} at commit {sha} could not be read", "")]  # there, but not read
-        why = audit.publishable_text(Path(field).name, data) if data is not None else ""
+        why = audit.publishable_text(_policy_name(field), data) if data is not None else ""
         if why:
             out.append((field, why, sha))
     return out

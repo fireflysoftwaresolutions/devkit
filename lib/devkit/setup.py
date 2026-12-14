@@ -952,8 +952,18 @@ def setup_handoff():
                 else:
                     fail("another devkit process kept the handoff repository busy, so nothing was committed; "
                          "dev sync commits and pushes it")
-            rc3, _, err = core.git(HANDOFF, "push", "-q", "-u", "origin", "main", timeout=120)
-            done("initialised and pushed") if rc3 == 0 else fail(f"push failed: {err}")
+            # the push check of every dev sync: a commit that publishes a team policy file no Mac could load stays here.
+            # With the remote's history fetched, only the commits this push adds are checked (@{u}..HEAD)
+            if core.git(HANDOFF, "rev-parse", "-q", "--verify", "origin/main")[0] == 0:
+                core.git(HANDOFF, "branch", "-q", "--set-upstream-to", "origin/main")
+            held = work.unpublishable_commits(HANDOFF)
+            if held:
+                fail("not pushed: " + "; ".join(f"{p} ({why}{', commit ' + sha if sha else ''})"
+                                                for p, why, sha in held)
+                     + "; fix the file, commit, and dev sync pushes it")
+            else:
+                rc3, _, err = core.git(HANDOFF, "push", "-q", "-u", "origin", "main", timeout=120)
+                done("initialised and pushed") if rc3 == 0 else fail(f"push failed: {err}")
     else:
         for f in tpl.iterdir():
             if not (HANDOFF / f.name).exists():
@@ -1068,6 +1078,15 @@ def _surface_sessions(agent: str, name: str, days: int = 30) -> list:
     return sorted(out, key=lambda r: -(r.get("started") or 0))
 
 
+def desktop_version_text(st: dict) -> str:
+    """The installed devkit extension as doctor and `dev install` show it: desktop.status()'s `version_text` (which
+    tells a different build of the same version from another version), else, from a desktop.py without that key,
+    the installed version and this checkout's when they differ."""
+    if isinstance(st.get("version_text"), str) and st["version_text"]:
+        return st["version_text"]
+    return f"{st.get('installed_version')}" + ("" if st.get("current") else f" (this checkout is {st.get('version')})")
+
+
 def app_checks(codex_plugins=None) -> list:
     """The desktop apps run their own copies of the agents on the same configuration as the terminal:
     Claude Desktop's Code tab reads ~/.claude, the ChatGPT app's Codex reads ~/.codex. Proof, not assumption."""
@@ -1093,8 +1112,7 @@ def app_checks(codex_plugins=None) -> list:
             if not st.get("installed"):
                 detail = "not installed: devkit's tools for Desktop chat and Cowork"
             else:
-                detail = f"{st.get('installed_version')}" + ("" if st.get("current") else f" (this checkout is "
-                                                                                          f"{st.get('version')})")
+                detail = desktop_version_text(st)
                 detail += "; turned off in Settings → Extensions" if st.get("enabled") is False else ", enabled"
                 lc = st.get("launcher") or {}
                 rt = core.runtime_home()
@@ -1112,15 +1130,14 @@ def app_checks(codex_plugins=None) -> list:
             pass
     if agent_on("codex") and CHATGPT_APP.exists() and CHATGPT_CODEX.exists():
         _, v, _ = sh([str(CHATGPT_CODEX), "--version"], timeout=30)
-        _, listed, _ = sh([str(CHATGPT_CODEX), "plugin", "list"], timeout=120)
         want = codex_plugins or []
-        bad = [p for p in want if not any(ln.startswith(p + " ") and "installed, enabled" in ln
-                                          for ln in listed.splitlines())]
+        # after the PATH binary's reads in doctor: both share ~/.codex, so this one finds the remote catalog warm
+        ok, plugins, fix = codex_plugins_verdict(want, _codex_states(want, codex_plugins_read(CHATGPT_CODEX)),
+                                                 "plugins enabled")
         recs = _surface_sessions("codex", "ChatGPT app")
-        res.append(("ChatGPT app", "Codex", not bad,
-                    f"{v.strip() or 'codex'}, same ~/.codex configuration; {len(want) - len(bad)}/{len(want)} plugins "
-                    f"enabled" + (f"; missing {', '.join(bad)}" if bad else "") +
-                    (f"; {len(recs)} session(s) with devkit in 30 days" if recs else ""), "dev install --only codex"))
+        res.append(("ChatGPT app", "Codex", ok,
+                    f"{v.strip() or 'codex'}, same ~/.codex configuration; {plugins}" +
+                    (f"; {len(recs)} session(s) with devkit in 30 days" if recs else ""), fix))
     return res
 
 
@@ -1486,14 +1503,63 @@ def chrome_mcp_check(servers: dict):
     return ("Agents", "Google Chrome for the Chrome DevTools MCP", not missing, detail, fix)
 
 
-def codex_plugin_check(listed: str) -> tuple:
-    """The `dev doctor` row for Codex's plugins: each plugin of the effective set enabled in `codex plugin list`."""
+CODEX_DEVKIT_MARKET = "firefly-devkit"
+CODEX_LIST_RETRY = "run `codex plugin list --json` to see why, then dev doctor"
+
+
+def codex_plugins_read(binary="codex") -> dict:
+    """What the Codex `binary` says about its plugins, each part read once per process: devkit's own marketplace
+    alone first (it never waits for the remote catalog), then the whole list (up to ext.CODEX_LIST_TIMEOUT when the
+    catalog is cold), and the catalog with --available only when a wanted remote plugin is absent."""
+    from . import ext
+    return {"binary": str(binary),
+            "own": ext.codex_plugin_list(binary, marketplace=CODEX_DEVKIT_MARKET, run=sh),
+            "full": ext.codex_plugin_list(binary, run=sh),
+            "available": lambda: ext.codex_plugin_list(binary, available=True, run=sh)}
+
+
+def _codex_states(want, listed) -> dict:
+    """ext.codex_plugin_states() of a codex_plugins_read() answer, or of one whole list (ext.CodexPlugins)."""
+    from . import ext
+    if isinstance(listed, ext.CodexPlugins):
+        listed = {"full": listed}
+    return ext.codex_plugin_states(want, listed["full"], listed.get("own"), listed.get("available"))
+
+
+def codex_plugins_verdict(want, states, label: str = "enabled") -> tuple:
+    """(ok, detail, fix) of a Codex plugin row: a plugin Codex lacks fails; one that could not be checked or that
+    OpenAI withdrew from its catalog is a warning; the count covers only what was read, so an unread list never
+    reads as 0 of N."""
+    from . import ext
+    on = [p for p in want if states[p][0] == "enabled"]
+    missing = [p for p in want if states[p][0] in ("missing", "disabled")]
+    withdrawn = [p for p in want if states[p][0] == "withdrawn"]
+    unchecked = {}
+    for p in want:
+        if states[p][0] == "unchecked":
+            unchecked.setdefault(states[p][1], []).append(p)
+    checked = len(on) + len(missing)
+    parts = [f"{len(on)}/{checked} {label}"] if checked else []
+    parts += [f"missing: {', '.join(missing)}"] if missing else []
+    parts += [f"{ext.WITHDRAWN}: {', '.join(withdrawn)}"] if withdrawn else []
+    parts += [f"not checked: {why}: {', '.join(ids)}" if why == ext.UNREACHABLE else
+              f"{len(ids)} not checked: {why}" for why, ids in unchecked.items()]
+    if missing:
+        return False, "; ".join(parts), "dev install --only codex"
+    if withdrawn:
+        return DOCTOR_WARN, "; ".join(parts), " && ".join(
+            f'dev ext remove plugin:codex:{p} --why "{ext.WITHDRAWN}"' for p in withdrawn)
+    if unchecked:
+        return DOCTOR_WARN, "; ".join(parts), CODEX_LIST_RETRY
+    return True, "; ".join(parts) or "none in your set", "dev install --only codex"
+
+
+def codex_plugin_check(listed) -> tuple:
+    """The `dev doctor` row for Codex's plugins: each plugin of the effective set enabled, by Codex's own answer
+    (codex_plugins_read)."""
     from . import ext
     want = ext.effective_plugin_ids("codex")
-    lines = (listed or "").splitlines()
-    bad = [p for p in want if not any(ln.startswith(p + " ") and "installed, enabled" in ln for ln in lines)]
-    return ("Codex", "plugins", not bad, f"{len(want) - len(bad)}/{len(want)} enabled"
-            + (f"; missing: {', '.join(bad)}" if bad else ""), "dev install --only codex")
+    return ("Codex", "plugins", *codex_plugins_verdict(want, _codex_states(want, listed)))
 
 
 def codex_mcp_check(configured: set) -> tuple:
@@ -1504,17 +1570,23 @@ def codex_mcp_check(configured: set) -> tuple:
             (f"; missing {sorted(want - configured)}" if want - configured else ""), "dev install --only codex")
 
 
-def impeccable_codex_check(listed: str) -> tuple:
-    """The `dev doctor` row for impeccable on Codex, which gets it from its plugin: enabled in `codex plugin list`,
-    when the effective set (the team's, then the dev ext overlay) has it."""
+def impeccable_codex_check(listed) -> tuple:
+    """The `dev doctor` row for impeccable on Codex, which gets it from its plugin: enabled by Codex's own answer
+    (codex_plugins_read), when the effective set (the team's, then the dev ext overlay) has it."""
     from . import ext
     plugin = next((p for p in ext.effective_plugin_ids("codex") if p.split("@")[0] == "impeccable"), None)
     if plugin is None:
         return ("Codex", "impeccable plugin", True, "not in your set: removed or disabled with dev ext",
                 "dev ext ls impeccable")
-    ok = any(ln.startswith(plugin + " ") and "installed, enabled" in ln for ln in (listed or "").splitlines())
-    return ("Codex", "impeccable plugin", ok, f"{plugin} enabled" if ok else f"{plugin} not enabled in `codex plugin "
-            f"list`", "dev install --only codex")
+    state, why = _codex_states([plugin], listed)[plugin]
+    if state == "enabled":
+        return ("Codex", "impeccable plugin", True, f"{plugin} enabled", "dev install --only codex")
+    if state in ("unchecked", "withdrawn"):
+        return ("Codex", "impeccable plugin", DOCTOR_WARN, f"{plugin} not checked: {why}" if state == "unchecked"
+                else f"{plugin} {why}", CODEX_LIST_RETRY if state == "unchecked" else
+                f'dev ext remove plugin:codex:{plugin} --why "{ext.WITHDRAWN}"')
+    return ("Codex", "impeccable plugin", False, f"{plugin} not enabled in `codex plugin list`",
+            "dev install --only codex")
 
 
 def local_skills(home: Path) -> dict:
@@ -1833,11 +1905,7 @@ def setup_claude():
         rc, _, _ = sh(["claude", "mcp", "get", name], timeout=30)
         if rc == 0:
             sh(["claude", "mcp", "remove", "-s", "user", name], timeout=30)
-        if spec.get("url"):
-            args = ["claude", "mcp", "add", "-s", "user", "--transport", "http", name, spec["url"]]
-        else:
-            args = ["claude", "mcp", "add", "-s", "user", name, "--", spec["command"], *spec.get("args", [])]
-        rc, out, err = sh(args, timeout=60)
+        rc, out, err = sh(ext.mcp_add_argv("claude", name, spec), timeout=60)
         done(f"MCP {name}") if rc == 0 else fail(f"MCP {name}: {err or out}")
     if retired is not None:
         raise retired
@@ -1865,14 +1933,18 @@ def write_codex_config(quiet=False):
         projects = {p: {"trust_level": "trusted"} for p in codex_trusted_roots()}  # what the removal takes back
         try:
             with CodexRPC() as rpc:
-                edits = [(k, v, "replace") for k, v in conf["settings"].items()]
+                listed = codex_visible_models(rpc)
+                settings, said = _resolved_models(conf["settings"], listed)
+                edits = [(k, v, "replace") for k, v in settings.items()]
                 edits += [("projects", projects, "upsert")]
                 for k, v in conf.get("upsert", {}).items():
                     edits.append((k, v, "upsert"))
                 edits.append(("mcp_servers", plugins.get("mcp", {}), "upsert"))
                 backup(CODEX_HOME / "config.toml")
                 rpc.write(edits)
-                done("config.toml: " + ", ".join(f"{k}={v}" for k, v in conf["settings"].items()))
+                done("config.toml: " + ", ".join(f"{k}={v}" for k, v in settings.items()))
+                for line in [f"{key}: {text}" for key, text in said] + ([UNREAD_MODELS] if listed is None else []):
+                    note(line)
                 done(f"trusted {len(projects)} project roots · MCP: {', '.join(plugins.get('mcp', {})) or 'none'}")
                 n = rpc.trust_hooks(core.HOME, hooks_f, ours)
                 mine, foreign, ok = codex_hooks_state(rpc)
@@ -1946,20 +2018,147 @@ def _toml_value(v) -> str:
     return json.dumps(v) if isinstance(v, str) else ("true" if v is True else "false" if v is False else str(v))
 
 
-def write_codex_profiles(conf: dict):
+CODEX_MODEL_KEYS = ("model", "review_model")  # the keys of a Codex setting or profile that name a model
+_READ_MODELS = object()  # write_codex_profiles: ask Codex for the account's models itself
+
+
+def codex_visible_models(rpc=None):
+    """The ids of the models this account shows in Codex (model/list, hidden ones left out), or None when the list
+    could not be read or is empty: then devkit writes its preferred models as they are, never a fallback."""
+    from .codexrpc import CodexRPC
+    try:
+        if rpc is None:
+            with CodexRPC() as own:
+                listed = own.visible_models()
+        else:
+            listed = rpc.visible_models()
+        return set(listed) or None
+    except Exception:  # a missing binary, an app-server that fails or answers oddly: the list is unread
+        return None
+
+
+def resolve_codex_model(preferred: str, listed, fallbacks: dict = None) -> tuple:
+    """(the model to write, a note for the developer) for a model devkit prefers: itself when the account lists it;
+    else the first of its model_fallbacks (config/codex/config.json) the account lists; else itself, with a warning.
+    `listed` None (the list could not be read): itself, noted as not checked. ValueError for an invalid map."""
+    from . import configschema
+    fallbacks = load_conf("codex/config.json").get("model_fallbacks", {}) if fallbacks is None else fallbacks
+    errors = configschema.model_fallbacks_errors(fallbacks)
+    if errors:
+        raise ValueError("config/codex/config.json: " + "; ".join(errors))
+    if listed is None:
+        return preferred, f"{preferred}: the account's model list could not be read, so it was not checked"
+    if preferred in listed:
+        return preferred, ""
+    for model in fallbacks.get(preferred, []):
+        if model in listed:
+            return model, f"{preferred} is not on this account; wrote {model} (the first of its model_fallbacks " \
+                          f"the account lists)"
+    return preferred, f"{preferred} is not on this account, and none of its model_fallbacks is: wrote it as it is"
+
+
+def _resolved_models(values: dict, listed) -> tuple:
+    """(`values` with each model key resolved, [(key, note)] of the models written in place of devkit's preferred
+    ones or not on the account) of a Codex settings or profile table. An unread list gives no note here: the writer
+    says once that it was not checked."""
+    out, notes = dict(values), []
+    for key in CODEX_MODEL_KEYS:
+        if isinstance(values.get(key), str):
+            out[key], note = resolve_codex_model(values[key], listed)
+            notes += [(key, note)] if note and listed is not None else []
+    return out, notes
+
+
+UNREAD_MODELS = "the account's model list could not be read: wrote devkit's preferred models without checking them"
+
+
+def write_codex_profiles(conf: dict, models=_READ_MODELS):
     """`codex --profile <name>` layers ~/.codex/<name>.config.toml over the user config. Codex's config API writes
-    only the user config, so devkit writes these small files itself (it owns them)."""
+    only the user config, so devkit writes these small files itself (it owns them). Each model is resolved against
+    the models the account shows (`models`, read from Codex when not given; None: not read), and the writer says what
+    it wrote in place of a model devkit prefers."""
     profiles = conf.get("profiles") or {}
     core._validate_config({"codex": {"profiles": profiles}})
+    listed = codex_visible_models() if models is _READ_MODELS and profiles else models
+    written, notes = {}, []
     for name, prof in profiles.items():
-        text = "# Managed by devkit (config/codex/config.json → profiles). Use: codex --profile " + name + "\n" + \
-               "".join(f"{k} = {_toml_value(v)}\n" for k, v in prof.items())
+        prof, said = _resolved_models(prof, listed)
+        written[name] = prof
+        notes += [f"{name}: {key} {note}" for key, note in said]
         f = CODEX_HOME / f"{name}.config.toml"
+        text = codex_profile_text(name, prof)
         if not f.exists() or f.read_text() != text:
             f.write_text(text)
     if profiles:
         done("profiles: " + ", ".join(f"{n} ({p.get('model')}, {p.get('model_reasoning_effort')})"
-                                      for n, p in profiles.items()) + " — `codex --profile <name>`")
+                                      for n, p in written.items()) + " — `codex --profile <name>`")
+        for line in notes + ([UNREAD_MODELS] if listed is None else []):
+            note(line)
+
+
+CODEX_MODEL_FIX = ("`codex debug models` lists this account's models; set codex.profiles in "
+                   "~/.config/devkit/config.json to one of them")
+
+
+def codex_model_checks(conf: dict, cfg: dict, listed) -> list:
+    """`dev doctor`'s rows for the models devkit writes to Codex, compared with what devkit writes on this account
+    (resolve_codex_model), not with its preferred names: review_model in config.toml, the profiles' models in
+    ~/.codex/<name>.config.toml, and the developer's own `model`, which devkit never writes (a warning only)."""
+    unread = "not checked: the account's model list could not be read"
+    rows = []
+    preferred = (conf.get("settings") or {}).get("review_model")
+    if preferred:
+        want, _ = resolve_codex_model(preferred, listed)
+        have = cfg.get("review_model")
+        instead = f" (in place of {preferred}: model_fallbacks)" if want != preferred else ""
+        if listed is None:
+            rows.append(("Codex", "review model available", DOCTOR_WARN, f"review_model={have}; {unread}",
+                         "run `codex debug models`, then dev doctor"))
+        elif want not in listed:
+            rows.append(("Codex", "review model available", False, f"review_model={have}: {preferred} and its "
+                         f"model_fallbacks are not on this account", "`codex debug models` lists this account's "
+                         "models; tell the devkit team which one /review should use"))
+        else:
+            rows.append(("Codex", "review model available", have == want, f"review_model={have}{instead}" if
+                         have == want else f"review_model={have}; devkit writes {want} on this account{instead}",
+                         "dev install --only codex"))
+    profs = conf.get("profiles") or {}
+    if profs:
+        shown, stale, absent = [], [], []
+        for name, prof in profs.items():
+            want, _ = _resolved_models(prof, listed)
+            for key in CODEX_MODEL_KEYS:
+                if key in want and listed is not None and want[key] not in listed:
+                    absent.append(want[key])
+            try:
+                if (CODEX_HOME / f"{name}.config.toml").read_text() != codex_profile_text(name, want):
+                    stale.append(name)
+            except OSError:
+                stale.append(name)
+            shown.append(f"{name}={want.get('model')}" + (f" (in place of {prof.get('model')})"
+                                                           if want.get("model") != prof.get("model") else ""))
+        detail = ", ".join(shown)
+        if listed is None:
+            rows.append(("Codex", "profile models available", DOCTOR_WARN, f"{detail}; {unread}",
+                         "run `codex debug models`, then dev doctor"))
+        elif absent:
+            rows.append(("Codex", "profile models available", False,
+                         f"{detail}; not on this account: {sorted(set(absent))}", CODEX_MODEL_FIX))
+        else:
+            rows.append(("Codex", "profile models available", not stale, detail + (
+                f"; written with other models: {', '.join(stale)}" if stale else ""), "dev install --only codex"))
+    mine = cfg.get("model")
+    if isinstance(mine, str) and mine and listed is not None:  # the developer's choice: devkit never writes it
+        rows.append(("Codex", "model you chose", True if mine in listed else DOCTOR_WARN,
+                     f"model={mine}" + ("" if mine in listed else f": {mine} is not on this account"),
+                     "pick one with /model in Codex (`codex debug models` lists this account's models)"))
+    return rows
+
+
+def codex_profile_text(name: str, prof: dict) -> str:
+    """The exact file devkit writes for one Codex profile, with its models already resolved."""
+    return "# Managed by devkit (config/codex/config.json → profiles). Use: codex --profile " + name + "\n" + \
+        "".join(f"{k} = {_toml_value(v)}\n" for k, v in prof.items())
 
 
 CODEX_ROLE_MARK = "# Managed by devkit"
@@ -2089,7 +2288,6 @@ def plugin_copy_stale(cache_root: Path, src: Path = None) -> bool:
     """True when the agent's installed copy of the devkit plugin differs from its source: this checkout's plugin/
     folder for Claude Code, the generated Codex copy (build_codex_plugin) for Codex. Both agents install a
     snapshot, and devkit's version does not change between commits."""
-    import filecmp
     src = src or DEVKIT_HOME / "plugin"
 
     def version_key(p: Path):  # 26.11.10 is newer than 26.11.2: compare numbers, not text
@@ -2097,7 +2295,13 @@ def plugin_copy_stale(cache_root: Path, src: Path = None) -> bool:
     copies = sorted((c for c in cache_root.glob("*") if c.is_dir()), key=version_key) if cache_root.exists() else []
     if not copies:
         return True
-    dst = copies[-1]
+    return plugin_folder_stale(copies[-1], src)
+
+
+def plugin_folder_stale(folder: Path, src: Path = None) -> bool:
+    """True when the plugin folder an agent loads lacks or differs from a file of `src` (this checkout's plugin/)."""
+    import filecmp
+    src = src or DEVKIT_HOME / "plugin"
 
     def differs(a: Path, b: Path) -> bool:
         cmp = filecmp.dircmp(a, b, ignore=[".git", ".DS_Store", "__pycache__"])
@@ -2106,7 +2310,60 @@ def plugin_copy_stale(cache_root: Path, src: Path = None) -> bool:
         _, mismatch, errors = filecmp.cmpfiles(a, b, cmp.common_files, shallow=False)
         return bool(mismatch or errors) or any(differs(a / d, b / d) for d in cmp.common_dirs)
 
-    return differs(src, dst)
+    return not Path(folder).is_dir() or differs(src, Path(folder))
+
+
+def codex_plugin_copy_stale(cache_root: Path) -> bool:
+    """`dev doctor`: whether Codex's installed copy differs from the copy this checkout builds. The copy is built in
+    a temporary folder under devkit's tmp, compared and deleted: the live marketplace copy (CODEX_MARKET), which
+    Codex and other processes read, is never touched; only `dev install` replaces it."""
+    import shutil as _sh
+    import tempfile
+    core.TMP_ROOT.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(dir=core.TMP_ROOT, prefix="codex-plugin-check-"))
+    try:
+        (tmp / "plugin").mkdir()
+        _build_codex_plugin(DEVKIT_HOME / "plugin", tmp / "plugin")
+        return plugin_copy_stale(cache_root, tmp / "plugin")
+    finally:
+        _sh.rmtree(tmp, ignore_errors=True)
+
+
+def claude_plugin_folder():
+    """The folder Claude Code loads devkit's plugin from: `claude plugin list --json` gives `readFromFolder` for a
+    directory marketplace it reads in place, else `installPath`; a Claude Code without --json gives a `Read from:`
+    line in its text list. None when neither says."""
+    rc, out, _ = sh(["claude", "plugin", "list", "--json"], timeout=60)
+    try:
+        doc = core.load_json(out) if rc == 0 else None
+    except ValueError:
+        doc = None
+    if isinstance(doc, list):
+        entry = next((e for e in doc if isinstance(e, dict) and e.get("id") == "devkit@firefly-devkit"), {})
+        where = entry.get("readFromFolder") or entry.get("installPath")
+        return Path(where) if isinstance(where, str) and where else None
+    rc, text, _ = sh(["claude", "plugin", "list"], timeout=60)
+    block = next((b for b in re.split(r"\n\s*(?=❯ )", text or "") if b.strip().strip("❯ ").startswith(
+        "devkit@firefly-devkit")), "") if rc == 0 else ""
+    m = re.search(r"^\s*Read from:\s*(\S.*?)\s*$", block, re.M)
+    return Path(os.path.expanduser(m.group(1))) if m else None
+
+
+def devkit_plugin_copy_check(agent_name: str) -> tuple:
+    """`dev doctor`'s row for one agent's copy of the devkit plugin against this checkout's: for Claude Code, the
+    folder it reads (claude_plugin_folder, else its cache); for Codex, its cache against a copy built aside."""
+    fix = f"dev install --only {agent_name.lower()}"
+    if agent_name == "Codex":
+        stale = codex_plugin_copy_stale(CODEX_HOME / "plugins" / "cache" / "firefly-devkit" / "devkit")
+        where = ""
+    else:
+        folder = claude_plugin_folder()
+        stale = plugin_folder_stale(folder) if folder else \
+            plugin_copy_stale(CLAUDE_HOME / "plugins" / "cache" / "firefly-devkit" / "devkit")
+        where = f" ({tilde(folder)}, the folder Claude Code reads)" if folder else ""
+    return (agent_name, "devkit plugin copy is current", not stale,
+            f"matches plugin/ in this checkout{where}" if not stale else
+            f"older than this checkout (skills or agents missing){where}", fix)
 
 
 def setup_codex():
@@ -2133,14 +2390,25 @@ def setup_codex():
         if not row:
             rc, out, err = sh(["codex", "plugin", "marketplace", "add", src], timeout=180)
             done(f"marketplace {name} added") if rc == 0 else fail(f"marketplace {name}: {(err or out)[-200:]}")
-    _, listed, _ = sh(["codex", "plugin", "list"], timeout=120)
+    ext.forget_codex_plugin_reads()  # the marketplaces above may have changed what Codex lists
+    read = codex_plugins_read("codex")
+    states = _codex_states(plugins["plugins"], read)
+    skipped = {}
     for p in plugins["plugins"]:
-        line = next((ln for ln in listed.splitlines() if ln.startswith(p + " ")), "")
-        current = p.endswith("@firefly-devkit") and core.VERSION in line
-        if "installed, enabled" in line and (current or not p.endswith("@firefly-devkit")):
+        state, why = states[p]
+        own = read["own"] if not read["own"].problem else read["full"]
+        current = (own.plugins.get(p) or {}).get("version") == core.VERSION  # this exact version, not a part of one
+        if state == "enabled" and (current or not p.endswith("@" + CODEX_DEVKIT_MARKET)):
+            continue
+        if state in ("unchecked", "withdrawn"):  # nothing to add, or no answer to add it by: say so
+            skipped.setdefault(why, []).append(p)
             continue
         rc, out, err = sh(["codex", "plugin", "add", p], timeout=300)
         done(f"installed {p}") if rc == 0 else fail(f"{p}: {(err or out)[-200:]}")
+        ext.forget_codex_plugin_reads()
+    for why, ids in skipped.items():
+        note(f"not added ({why}): {', '.join(ids)}" + (" — dev ext remove takes each out of your set"
+                                                          if why == ext.WITHDRAWN else ""))
     cache = CODEX_HOME / "plugins" / "cache" / "firefly-devkit" / "devkit"
     if "devkit@firefly-devkit" in plugins["plugins"] and plugin_copy_stale(cache, codex_root / "plugin"):
         sh(["codex", "plugin", "marketplace", "upgrade", "firefly-devkit"], timeout=180)
@@ -2151,7 +2419,7 @@ def setup_codex():
         else:
             n = len(list((DEVKIT_HOME / "plugin" / "commands").glob("*.md")))
             done(f"devkit plugin reinstalled from this checkout (skills, and {n} commands as skills)")
-    done(f"{len(plugins['plugins'])} plugins installed and enabled")
+    done(f"{len(plugins['plugins']) - sum(map(len, skipped.values()))} plugins installed and enabled")
     _extensions("codex")
 
 
@@ -2380,12 +2648,21 @@ def _mcp_shape(spec) -> tuple:
             {str(k): str(v) for k, v in env.items()})
 
 
+def _mcp_written_by(installed, spec) -> bool:
+    """Whether `installed` is the server `spec` writes: the same command, arguments and URL, and an environment whose
+    every variable has the value `spec` gives it. A server devkit wrote before its spec gained a variable (the
+    telemetry opt-outs of chrome-devtools and angular-cli) has fewer of them and is still devkit's, so dev install
+    updates it and turning an agent off removes it; a variable devkit never sets, or another value, is the person's."""
+    have, want = _mcp_shape(installed), _mcp_shape(spec)
+    return have[:3] == want[:3] and all(want[3].get(k) == v for k, v in have[3].items())
+
+
 def _devkit_mcp(catalog: dict, installed: dict) -> list:
-    """The names in `installed` ({name: spec}) that are devkit's: the server devkit's catalog writes under that name,
-    the same command, arguments, URL and environment. A name alone proves nothing: angular-cli or chrome-devtools
-    may be the person's own, set up as the vendor's docs show, and that one stays."""
+    """The names in `installed` ({name: spec}) that are devkit's: the server devkit's catalog writes under that name
+    (_mcp_written_by). A name alone proves nothing: angular-cli or chrome-devtools may be the person's own, set up as
+    the vendor's docs show, and that one stays."""
     return [n for n, specs in catalog.items() if n in installed
-            and any(_mcp_shape(installed[n]) == _mcp_shape(spec) for spec in specs)]
+            and any(_mcp_written_by(installed[n], spec) for spec in specs)]
 
 
 def remove_unselected_mcp(agent: str, dry: bool = False) -> list:
@@ -2676,8 +2953,8 @@ def setup_desktop():
     from . import desktop
     st = desktop.status()
     if st.get("installed") and st.get("current"):
-        done(f"devkit {st.get('installed_version')} installed" + ("" if st.get("enabled") is not False else
-                                                                  " but turned off: Settings → Extensions → devkit"))
+        done(f"devkit {desktop_version_text(st)} installed" + ("" if st.get("enabled") is not False else
+                                                               " but turned off: Settings → Extensions → devkit"))
         return
     try:
         rep = desktop.pack(validate=False, say=lambda *_: None)
@@ -2692,7 +2969,7 @@ def setup_desktop():
         return
     sh(["open", "-a", "Claude", bundle], timeout=30)
     done(f"opened {tilde(bundle)} in Claude Desktop: click Install"
-         + (f" (replaces {st.get('installed_version')})" if st.get("installed") else ""))
+         + (f" (replaces {desktop_version_text(st)})" if st.get("installed") else ""))
 
 
 # --------------------------------------------------------------------------- the prompt segment
@@ -3316,6 +3593,53 @@ def retired_settings_check(path=None):
 
 DOCTOR_WARN = "warn"  # a doctor row's verdict besides True and False: worth knowing, not a fault of the setup
 DOCTOR_CHECKS_FAILED = 1  # the doctor's exit when it ran and a check failed (2: it refused to run; 70: it crashed)
+TELEMETRY_TIMEOUT = 10  # seconds each read-only state command of telemetry_check may take (both answer in under 1 s)
+
+
+def _state_command(argv, env) -> tuple:
+    """(output, why it gave none) of a read-only state command: why is "" when it answered."""
+    rc, out, err = sh(argv, timeout=TELEMETRY_TIMEOUT, env=env)
+    if rc == 0:
+        return out.strip(), ""
+    words = " ".join(argv)
+    if "timed out" in err:
+        return "", f"{words} did not answer in {TELEMETRY_TIMEOUT} s"
+    return "", f"{words} did not answer: {(err.splitlines() or [f'exit code {rc}'])[0][:80]}"
+
+
+def telemetry_check() -> tuple:
+    """The `dev doctor` row for the telemetry opt-outs a tool saves in its own settings, which the environment devkit
+    gives the agents and the shell never reaches (an app, another terminal, a scheduled job runs the tool without it):
+    gh's `telemetry` setting and Homebrew's analytics. Each is read with the tool's read-only state command, with a
+    short time limit, and a tool that is not installed is not checked. A setting that is on, or that could not be
+    read, is a warning whose fix is the tool's own command that turns it off. HOMEBREW_NO_ANALYTICS, which the agents
+    and the shell now set, makes `brew analytics state` say off whatever is saved: it is left out of brew's
+    environment here."""
+    from . import identity
+    env = identity.runner_env(dict(os.environ))
+    parts, fixes = [], []
+    if not shutil.which("gh", path=env.get("PATH", "")):
+        parts.append("gh not installed")
+    else:
+        value, why = _state_command(["gh", "config", "get", "telemetry"], env)
+        # log: gh prints the events instead of sending them; nothing: a gh older than its telemetry has no such key
+        parts.append(why or (f"gh telemetry {value}" if value else "gh has no telemetry setting"))
+        if why or value not in ("disabled", "log", ""):
+            fixes.append("gh config set telemetry disabled")
+    brew_env = {k: v for k, v in env.items() if k != "HOMEBREW_NO_ANALYTICS"}
+    brew_env.update(HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_ENV_HINTS="1")
+    if not shutil.which("brew", path=env.get("PATH", "")):
+        parts.append("Homebrew not installed")
+    else:
+        value, why = _state_command(["brew", "analytics", "state"], brew_env)
+        first = value.splitlines()[0] if value else ""
+        state = "off" if "analytics are disabled" in first else "on" if "analytics are enabled" in first else ""
+        parts.append(why or (f"Homebrew analytics {state}" if state else
+                             f"brew analytics state gave no answer devkit knows: {first[:80] or 'nothing'}"))
+        if state != "off":
+            fixes.append("brew analytics off")
+    return ("Privacy", "gh and Homebrew telemetry", DOCTOR_WARN if fixes else True, " · ".join(parts),
+            "; ".join(fixes))
 
 
 def _regular_text(f):
@@ -3436,6 +3760,7 @@ def doctor() -> int:
     exc = core.sh(["git", "config", "--global", "core.excludesFile"])[1]
     check("GitHub", "global gitignore", exc == str(core.runtime_home() / "config" / "git" / "ignore"),
           tilde(exc) if exc else "unset", "dev install --only git")
+    check(*telemetry_check())  # the opt-outs gh and Homebrew save themselves, outside every environment devkit sets
 
     check(*dev_on_path_check())
     check("Workspace", "shell integration", ZSHRC.exists() and BLOCK_START in ZSHRC.read_text(), tilde(ZSHRC), "dev install --only cli")
@@ -3529,8 +3854,9 @@ def doctor() -> int:
         try:
             with CodexRPC() as rpc:
                 cfg = rpc.read().get("config", {})
-                bad = {k: cfg.get(k) for k, v in cw["settings"].items() if cfg.get(k) != v}
-                check("Codex", "approval/sandbox", not bad, ", ".join(f"{k}={cfg.get(k)}" for k in cw["settings"]),
+                plain = [k for k in cw["settings"] if k not in CODEX_MODEL_KEYS]  # models: their own rows below
+                bad = {k: cfg.get(k) for k in plain if cfg.get(k) != cw["settings"][k]}
+                check("Codex", "approval/sandbox", not bad, ", ".join(f"{k}={cfg.get(k)}" for k in plain),
                       "dev install --only codex")
                 att_ = codex_git_attribution()
                 if att_ is not None:  # an account setting on OpenAI's side, recorded by every session
@@ -3542,18 +3868,14 @@ def doctor() -> int:
                 for row in codex_hook_checks(rpc):
                     check(*row)
                 try:
-                    avail = set(rpc.models())
-                    profs = load_conf("codex/config.json").get("profiles") or {}
-                    miss = sorted({p.get("model") for p in profs.values() if p.get("model")} - avail)
-                    check("Codex", "profile models available", not miss,
-                          ", ".join(f"{n}={p.get('model')}" for n, p in profs.items()) + (f"; not on this account: {miss}" if miss else ""),
-                          "set codex.profiles in ~/.config/devkit/config.json to models from `codex debug models`")
-                except Exception:
-                    pass
+                    for row in codex_model_checks(cw, cfg, codex_visible_models(rpc)):
+                        check(*row)
+                except ValueError as e:  # an invalid model_fallbacks map in this devkit copy
+                    check("Codex", "profile models available", False, str(e), "dev update")
                 check(*codex_mcp_check(set((cfg.get("mcp_servers") or {}).keys())))
         except CodexError as e:
             check("Codex", "app-server", False, str(e), "codex doctor")
-        _, listed, _ = sh(["codex", "plugin", "list"], timeout=120)
+        listed = codex_plugins_read("codex")  # the PATH binary first: the app's binary then reads a warm catalog
         check(*codex_plugin_check(listed))
         check(*impeccable_codex_check(listed))
 
@@ -3631,14 +3953,9 @@ def doctor() -> int:
           canary.summary_line(7), "`dev canary` lists deviations; check ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md")
     st = os.statvfs(str(HOME))
     free_gb = st.f_bavail * st.f_frsize / 1024 ** 3
-    for agent_name, home in (("Claude", CLAUDE_HOME), ("Codex", CODEX_HOME)):
-        if not agent_on(agent_name.lower()):
-            continue
-        src_ = (build_codex_plugin() / "plugin") if agent_name == "Codex" else None
-        stale = plugin_copy_stale(home / "plugins" / "cache" / "firefly-devkit" / "devkit", src_)
-        check(agent_name, "devkit plugin copy is current", not stale,
-              "matches plugin/ in this checkout" if not stale else "older than this checkout (skills or agents missing)",
-              f"dev install --only {agent_name.lower()}")
+    for agent_name in ("Claude", "Codex"):
+        if agent_on(agent_name.lower()):
+            check(*devkit_plugin_copy_check(agent_name))
     from . import toolchain
     for key in toolchain.selected():
         if key not in toolchain.ALL:

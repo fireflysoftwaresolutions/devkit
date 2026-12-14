@@ -58,7 +58,8 @@ Third-party skills installed by devkit are fetched from their upstream repositor
   java-junit, documentation-writer, github-actions-hardening, dependabot, threat-model-analyst, spring-security,
   spring-observability.
 - Anthropic knowledge-work-plugins (https://github.com/anthropics/knowledge-work-plugins), Apache-2.0: architecture,
-  system-design, incident-response; Anthropic skills (https://github.com/anthropics/skills): doc-coauthoring.
+  system-design, incident-response; Anthropic skills (https://github.com/anthropics/skills): doc-coauthoring, which
+  states no licence at the pinned commit (no LICENSE.txt for the skill and no licence for the repository).
 - Supabase agent skills (https://github.com/supabase/agent-skills), MIT: supabase-postgres-best-practices (group postgres).
 - Grafana skills (https://github.com/grafana/skills), Apache-2.0: k6 (optional group load-testing).
 - PactFlow agent skills (https://github.com/pactflow/pactflow-agent-skills), MIT: pactflow (optional group contract-testing).

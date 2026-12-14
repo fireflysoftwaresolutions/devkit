@@ -583,7 +583,15 @@ records it in the audit trail when:
   ends when it starts: run it in the foreground;
 - the token belongs to another session or agent, or another shell uses it (`caller.foreign-session`,
   `caller.foreign-agent`, `caller.token-foreign-use`): run it in your own call;
-- the token and the lane variable, or the Codex thread, name different callers (`caller.conflict`).
+- the token and the lane variable, or the Codex thread, name different callers (`caller.conflict`);
+- devkit cannot tell which agent process runs the call (`caller.token-unpinned`): run it again as a command of its
+  own.
+
+The token names its caller only through the agent process the call runs under, which the PreToolUse hook finds in
+the call's parent processes. `ps` prints a process's arguments joined by spaces, and Claude Desktop's Code tab runs
+Claude Code from a path with a space in it (`~/Library/Application Support/Claude/…`), so devkit reads a program
+path with spaces whole when it names an executable file on disk. Before 26.12.0, devkit missed Claude Code there, and
+every state change in the Code tab, the tech lead's and each member's, was refused as `caller.token-unpinned`.
 
 These commands need the tech lead, so a member's call is refused for them:
 

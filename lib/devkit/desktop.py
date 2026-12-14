@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -182,24 +183,76 @@ def bypass_mode(base: Path = None):
     return False, f"off: turn on {BYPASS_SWITCH} in Claude Desktop"
 
 
+def _one_part(ext_id) -> bool:
+    """An extension id names one folder below Claude Desktop's: no separator, not `.` or `..`, never empty."""
+    return isinstance(ext_id, str) and ext_id not in ("", ".", "..") and not any(c in ext_id for c in "/\\\0")
+
+
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _sha256(path: Path):
+    """The SHA-256 of a file, read in chunks; None when it cannot be read."""
+    h = hashlib.sha256()
+    try:
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def _version_text(installed_version, build_matches, current, bundle: Path) -> str:
+    """The installed version as doctor and `dev install` show it: the version alone when it is current; the same
+    version from another build names this version's bundle; another version names this checkout's."""
+    shown = installed_version or (core.VERSION if build_matches else "an unknown version")
+    if current:
+        return shown
+    if build_matches is False and installed_version == core.VERSION:
+        return f"{shown}, a different build than {tilde(bundle)}"
+    return f"{shown} (this checkout is {core.VERSION})"
+
+
 def status(base: Path = None) -> dict:
-    """What Claude Desktop has installed, read from its settings folder (nothing is changed)."""
+    """What Claude Desktop has installed, read from its settings folder (nothing is changed). Both record shapes are
+    read: the older one keeps `version` and `manifest` in extensions-installations.json; Desktop 19's keeps only
+    `hash, id, installedAt, signatureInfo, source`, and the version is in Claude Extensions/<id>/manifest.json. Only
+    ids of the installations file that are one path component count. The installed build is current when its `hash`
+    equals the SHA-256 of this version's bundle (devkit-<version>.mcpb in dist_dir()), never another version's, and
+    by the version when either is missing."""
     base = Path(base or claude_dir())
-    exts = (core.read_json(base / "extensions-installations.json", {}) or {}).get("extensions") or {}
+    exts = _dict(_dict(core.read_json(base / "extensions-installations.json", {})).get("extensions"))
+    exts = {k: _dict(e) for k, e in exts.items() if _one_part(k)}
+
+    def unpacked(ext_id) -> dict:
+        return _dict(core.read_json(base / "Claude Extensions" / ext_id / "manifest.json", {}))
+
     ext_id = EXT_ID if EXT_ID in exts else next(
-        (k for k, e in exts.items() if ((e or {}).get("manifest") or {}).get("name") == "devkit"), None)
+        (k for k in sorted(exts) if "devkit" in (unpacked(k).get("name"), _dict(exts[k].get("manifest")).get("name"))),
+        None)
     ext = exts.get(ext_id) or {}
     settings = core.read_json(base / "Claude Extensions Settings" / f"{ext_id}.json", {}) if ext_id else {}
     settings = settings if isinstance(settings, dict) else {}
     home_setting = ((settings.get("userConfig") or {}).get("devkit_home") or "")
     dist = dist_dir()
     bundles = sorted(dist.glob("devkit-*.mcpb"), key=lambda p: p.stat().st_mtime) if dist.exists() else []
+    version = next((v for v in (unpacked(ext_id).get("version") if ext_id else None, ext.get("version"),
+                                _dict(ext.get("manifest")).get("version")) if isinstance(v, str) and v), None)
+    digest = ext.get("hash")
+    digest = digest.lower() if isinstance(digest, str) and re.fullmatch(r"[0-9a-fA-F]{64}", digest) else None
+    this_bundle = dist / f"devkit-{core.VERSION}.mcpb"
+    built = _sha256(this_bundle) if digest and this_bundle.is_file() else None
+    matches = (digest == built) if built else None
+    current = bool(ext_id) and (matches if matches is not None else version == core.VERSION)
     out = {"claude_desktop": base.exists(), "installed": bool(ext_id), "id": ext_id or EXT_ID,
-           "installed_version": ext.get("version"), "version": core.VERSION,
-           "current": bool(ext_id) and ext.get("version") == core.VERSION,
+           "installed_version": version, "version": core.VERSION, "current": current,
            "enabled": settings.get("isEnabled") if ext_id else None, "installed_at": ext.get("installedAt"),
            "signature": (ext.get("signatureInfo") or {}).get("status"), "devkit_home_setting": home_setting,
-           "bundle": str(bundles[-1]) if bundles else None, "launcher": None}
+           "bundle": str(bundles[-1]) if bundles else None, "launcher": None,
+           "installed_hash": digest, "build_matches": matches,
+           "version_text": _version_text(version, matches, current, this_bundle) if ext_id else None}
     launcher = base / "Claude Extensions" / (ext_id or EXT_ID) / "server" / "launcher.py"
     if ext_id and launcher.exists():
         rc, text, _ = core.sh([sys.executable, "-I", "-S", str(launcher), "--check"], timeout=15, input="",
@@ -220,10 +273,10 @@ def _print_status(s: dict):
         first = f"open {tilde(s['bundle'])}" if s["bundle"] else "build it with `dev desktop pack`, then open the .mcpb"
         print(ui.dim(f"  install: {first} (double-click) or drag it onto Claude Desktop → Settings → Extensions"))
         return
-    version = f"{ui.OK} {s['installed_version']}"
+    version = f"{ui.OK} {s['version_text']}"
     if not s["current"]:
         again = tilde(s["bundle"]) if s["bundle"] else "the bundle from `dev desktop pack`"
-        version = f"{ui.WARN} {s['installed_version']}  (this checkout is {s['version']}: install {again})"
+        version = f"{ui.WARN} {s['version_text']}: install {again}"
     print(ui.kv("installed", version, 12))
     enabled = {True: f"{ui.OK} yes", False: f"{ui.WARN} no (Settings → Extensions → devkit)"}.get(s["enabled"],
                                                                                               "unknown")

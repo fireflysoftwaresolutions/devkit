@@ -550,7 +550,9 @@ def split_commands(cmd: str, ops: bool = False, newline: str = ";", inputs: list
     "append" (`>>`, `&>>`) or "overwrite" (`<>`, which keeps what it does not write over). `depths`: a list that
     gets, for each segment, how many subshells deep it starts (`$(…)`, `<(…)`, `>(…)` and `( … )`; a brace group, a
     case arm and `$((…))` are no subshell), so a caller can keep the variables and the folder a subshell sets in it.
-    None of these lists changes the segments."""
+    Two subshells it does not count yet: the first command inside `<(…)` or `>(…)`, whose words join the command
+    around it and so its depth, and a brace group that is a pipeline element (`{ cd x; } | cat`), read at the depth
+    of the pipeline though the shell runs it in a subshell. None of these lists changes the segments."""
     try:
         line = _arith_words(_newlines_to_semicolons(cmd if stripped else strip_heredocs(cmd), newline))
         lex = shlex.shlex(line, posix=True, punctuation_chars=_PUNCT)

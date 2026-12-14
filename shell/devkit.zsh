@@ -28,6 +28,11 @@ export SUPERPOWERS_DISABLE_TELEMETRY=1
 # Security tools run by people and agents: no telemetry, no update checks.
 export TRIVY_DISABLE_TELEMETRY=true TRIVY_SKIP_VERSION_CHECK=true SEMGREP_SEND_METRICS=off
 export SYFT_CHECK_FOR_APP_UPDATE=false GRYPE_CHECK_FOR_APP_UPDATE=false CLAUDE_SECURITY_SCAN_TIP=off
+# The CLIs people and agents run: the cross-vendor DO_NOT_TRACK, the GitHub CLI's command events, Homebrew, the Azure
+# CLI, and the Google Cloud CLI send no usage data. Claude Code's own telemetry is the developer's choice: no
+# DISABLE_TELEMETRY here (docs/configuration.md, Data that leaves your Mac).
+export DO_NOT_TRACK=1 GH_TELEMETRY=0 HOMEBREW_NO_ANALYTICS=1
+export AZURE_CORE_COLLECT_TELEMETRY=false CLOUDSDK_CORE_DISABLE_USAGE_REPORTING=true
 
 # The zsh helpers that change how the shell behaves (fzf pickers and their keys) are on once the developer said yes
 # to `dev setup shell`, which writes this file (lib/devkit/completion.py, helpers_file).

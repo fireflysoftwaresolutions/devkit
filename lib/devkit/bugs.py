@@ -3832,25 +3832,138 @@ def _handler(event: str) -> str:
         return event.replace("-", "_")
 
 
+_MARKS = {}  # event -> the start mark this process wrote, for hook_session to name its session
+
+
 def hook_started(event: str, session: str) -> None:
     """Write this hook run's start mark (BUGS/hooks-running); hook_ended removes it. A mark left behind is a run the
     agent killed at its time limit, which stale_hooks records on a later run."""
     d = BUGS / "hooks-running"
     path = d / f"{event}.{os.getpid()}.{_hex(3)}.json"
-    if _create(path, json.dumps({"event": event, "session": session, "ts": time.time(), "pid": os.getpid()})):
-        _RUNNING[event] = path
+    mark = {"event": event, "session": session, "ts": time.time(), "pid": os.getpid()}
+    if _create(path, json.dumps(mark)):
+        _RUNNING[event], _MARKS[event] = path, mark
 
 
-def hook_ended(event: str, session: str) -> None:
-    """The run ended (with or without an error): its start mark goes, and the session ledger notes that the hook
-    ran, which is the evidence for a hook detour."""
+def hook_session(event: str, session: str) -> None:
+    """The running start mark of `event` names its session, once the hook has read it from its payload: a run then
+    killed at its limit is recorded for that session (stale_hooks). Rewritten whole: a temporary file renamed over
+    it."""
+    path, mark = _RUNNING.get(event), _MARKS.get(event)
+    if path is None or mark is None or not session or mark.get("session") == session:
+        return
+    mark = dict(mark, session=str(session)[:200])
+    tmp = path.with_name(f".{path.name}.{_hex(4)}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(mark))
+        os.replace(tmp, path)
+        _MARKS[event] = mark
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def hook_ended(event: str, session: str, agent: str = "", secs: float = None, run_bytes: int = None,
+               skipped=(), dropped=()) -> None:
+    """The run ended (with or without an error): its start mark goes, the session ledger notes that the hook
+    ran, which is the evidence for a hook detour, and with `secs` the run's time joins the hook times (HOOK_TIMES):
+    the agent, the size of the session's run file when the hook read it (`run_bytes`), the parts its budget
+    skipped (`skipped`) and the must-run work a busy lock still dropped (`dropped`, such as "bind")."""
     path = _RUNNING.pop(event, None)
+    _MARKS.pop(event, None)
     if path is not None:
         try:
             path.unlink()
         except FileNotFoundError:
             pass
     _ledger_write(session, {"hook": event})
+    if secs is not None:
+        rec = {"ts": round(time.time(), 3), "event": event, "agent": str(agent or "")[:40],
+               "session": str(session or "")[:200], "secs": round(max(0.0, float(secs)), 3)}
+        if run_bytes is not None:
+            rec["run_bytes"] = int(run_bytes)
+        if skipped:
+            rec["skipped"] = [str(x)[:40] for x in skipped][:12]
+        if dropped:
+            rec["dropped"] = [str(x)[:40] for x in dropped][:12]
+        _hook_time(rec)
+
+
+# How long each hook run takes, so `dev time` shows p50 and p95 per event and a slow event shows before the agent kills
+# it: STATE/timing/hooks/<YYYY-MM-DD>.jsonl, one line per run, beside the timing ledger (STATE/timing/<YYYY-MM>.jsonl),
+# whose readers parse every line and never look in this folder. Kept as long as that ledger keeps its records.
+HOOK_TIMES = core.STATE / "timing" / "hooks"
+HOOK_TIMES_DAYS = 92  # days the files stay: the timing ledger's three months (sleep.hygiene_plan)
+_DAY_FILE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _hook_time(rec: dict) -> None:
+    """Append one run's time to its day's file; the day's first run removes the files past HOOK_TIMES_DAYS."""
+    day = HOOK_TIMES / time.strftime("%Y-%m-%d.jsonl", time.localtime(rec["ts"]))
+    first = not day.exists()
+    if _append_line(day, rec) and first:
+        cut = time.strftime("%Y-%m-%d", time.localtime(rec["ts"] - HOOK_TIMES_DAYS * 86400))
+        for f in HOOK_TIMES.glob("*.jsonl"):
+            if _DAY_FILE.fullmatch(f.stem) and f.stem < cut:
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+
+
+def hook_times(days: int = 7, now: float = None) -> dict:
+    """{event: {runs, p50, p95, max, limit, skipped}} over the hook runs of the last `days` days, in seconds: p50 the
+    median, p95 by nearest rank; `limit` the event's time limit in the hook settings (None without one); `skipped` the
+    runs whose budget skipped bookkeeping."""
+    now = time.time() if now is None else now
+    since = now - days * 86400
+    first = time.strftime("%Y-%m-%d", time.localtime(since))
+    by = {}
+    for f in sorted(HOOK_TIMES.glob("*.jsonl")) if HOOK_TIMES.is_dir() else []:
+        if not _DAY_FILE.fullmatch(f.stem) or f.stem < first:
+            continue
+        try:
+            lines = f.read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                r = core.load_json(line)
+            except ValueError:
+                continue
+            if not isinstance(r, dict):
+                continue
+            secs, ts = r.get("secs"), r.get("ts")
+            if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (secs, ts)) or ts < since:
+                continue
+            e = by.setdefault(str(r.get("event") or "-")[:40], {"secs": [], "skipped": 0})
+            e["secs"].append(float(secs))
+            e["skipped"] += bool(r.get("skipped"))
+    limits = _hook_limits()
+    out = {}
+    for event, e in by.items():
+        v, n = sorted(e["secs"]), len(e["secs"])
+        median = v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
+        out[event] = {"runs": n, "p50": median, "p95": v[(95 * n + 99) // 100 - 1], "max": v[-1],
+                      "limit": limits.get(event), "skipped": e["skipped"]}
+    return out
+
+
+def hook_times_report(days: int = 7) -> str:
+    """`dev time`'s section on hooks: per event, its runs, p50, p95 and longest run over the last `days` days beside
+    its time limit, and how many runs skipped bookkeeping to keep to it. "" when no run is recorded."""
+    times = hook_times(days)
+    if not times:
+        return ""
+    from . import ui
+    rows = [[event, t["runs"], f"{t['p50']:.2f} s", f"{t['p95']:.2f} s", f"{t['max']:.2f} s",
+             f"{t['limit']:g} s" if t["limit"] else "-", t["skipped"] or ""] for event, t in sorted(times.items())]
+    return "\n".join((ui.section("Hooks (time per run)"),
+                      ui.table(rows, ["EVENT", "RUNS", "P50", "P95", "LONGEST", "LIMIT", "SKIPPED"])))
 
 
 HOOK_ALIVE_MAX = 86400  # a mark whose process still answers is a live run, unless it is a day old (a reused pid)

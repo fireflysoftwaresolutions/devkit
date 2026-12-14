@@ -219,7 +219,9 @@ project, for example `e2e/.auth/clerk.json`.
      and waits for a reviewer.
    - A finding from judgment, or one whose anchor was found by its old position only, waits for a reviewer, who sees
      the before and after crops side by side; a finding on a picture someone sent waits for a reviewer who looks at
-     the screen again. The reviewer accepts it with `dev visual verify VF-… --accept --why "…"`.
+     the screen again. When the picture before is on another Mac, the message asks the reviewer to look at the new
+     capture instead, since this Mac has no before to compare. The reviewer accepts it with
+     `dev visual verify VF-… --accept --why "…"`.
    - Changed regions outside the finding's anchor become new `changed-region` signals, numbered on the new capture.
      They are the regressions next to the fix: triage them like any other signal.
    - The findings that name this one as their `--root` are checked on the same new capture.
@@ -245,6 +247,10 @@ project, for example `e2e/.auth/clerk.json`.
    - the elements that moved, resized, appeared, or disappeared, the first 20 with their offset or size and their
      ids before and after;
    - the path of the difference picture, where the before picture is faded to gray and changed pixels are red.
+
+   When the picture before is not on this Mac, `compare` says nothing was compared and points to
+   `dev visual verify VF-…`, which captures the page again here and needs no picture before. A new capture of the
+   page as it is now never stands in for the picture before.
 
    An element is matched by its selector, then by its locator, with the same role on both sides. A change of 1 px is
    the rounding of the boxes. An element that moved by the same offset as its nearest matched ancestor is not
@@ -515,6 +521,39 @@ an open finding (`open`, `reopened`, `fixing`, or `fixed`) uses it: the picture 
 evidence captures, or of its verification capture, or its verification's difference picture. The tiles and marked
 copy of its capture go with it. A project whose records cannot all be read keeps every picture.
 
+### Older records that name a Mac by its hostname
+
+Records name the Mac that took them by its machine id (`m-…`), never by its hostname, which often names the person
+whose Mac it is. Records that an earlier devkit wrote still hold hostnames: an audit's and a capture's `by.host`, a
+capture's `image.where`, and the `host` of a history entry that `dev visual share` wrote. `dev visual scrub` takes
+them out:
+
+```bash
+dev visual scrub                    # the dry run for this project: what would change, and how each Mac is named
+dev visual scrub --all              # the dry run for every project with visual records
+dev visual scrub --apply --all      # write them
+```
+
+```text
+▸ fireflysoftwaresolutions/devkit: 88 records name a Mac by its hostname → this Mac (m-0000beef): 38 · the Mac of its session: 50 · no Mac: 0
+Nothing was written. Write it: dev visual scrub --apply -p fireflysoftwaresolutions/devkit
+```
+
+Each record then names a Mac by the first evidence that holds, in this order:
+
+1. **This Mac**, when the record is yours and this Mac carried that hostname when the record was written, or the
+   capture's picture is in this Mac's store.
+2. **The Mac of its session**, when the other records of the same agent session name one machine id. A shell's
+   session does not count, because process ids repeat across Macs.
+3. **No Mac**, otherwise: the hostname goes, and the record names no Mac.
+
+Only the Mac that took a record can name it by the first rule, and once `--apply` has written a record, no later
+scrub changes it. When more than one of your Macs took captures of a project, run the dry run on each and apply on the Mac
+that counts the most records under `this Mac`; records the others took then name their session's Mac or no Mac. A
+second run changes nothing. A record that another devkit command changes during the scrub keeps its hostname, and
+the command says to run it again; it exits with `1` then. The handoff repository syncs the records, and their
+history in git still holds the old text.
+
 ### The description and the marks
 
 Each web capture's description holds, besides its elements, the parts a reviewer reads first: the regions (the
@@ -584,7 +623,7 @@ runs, and a marker inside the text is printed escaped (`<\<`), so the block ends
 | `The page of VC-… lays out differently now: … Nothing was changed.` | The page changed since the capture, so new signals would not sit on its picture. Take a new capture: `dev visual capture --again VC-…` |
 | `"button.primary" matches 3 elements` | Use a selector that matches one element, or `--element E<n>` |
 | `Mark 14 is not on the marked copy` | Run `dev visual marks VC-…` again and cite a mark it shows |
-| `The description of VC-… is not on this Mac: it was taken on studio (m-0000beef).` · `The picture of VC-… is not on this Mac: …` | The capture was taken on the Mac the message names (its name as the dashboard shows it, with its machine id), or its files were pruned. Capture it again here: `dev visual capture --again VC-…` |
+| `The description of VC-… is not on this Mac: it was taken on studio (m-0000beef).` · `The picture of VC-… is not on this Mac: …` | The capture was taken on the Mac the message names (its name as the dashboard shows it, with its machine id). `describe` and `marks` say to capture it again here (`dev visual capture --again VC-…`). `compare` compares nothing and points to `dev visual verify VF-…`, which captures the page again here and needs no picture before: a new capture of the page as it is now never stands in for the picture before |
 | `The picture of VC-… is no longer in this Mac's store` · `The description of VC-… is no longer in this Mac's store` | This Mac took the capture and later pruned its files. `describe` and `marks` say to capture it again here (`dev visual capture --again VC-…`); `share` shares nothing; `verify` compares nothing and lets the checks decide on a new capture |
 | `The picture of VC-… does not match its record` | The local picture changed after the capture. Capture it again; marks are drawn only on the picture the record names |
 | `VC-…'s recipe names the storage state …, outside this project` | A replay reads files only from the project. Save the storage state inside the project and capture again |

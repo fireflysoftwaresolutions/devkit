@@ -68,7 +68,7 @@ os.environ["PATH"] = ":".join(dict.fromkeys((sandbox_path() or _EXTRA_PATH) + os
 
 # --------------------------------------------------------------------------- config
 
-from . import configschema
+from . import budget, configschema
 from .configschema import (DEFAULTS, AUDIT_LEVELS, AUDIT_FLOOR_MIN, AUDIT_RULES, PROGRESS_RULES,
                            SLOT_KINDS, audit_config, progress_config)
 from .refusal import Busy, Refusal  # noqa: F401  (core.Refusal and core.Busy: what a command refuses, cli.main's seam)
@@ -685,55 +685,131 @@ _LOOKUP = object()
 
 
 AGENT_EXECUTABLES = ("claude", "codex", "gemini", "opencode")  # coding agents a shell call may start, nested or not
-_PATH_WORDS = 16  # words of a command line a program path with spaces may take, at most
+_NODE_AGENTS = ("claude-code", "@openai/codex", "@google/gemini-cli", "opencode-ai")
 
 
 def _is_agent_program(program: str) -> bool:
     return os.path.basename(program).casefold() in AGENT_EXECUTABLES or "/claude/versions/" in program
 
 
-def _program(args: str, words: list) -> tuple:
-    """(how many of a command line's leading words its program takes, the program). `ps` prints a process's arguments
-    joined by spaces, so a program path with a space in it is several words: Claude Desktop runs Claude Code from
-    …/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude. The first word, unless
-    it is an absolute path that names nothing on disk and a longer run of leading words (no option and no other
-    absolute path among them) names an existing executable file: a reading devkit cannot check on disk is never
-    taken, so the text after a program (its arguments) is never read as the program."""
-    first = words[0]
-    if not first.startswith("/") or os.path.lexists(first):
-        return 1, first
-    ends = [m.end() for m in re.finditer(r"\S+", args)]  # where each word ends: the spaces between kept as printed
-    for n in range(2, min(len(words), _PATH_WORDS) + 1):
-        if words[n - 1].startswith(("-", "/")):
-            break
-        path = args[:ends[n - 1]].lstrip()
-        if os.path.isfile(path) and os.access(path, os.X_OK):
-            return n, path
-    return 1, first
+def _node_agent(program: str, args) -> bool:
+    """Does node run an agent here: an npx or npm install's node_modules/.bin/codex, or @openai/codex's script?"""
+    return os.path.basename(program).casefold().startswith("node") and any(
+        any(n in w for n in _NODE_AGENTS) or os.path.basename(w).casefold() in AGENT_EXECUTABLES for w in args)
 
 
-def is_agent_process(args: str) -> bool:
-    """True when a command line is an agent: Claude Code, Codex, Gemini CLI or opencode, or their desktop apps, by the
-    executable's name, also when node runs it (an npx or npm install's node_modules/.bin/codex), and when the
-    program's path has spaces in it (_program)."""
+def proc_args(pid):
+    """(the path process `pid` was started from, its argument list) as the kernel keeps them, never `ps`'s joined and
+    escaped line: on macOS sysctl KERN_PROCARGS2, whose path is the one given to execve (it outlives the file being
+    deleted, moved or replaced) and whose arguments are whole, a path with spaces in it included; on Linux
+    /proc/<pid>/exe and cmdline. None when they cannot be read (the process exited, is another user's, or a sandbox
+    denies it)."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    if sys.platform == "darwin":
+        import ctypes
+        import struct
+        try:
+            libc = proc_args.libc = getattr(proc_args, "libc", None) or ctypes.CDLL("/usr/lib/libc.dylib", use_errno=True)
+            mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+            size = ctypes.c_size_t(0)
+            if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0 or not size.value:
+                return None
+            buf = ctypes.create_string_buffer(size.value)
+            if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+                return None
+        except (OSError, AttributeError):
+            return None
+        raw = buf.raw[:size.value]
+        if len(raw) < 4:
+            return None
+        argc = struct.unpack_from("i", raw, 0)[0]
+        rest = raw[4:]
+        at = rest.find(b"\0")  # the path it was started from, NUL padding, then argc arguments
+        if at < 0:
+            return None
+        path = rest[:at].decode("utf-8", "surrogateescape")
+        while at < len(rest) and rest[at:at + 1] == b"\0":
+            at += 1
+        parts = rest[at:].split(b"\0")
+        if argc < 0 or len(parts) < argc:
+            return None
+        return path, [p.decode("utf-8", "surrogateescape") for p in parts[:argc]]
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return None
+    argv = [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0")[:-1]] if raw else []
+    return (exe_path(pid), argv) if argv else None
+
+
+def exe_path(pid) -> str:
+    """The real executable of process `pid`, from the kernel (libproc's proc_pidpath on macOS, /proc/<pid>/exe on
+    Linux), links resolved, never its command line, which the process sets itself (`exec -a`); "" when it cannot be
+    read, and on macOS once its file was deleted."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return ""
+    if pid <= 0:
+        return ""
+    if sys.platform == "darwin":
+        try:
+            import ctypes
+            lib = exe_path.lib = getattr(exe_path, "lib", None) or ctypes.CDLL("/usr/lib/libproc.dylib")
+            buf = ctypes.create_string_buffer(4096)
+            n = lib.proc_pidpath(pid, buf, ctypes.c_uint32(4096))
+        except (OSError, AttributeError, TypeError, ValueError):
+            return ""
+        return buf.value.decode("utf-8", "replace") if n > 0 else ""
+    try:
+        path = os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        return ""
+    return path[:-len(" (deleted)")] if path.endswith(" (deleted)") else path
+
+
+def agent_process(args: str, pid=None):
+    """Is a command line an agent's: Claude Code, Codex, Gemini CLI or opencode, or their desktop apps, by the
+    program's name, also when node runs it (an npx or npm install's node_modules/.bin/codex)? True, False, or None
+    when devkit cannot tell.
+
+    With the process's `pid`, the program is read from the kernel (proc_args, exe_path) when the command line is that
+    process's (it starts with the kernel's argv[0]): its argv[0] whole, so a path with spaces in it (Claude Desktop
+    runs Claude Code from …/Library/Application Support/Claude/…/claude.app/Contents/MacOS/claude) and the helpers in
+    its bundle (…/Claude Helper.app/Contents/MacOS/Claude Helper) are judged by their own name, and the path it was
+    started from and its executable, so an agent whose file an update deleted or that runs under another argv[0] is
+    still one. Otherwise the line's first word decides; nothing is ever tried on disk. None: a pid whose line starts
+    with an absolute path, which may have spaces in it, that the kernel did not confirm (it exited, a sandbox denies
+    the read, or the pid is another process now): a caller that must not miss an agent counts it as one, one that
+    trusts an agent never does (is_agent_process)."""
     words = (args or "").split()
     if not words:
         return False
-    if _is_agent_program(words[0]):
+    line = args.strip()
+    kernel = proc_args(pid) if pid is not None else None
+    if kernel and kernel[1] and kernel[1][0] and line.startswith(kernel[1][0]):
+        path, argv = kernel
+        programs = [p for p in (argv[0], path, exe_path(pid)) if p]
+        return any(_is_agent_program(p) for p in programs) or any(_node_agent(p, argv[1:3]) for p in programs)
+    if _is_agent_program(words[0]) or _node_agent(words[0], words[1:3]):
         return True
-    n, program = 1, words[0]
-    if program.startswith("/") and any(a in args.casefold() for a in AGENT_EXECUTABLES):
-        n, program = _program(args, words)
-        if _is_agent_program(program):
-            return True
-    exe = os.path.basename(program).casefold()
-    return exe.startswith("node") and any(
-        "claude-code" in w or "@openai/codex" in w or "@google/gemini-cli" in w or "opencode-ai" in w
-        or os.path.basename(w).casefold() in AGENT_EXECUTABLES for w in words[n:n + 2])
+    return None if pid is not None and words[0].startswith("/") else False
 
 
-def _ancestry():
-    """Command lines of this process's parents, nearest first, up to launchd; None when `ps` gives no answer."""
+def is_agent_process(args: str, pid=None) -> bool:
+    """True when a command line is an agent's for certain (agent_process): with its `pid`, read from the kernel."""
+    return agent_process(args, pid) is True
+
+
+def _ancestry(pids: bool = False):
+    """Command lines of this process's parents, nearest first, up to launchd, as (pid, command line) with `pids`;
+    None when `ps` gives no answer."""
     try:
         out = subprocess.run(["ps", "-axo", "pid=,ppid=,args="], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
@@ -747,8 +823,9 @@ def _ancestry():
         return None
     chain, pid = [], os.getppid()
     while pid > 1 and pid in procs and len(chain) < 64:
-        pid, args = procs[pid]
-        chain.append(args)
+        parent, args = procs[pid]
+        chain.append((pid, args) if pids else args)
+        pid = parent
     return chain
 
 
@@ -766,8 +843,11 @@ def set_by_developer(environ=None, ancestry=_LOOKUP, terminal=None) -> bool:
     env = os.environ if environ is None else environ
     if any(env.get(k) for k in AGENT_MARKERS):
         return False
-    chain = _ancestry() if ancestry is _LOOKUP else ancestry
-    if chain is None or any(is_agent_process(a) for a in chain):
+    if ancestry is _LOOKUP:  # read from the kernel: each parent with its pid
+        chain = _ancestry(pids=True)
+        if chain is None or any(is_agent_process(a, p) for p, a in chain):
+            return False
+    elif ancestry is None or any(is_agent_process(a) for a in ancestry):
         return False
     return _has_terminal() if terminal is None else bool(terminal)
 
@@ -1355,8 +1435,8 @@ def _lock_file(lock: Path, wait: float):
     """An open descriptor of the lock file `lock` holding its flock, or None when another process kept it for `wait`
     seconds. `dev sleep` removes a lock file nobody holds (remove_idle_lock): one removed between this open and its
     flock is locked by nobody else, so once the flock is held the path must still name it; else the lock is taken
-    again on the file the path names now."""
-    deadline = time.monotonic() + wait
+    again on the file the path names now. In a hook, `wait` ends by its deadline too (budget.wait)."""
+    deadline = time.monotonic() + budget.wait(wait)
     while True:
         fd = os.open(str(lock), os.O_RDWR | os.O_CREAT, 0o600)
         try:

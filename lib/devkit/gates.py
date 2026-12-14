@@ -1438,7 +1438,7 @@ def check(name, data: dict, sess: dict, pid: str = "", roster=None, lead_name: s
         from . import approvals, audit, canary, crew
         m = _member(name, roster)
         accepted = []
-        report = data.get("last_assistant_message") or canary.last_assistant_text(transcript) or ""
+        report = canary.final_message(data, "agent_transcript_path")
         status = canary.parse_status(report)
         positive = approvals.glyph((status or {}).get("check")) == "✓"
         findings = (judge or crew_gates)(m or name, transcript, data.get("cwd") or "", roster, agent,

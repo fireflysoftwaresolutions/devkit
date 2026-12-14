@@ -170,7 +170,7 @@
     {
       "repo": "anthropics/skills",
       "ref": "ca45fc496a3436251f191354091d557da31c15b5",
-      "license": "per anthropics/skills (Anthropic)",
+      "license": "none stated upstream (at this commit skills/doc-coauthoring has no LICENSE.txt and no license field, the repository has no top-level license, and its README says only that many of its skills are Apache-2.0)",
       "why": "A structured workflow for specs, proposals and decision documents",
       "skills": {
         "doc-coauthoring": "skills/doc-coauthoring"

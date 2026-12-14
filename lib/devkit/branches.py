@@ -52,6 +52,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -75,6 +76,7 @@ def after_minutes(cfg=None) -> int:
 
 
 _AUDIT_CACHE: dict = {}  # (file, size, mtime) -> the git.backup* records in it, so a registry build reads each once
+_CACHES_LOCK = threading.Lock()  # held while a file of _AUDIT_CACHE or _TRAIL_CACHE is read and stored
 
 
 def _backup_records(f: Path) -> list:
@@ -87,22 +89,27 @@ def _backup_records(f: Path) -> list:
     hit = _AUDIT_CACHE.get(key)
     if hit is not None:
         return hit
-    recs = []
-    try:
-        data = f.read_bytes()
-    except OSError:
-        data = b""
-    if b'"git.backup' in data:
-        for ln in data.splitlines():
-            if b'"git.backup' not in ln:
-                continue
-            r = audit.parse_line(ln)  # None for a line no reader can read: cut short, or nested past any record
-            if isinstance(r, dict) and r.get("action") in ("git.backup", "git.backup-skipped"):
-                recs.append({"action": r["action"], "project": r.get("project") or "", "branch": r.get("branch") or "",
-                             "ts": r.get("ts") or 0, "outcome": r.get("outcome") or "", "detail": r.get("detail") or ""})
-    for k in [k for k in _AUDIT_CACHE if k[0] == key[0]]:
-        del _AUDIT_CACHE[k]
-    _AUDIT_CACHE[key] = recs
+    with _CACHES_LOCK:  # the projects map reads its repositories' backups from several threads: one reads the file
+        hit = _AUDIT_CACHE.get(key)
+        if hit is not None:
+            return hit
+        recs = []
+        try:
+            data = f.read_bytes()
+        except OSError:
+            data = b""
+        if b'"git.backup' in data:
+            for ln in data.splitlines():
+                if b'"git.backup' not in ln:
+                    continue
+                r = audit.parse_line(ln)  # None for a line no reader can read: cut short, or nested past any record
+                if isinstance(r, dict) and r.get("action") in ("git.backup", "git.backup-skipped"):
+                    recs.append({"action": r["action"], "project": r.get("project") or "",
+                                 "branch": r.get("branch") or "", "ts": r.get("ts") or 0,
+                                 "outcome": r.get("outcome") or "", "detail": r.get("detail") or ""})
+        for k in [k for k in _AUDIT_CACHE if k[0] == key[0]]:
+            del _AUDIT_CACHE[k]
+        _AUDIT_CACHE[key] = recs
     return recs
 
 
@@ -177,27 +184,31 @@ def _embargo_records(f: Path):
     hit = _TRAIL_CACHE.get(key)
     if hit is not None:
         return hit
-    recs = []
-    try:
-        data = f.read_bytes()
-    except FileNotFoundError:
-        data = b""
-    except OSError:
-        return None
-    if b'"git.embargo"' in data:
-        for ln in data.splitlines():
-            if b'"git.embargo"' not in ln:
-                continue
-            r = audit.parse_line(ln)  # None for a line no reader can read: cut short, or nested past any record
-            if isinstance(r, dict) and r.get("action") == "git.embargo" and r.get("outcome") == "ok":
-                recs.append({"id": r.get("id") or "", "project": r.get("project") or "",
-                             "branch": r.get("branch") or r.get("target") or "", "ts": r.get("ts") or 0,
-                             "detail": str(r.get("detail") or ""), "who": str((r.get("actor") or {}).get("user") or ""),
-                             "time": str(r.get("time") or ""),
-                             "commit": str((r.get("evidence") or {}).get("commit") or "")})
-    for k in [k for k in _TRAIL_CACHE if k[0] == key[0]]:
-        del _TRAIL_CACHE[k]
-    _TRAIL_CACHE[key] = recs
+    with _CACHES_LOCK:  # one thread reads the file; the others take its records
+        hit = _TRAIL_CACHE.get(key)
+        if hit is not None:
+            return hit
+        recs = []
+        try:
+            data = f.read_bytes()
+        except FileNotFoundError:
+            data = b""
+        except OSError:
+            return None
+        if b'"git.embargo"' in data:
+            for ln in data.splitlines():
+                if b'"git.embargo"' not in ln:
+                    continue
+                r = audit.parse_line(ln)  # None for a line no reader can read: cut short, or nested past any record
+                if isinstance(r, dict) and r.get("action") == "git.embargo" and r.get("outcome") == "ok":
+                    recs.append({"id": r.get("id") or "", "project": r.get("project") or "",
+                                 "branch": r.get("branch") or r.get("target") or "", "ts": r.get("ts") or 0,
+                                 "detail": str(r.get("detail") or ""),
+                                 "who": str((r.get("actor") or {}).get("user") or ""), "time": str(r.get("time") or ""),
+                                 "commit": str((r.get("evidence") or {}).get("commit") or "")})
+        for k in [k for k in _TRAIL_CACHE if k[0] == key[0]]:
+            del _TRAIL_CACHE[k]
+        _TRAIL_CACHE[key] = recs
     return recs
 
 
@@ -342,13 +353,23 @@ def linked_tasks(pid: str, names) -> dict:
         return {}
     rank = lambda it: it["meta"].get("status") in ("done", "cancelled")  # noqa: E731
     items = sorted(items, key=rank)
+    ids = [(it, str(it["meta"]["id"]).lower()) for it in items if it["meta"].get("id")]
+
+    def part_of(part: str, name: str) -> bool:  # `part` between the name's ends, /, _ or - (no regex per pair)
+        i = name.find(part)
+        while i != -1:
+            end = i + len(part)
+            if (i == 0 or name[i - 1] in "/_-") and (end == len(name) or name[end] in "/_-"):
+                return True
+            i = name.find(part, i + 1)
+        return False
+
     out = {}
     for name in names:
         hit = next((it for it in items if f"branch:{name}" in (it["meta"].get("links") or [])), None)
         if hit is None:
             low = name.lower()
-            hit = next((it for it in items if it["meta"].get("id") and re.search(
-                r"(^|[/_-])" + re.escape(str(it["meta"]["id"]).lower()) + r"($|[/_-])", low)), None)
+            hit = next((it for it, part in ids if part_of(part, low)), None)
         if hit is not None:
             m = hit["meta"]
             out[name] = {"id": m.get("id"), "title": m.get("title") or hit.get("title") or "",
@@ -546,31 +567,33 @@ def _carrier_order(r: dict, head: str):
 
 
 def map(repo, prs=None, offline=False, now=None, pid=None, default=None, current=None, checkouts=None,
-        pr_max_age=900) -> list:
+        pr_max_age=900, reads=None) -> list:
     """One row per local branch of the repository at `repo` (see the module docstring for the fields).
 
     prs: the pull requests of the repository (the registry's list); None looks them up (only the cache when
     `offline`). current: the branch to mark as current (default: the one checked out at `repo`). checkouts: the
     registry's inspected checkouts ({path, branch, modified, untracked, active, missing}), for `changes` and
-    `session`."""
+    `session`. reads: the repository's registry.GitReads, which answers the reads of refs again while no ref
+    moved (None: git answers each)."""
     from . import registry
+    g = reads or registry.GitReads()
     top = str(repo)
     now = now or time.time()
-    main = registry.main_of(Path(top)) or Path(top)
-    remotes = core.gitout(top, "remote").split()
-    remote_url = core.gitout(top, "config", "--get", "remote.origin.url") if "origin" in remotes else ""
+    main = registry.main_of(Path(top), g) or Path(top)
+    remotes = g.out(top, "remote").split()
+    remote_url = g.out(top, "config", "--get", "remote.origin.url") if "origin" in remotes else ""
     pid = pid or core.project_identity(main, remote_url)[0]
     if default is None:
-        default = registry.default_branch(main) if remotes else (
+        default = registry.default_branch(main, g) if remotes else (
             next((b for b in ("main", "master", "trunk", "develop")
-                  if core.git(top, "rev-parse", "--verify", "-q", f"refs/heads/{b}")[0] == 0), "main"))
-    base = f"origin/{default}" if "origin" in remotes and core.git(
+                  if g.git(top, "rev-parse", "--verify", "-q", f"refs/heads/{b}")[0] == 0), "main"))
+    base = f"origin/{default}" if "origin" in remotes and g.git(
         top, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{default}")[0] == 0 else default
     base_ref = f"refs/remotes/{base}" if base != default else f"refs/heads/{default}"
-    if core.git(top, "rev-parse", "--verify", "-q", base_ref)[0] != 0:
+    if g.git(top, "rev-parse", "--verify", "-q", base_ref)[0] != 0:
         base_ref = None
     raw = []
-    for ln in core.gitout(top, "for-each-ref", "--format=" + _FMT, "refs/heads").splitlines():
+    for ln in g.out(top, "for-each-ref", "--format=" + _FMT, "refs/heads").splitlines():
         parts = (ln.split("\x00") + [""] * 7)[:7]
         raw.append(parts)
     if not raw:
@@ -578,7 +601,7 @@ def map(repo, prs=None, offline=False, now=None, pid=None, default=None, current
     head = next((p[0] for p in raw if p[6].strip() == "*"), "")
     current = head if current is None else current
     wts = {}
-    for w in registry.list_worktrees(main)[1:]:
+    for w in registry.list_worktrees(main, g)[1:]:
         if w.get("branch") and not w.get("bare"):
             wts[w["branch"]] = w["path"]
     seen = {}
@@ -593,9 +616,11 @@ def map(repo, prs=None, offline=False, now=None, pid=None, default=None, current
             prs = cached_prs(slug)
     tips = {p[0]: p[5] for p in raw}
     names = [p[0] for p in raw]
-    # a few git calls for the whole repository instead of three per branch (a session start has 30 s)
-    vs_base = _ahead_behind(top, base_ref) if base_ref else None
-    walked_here = _walk(top, names, tips, ["--remotes"] if remotes else [], with_ts=True)
+    # a few git calls for the whole repository instead of three per branch (a session start has 30 s); their
+    # answers depend on the refs alone (and the names and tips given), so `reads` keeps them while no ref moves
+    vs_base = g.value(top, ("ahead-behind", base_ref), lambda: _ahead_behind(top, base_ref)) if base_ref else None
+    here_ex = ["--remotes"] if remotes else []
+    walked_here = g.value(top, ("walk", names, tips, here_ex), lambda: _walk(top, names, tips, here_ex, with_ts=True))
     only_here = _counts(walked_here, names)
     rows = []
     for name, upstream, uremote, track, ts, sha, _ in raw:
@@ -607,16 +632,16 @@ def map(repo, prs=None, offline=False, now=None, pid=None, default=None, current
             if vs_base is not None and name in vs_base:
                 b_ahead, b_behind = vs_base[name]
             else:
-                lr = core.gitout(top, "rev-list", "--left-right", "--count", f"{base_ref}...{ref}").split()
+                lr = g.out(top, "rev-list", "--left-right", "--count", f"{base_ref}...{ref}").split()
                 b_behind, b_ahead = (int(lr[0]), int(lr[1])) if len(lr) == 2 else (0, 0)
         unpushed, oldest = 0, None
         if only_here is not None and (not remotes or not (upstream and not gone and ahead == 0)):
             unpushed, oldest = only_here.get(name, (0, None))
             oldest = oldest if remotes else None
         elif not remotes:
-            unpushed = int(core.gitout(top, "rev-list", "--count", ref) or 0)
+            unpushed = int(g.out(top, "rev-list", "--count", ref) or 0)
         elif not (upstream and not gone and ahead == 0):
-            times = [int(x) for x in core.gitout(top, "log", "--format=%ct", ref, "--not", "--remotes").split()
+            times = [int(x) for x in g.out(top, "log", "--format=%ct", ref, "--not", "--remotes").split()
                      if x.isdigit()]
             unpushed, oldest = len(times), (min(times) if times else None)
         c = seen.get(name) or {}
@@ -634,7 +659,8 @@ def map(repo, prs=None, offline=False, now=None, pid=None, default=None, current
             "session": bool(c.get("active")),
             "pr": None, "task": None, "backup": None})
     by_name = {r["name"]: r for r in rows}
-    off_base = _walk(top, names, tips, [base_ref], with_ts=True) if base_ref else None  # who carries which commit
+    off_base = g.value(top, ("walk", names, tips, [base_ref]), lambda: _walk(top, names, tips, [base_ref], with_ts=True)
+                       ) if base_ref else None  # who carries which commit
     for r in rows:  # merged into: the default branch when the base has every commit, else the closest container
         if r["default"]:
             continue
@@ -645,15 +671,15 @@ def map(repo, prs=None, offline=False, now=None, pid=None, default=None, current
         if off_base is not None and sha in off_base:
             found = [x for x in _bits(off_base[sha][1], names) if x != r["name"]]
         else:
-            found = [x for x in core.gitout(top, "for-each-ref", "--contains", sha, "--format=%(refname:short)",
-                                            "refs/heads").splitlines() if x and x != r["name"] and x in by_name]
+            found = [x for x in g.out(top, "for-each-ref", "--contains", sha, "--format=%(refname:short)",
+                                      "refs/heads").splitlines() if x and x != r["name"] and x in by_name]
         strict = [x for x in found if tips[x] != sha]
         same = [x for x in found if tips[x] == sha]
         if same and min([r] + [by_name[x] for x in same], key=lambda y: _carrier_order(y, head)) is not r:
             r["merged_into"] = min((by_name[x] for x in same), key=lambda y: _carrier_order(y, head))["name"]
         elif strict:
             if len(strict) > 1:
-                strict.sort(key=lambda x: (int(core.gitout(top, "rev-list", "--count", f"{sha}..refs/heads/{x}") or 0),
+                strict.sort(key=lambda x: (int(g.out(top, "rev-list", "--count", f"{sha}..refs/heads/{x}") or 0),
                                            x != default, x))
             r["merged_into"] = strict[0]
     for r in rows:
@@ -668,11 +694,23 @@ def map(repo, prs=None, offline=False, now=None, pid=None, default=None, current
     # squash of several commits has no ancestor and no equivalent in the base, and once GitHub deletes the remote
     # branch every commit reads as only on this Mac
     for name in list(cands) if base_ref and prs else ():
-        p = pr_merge(top, name, tips[name], base_ref, prs)
+        mine = [[q.get("number"), q.get("state"), q.get("headRefOid"), q.get("isCrossRepository"),
+                 (q.get("mergeCommit") or {}).get("oid")] for q in prs if q.get("headRefName") == name]
+        if not mine:  # no pull request of that name: pr_merge would find none
+            continue
+        # kept by number (0: none) with what pr_merge reads of those pull requests; its git reads follow the refs
+        number = g.value(top, ("pr-merge", name, tips[name], base_ref, mine),
+                         lambda: (pr_merge(top, name, tips[name], base_ref, prs) or {}).get("number") or 0)
+        p = next((q for q in prs if q.get("headRefName") == name and q.get("number") == number), None) \
+            if number else None
         if p:
             by_name[name].update(merged_into=default, merged_how="pr", merged_pr=p.get("number"))
             cands.remove(name)
-    merged_c, found = _content_merged(top, base_ref, off_base, names, cands) if base_ref and cands else ([], set())
+    merged_c, found = [], set()
+    if base_ref and cands:  # kept as lists: the content test reads the refs alone, given the tips and candidates
+        merged_c, found = g.value(top, ("content", base_ref, names, tips, cands), lambda: [
+            sorted(x) for x in _content_merged(top, base_ref, off_base, names, cands)])
+        found = set(found)
     for name in merged_c:
         by_name[name]["merged_into"], by_name[name]["merged_how"] = default, "content"
     landed = {}  # of each branch's commits only here, those with an equivalent in the base
@@ -1437,19 +1475,31 @@ def _permanent() -> set:
     return set(gitrules.PERMANENT_BRANCHES)
 
 
-_BRANCH_WORD = re.compile(r"[A-Za-z0-9][\w./-]*")
+_FLOW_STEP = re.compile(r"\s*(?:→|->|,|;)\s*")  # what separates the steps of a branch model or a release flow
+_STEP_NAME = re.compile(r"`?([A-Za-z0-9][\w./-]*)`?")  # a step that is one name and nothing else
+_BACKTICKED = re.compile(r"`([A-Za-z0-9][\w./-]*)`")
 
 
-def policy_branches(top) -> set:
-    """The branch names the project's recorded delivery policy names in its branch model and release flow (a staging
-    branch in `feat/* → staging → main`); a name is any word there, so only an exact branch name ever matches."""
+def policy_branches(top) -> dict:
+    """branch -> the field of the project's delivery policy that names it as a long-lived branch: its branch model or
+    release flow names it as a whole step (between arrows, commas and semicolons: staging in `feat/* → staging →
+    main`) or in backticks, and a branch of that name exists here or on origin. A flow is prose, so its other words
+    name no branch: devkit's own `… → tag on main → GitHub release (dev release)` names none."""
     from . import gitx
     policy = gitx.delivery_policy(top)
-    words = set()
+    named = {}
     for key in ("branch_model", "release_flow"):
-        if isinstance(policy.get(key), str):
-            words |= {w.rstrip("./-") for w in _BRANCH_WORD.findall(policy[key])}
-    return words
+        text = policy.get(key)
+        if not isinstance(text, str):
+            continue
+        steps = [m.group(1) for m in (_STEP_NAME.fullmatch(s) for s in _FLOW_STEP.split(text.strip())) if m]
+        for name in steps + _BACKTICKED.findall(text):
+            named.setdefault(name.rstrip("./-"), key)
+    if not named:
+        return {}
+    refs = core.gitout(top, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads", "refs/remotes/origin")
+    have = {r[len("origin/"):] if r.startswith("origin/") else r for r in refs.splitlines()}
+    return {name: key for name, key in named.items() if name in have}
 
 
 def long_lived(top, name: str, default: str, named=None) -> str:
@@ -1462,9 +1512,13 @@ def long_lived(top, name: str, default: str, named=None) -> str:
         return "the default branch"
     if name in _permanent():
         return "a permanent branch"
-    if name in (policy_branches(top) if named is None else named):
-        return "a long-lived branch of the delivery policy"
-    return ""
+    field = (policy_branches(top) if named is None else named).get(name)
+    return policy_reason(field) if field else ""
+
+
+def policy_reason(field: str) -> str:
+    """Why a branch the delivery policy names stays: the field to read, or change, in `dev delivery`."""
+    return f"a long-lived branch the delivery policy's {field} names"
 
 
 def _record(plan: dict, r: dict, what: str, outcome: str = "ok", error: str = "") -> None:
