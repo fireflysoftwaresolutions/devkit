@@ -14,7 +14,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "chrome-devtools-mcp@1.12.0",
+        "chrome-devtools-mcp@1.16.0",
         "--no-usage-statistics",
         "--no-performance-crux"
       ]
@@ -23,7 +23,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "@angular/cli@22.2.6",
+        "@angular/cli@22.3.1",
         "mcp"
       ]
     }
