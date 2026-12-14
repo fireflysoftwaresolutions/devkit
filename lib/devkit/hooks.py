@@ -5046,7 +5046,7 @@ def run(event: str, agent: str) -> int:
         return 0  # devkit's own headless call (ai.ask): no session, no progress, no gates
     state.WAIT, state.SAY_BUSY = state.HOOK_WAIT, False  # a hook waits at most 2 s for a record, silently
     started = time.monotonic()
-    seconds = _budget_seconds(event)
+    seconds = _budget_seconds(event, agent)
     if seconds is not None:  # its deadline: lock waits end by it, and bookkeeping gives way to it (budget)
         budget.start(seconds)
     marked = _bug_marks_start(event)
@@ -5082,12 +5082,12 @@ def run(event: str, agent: str) -> int:
 HOOK_MARGIN = 2.0  # seconds a hook's budget keeps below its time limit: the interpreter's start, imports and output
 
 
-def _budget_seconds(event: str):
-    """How long a hook run of `event` may take: its time limit in devkit's hook settings (bugs._hook_limits) less
+def _budget_seconds(event: str, agent: str = None):
+    """How long a hook run of `event` may take: its time limit in `agent`'s hook settings (bugs._hook_limits) less
     HOOK_MARGIN, or less a fifth of a limit under 10 s. None for an event they give no limit (the status line)."""
     try:
         from . import bugs
-        limit = bugs._hook_limits().get(event)
+        limit = bugs._hook_limits(agent).get(event)
     except Exception:
         _log(f"budget {event}: {traceback.format_exc()[-300:]}")
         return None
