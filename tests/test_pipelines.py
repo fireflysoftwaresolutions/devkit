@@ -826,6 +826,31 @@ class InitTests(unittest.TestCase):
         two = P.detect_stacks(repo(dict(STACKS["python"], **NODE_PROJECT)))
         self.assertEqual([s["prefix"] for s in two], ["python-", "node-"])
 
+    # dev ci init put the reporter flags after `npm run test --`, so they followed the files of a script such as
+    # `node --test test/*.test.js`; node reads its options only before the first file, and wrote no JUnit file
+    def test_a_node_test_script_gets_the_reporter_flags_before_its_files(self):
+        flags = ("--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit "
+                 "--test-reporter-destination=test-results/junit.xml")
+
+        def test_step(script, **scripts):
+            pkg = {"name": "a", "scripts": dict({"test": script}, **scripts)}
+            st = P.detect_stacks(repo({"package.json": json.dumps(pkg), "package-lock.json": "{}"}))[0]
+            return st["test"], st["junit"]
+        junit = "test-results/junit.xml"
+        self.assertEqual(test_step("node --test test/*.test.js"),
+                         (["mkdir -p test-results", f"node --test {flags} test/*.test.js"], junit))
+        self.assertEqual(test_step("NODE_ENV=test node --import tsx --test 'test/**/*.test.ts'"),
+                         (["mkdir -p test-results", f"NODE_ENV=test node --import tsx --test {flags} "
+                                                    "'test/**/*.test.ts'"], junit))
+        # no file named: after `npm run test --` the flags are still node's options, and npm's hooks still run
+        self.assertEqual(test_step("node --test", pretest="tsc"),
+                         (["mkdir -p test-results", f"npm run test -- {flags}"], junit))
+        # node cannot be given the flags without skipping a hook or a second command: no JUnit file is promised
+        for script, hooks in (("node --test test/", {"pretest": "tsc"}), ("node --test a.js && node --test b.js", {}),
+                              ("c8 node --test test/", {})):
+            with self.subTest(script=script):
+                self.assertEqual(test_step(script, **hooks), (["npm run test"], None))
+
     def test_tag_triggers_follow_the_policy(self):
         r = repo(STACKS["go"])
         gh, _ = P.generate(r, "github", policy={"tag_format": "YY.MM.PATCH"})

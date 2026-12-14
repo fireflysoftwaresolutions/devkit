@@ -4533,9 +4533,9 @@ def _stack_node(root: Path, f) -> dict:
             st["test"] = [f"{exe} vitest run{cov} --reporter=default --reporter=junit --outputFile.junit=test-results/junit.xml"]
         elif "jest" in deps and "jest-junit" in deps:
             st["test"] = [f"JEST_JUNIT_OUTPUT_DIR=test-results {exe} jest --ci --coverage --reporters=default --reporters=jest-junit"]
-        elif "node --test" in test:
-            st["test"] = ["mkdir -p test-results", f"{run} test -- --test-reporter=spec --test-reporter-destination=stdout "
-                          "--test-reporter=junit --test-reporter-destination=test-results/junit.xml"]
+        elif re.search(r"(?<!\S)node\s(?:[^;&|]*\s)?--test(?!\S)", test):  # node's test runner, options or not
+            st["test"] = _node_test_step(test, run, any(k in scripts for k in ("pretest", "posttest"))) or \
+                [f"{run} test"]
         else:
             st["test"] = [f"{run} test"]
         st["junit"] = "test-results/junit.xml" if st["test"][-1] != f"{run} test" else None
@@ -4552,6 +4552,35 @@ def _stack_node(root: Path, f) -> dict:
         st["build"] += ["mkdir -p dist", "npm pack --pack-destination dist"]
         st["artifact"] = True
     return st
+
+
+_NODE_TEST_FLAGS = ("--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit "
+                    "--test-reporter-destination=test-results/junit.xml")
+_ASSIGN_WORD = re.compile(r"[A-Za-z_]\w*=")
+
+
+def _node_test_step(script: str, run: str, hooks: bool):
+    """The commands that run a `node --test` test script with the spec reporter on stdout and a JUnit file, or None
+    when node cannot be given the reporter flags. Node reads its options only before the first file it is given: the
+    flags go after `<run> test --` when the script names no file, and right after `--test` in the script itself when
+    it does (`node --test test/*.test.js`), which then runs without npm, so not with a pretest or posttest hook, more
+    than one command, or a wrapper such as c8 that only npm puts on PATH."""
+    import shlex
+    try:
+        words = shlex.split(script)
+    except ValueError:
+        return None
+    if "--test" not in words:
+        return None
+    if not any(not w.startswith("-") for w in words[words.index("--test") + 1:]):
+        return ["mkdir -p test-results", f"{run} test -- {_NODE_TEST_FLAGS}"]
+    lead = 0
+    while lead < len(words) and _ASSIGN_WORD.match(words[lead]):
+        lead += 1
+    if hooks or re.search(r"[;&|<>`\n]|\$\(", script) or words[lead:lead + 1] != ["node"]:
+        return None
+    m = re.search(r"(?<!\S)--test(?!\S)", script)
+    return ["mkdir -p test-results", f"{script[:m.end()]} {_NODE_TEST_FLAGS}{script[m.end():]}"]
 
 
 def _stack_maven(root: Path, f) -> dict:
