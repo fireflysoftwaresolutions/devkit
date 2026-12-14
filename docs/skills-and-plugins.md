@@ -358,10 +358,11 @@ would silence hooks you wired yourself. `dev impeccable` sets it for its own run
    shell reads them. For an agent, that folder must be in a project checkout of the workspace (below). The engine gets `IMPECCABLE_SKILL_DIR` (the skill folder) and `IMPECCABLE_SELF`
    (`dev impeccable`, the name it prints in the commands it suggests), as the launcher sets them, plus
    `IMPECCABLE_NO_UPDATE_CHECK=1`, `IMPECCABLE_NO_TELEMETRY=1`, `DO_NOT_TRACK=1`, `IMPECCABLE_HOOK_DISABLED=1`, so
-   `context` does not wire the engine's hooks into `~/.claude/settings.json`, and `IMPECCABLE_NO_SWITCH_SYNC=1`. Set
-   `IMPECCABLE_HOOK_DISABLED` or `IMPECCABLE_NO_SWITCH_SYNC` to `0` or `false` to turn hook wiring or switch sync back
-   on: devkit then leaves that variable out, since the engine reads any value of `IMPECCABLE_NO_SWITCH_SYNC`, `0`
-   included, as off. An empty or any other value keeps devkit's `1`. `IMPECCABLE_CRITIQUE_META`, the scores the
+   `context` does not wire the engine's hooks into `~/.claude/settings.json`, and `IMPECCABLE_NO_SWITCH_SYNC=1`. In
+   your own terminal, set `IMPECCABLE_HOOK_DISABLED` or `IMPECCABLE_NO_SWITCH_SYNC` to `0` or `false` to turn hook
+   wiring or switch sync back on: devkit then leaves that variable out, since the engine reads any value of
+   `IMPECCABLE_NO_SWITCH_SYNC`, `0` included, as off. In an agent's session, devkit's `1` stays whatever the session
+   sets, and so does it for an empty or any other value. `IMPECCABLE_CRITIQUE_META`, the scores the
    skill's critique step passes to `critique-storage write` as JSON, passes through as data. Every other
    `IMPECCABLE_*` variable is dropped: `IMPECCABLE_BIN` would pick another engine, and the others move its
    downloads, caches, and plugins.

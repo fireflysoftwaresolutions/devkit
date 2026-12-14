@@ -190,19 +190,36 @@ class RefusalTests(WrapperCase):
 
 
 class OwnSettingsTests(WrapperCase):
-    # IMPECCABLE_HOOK_DISABLED and IMPECCABLE_NO_SWITCH_SYNC are on by default. Only a developer's explicit 0 or false
-    # turns hook wiring or switch sync back on, and devkit then leaves the variable out, since the engine's switch sync
-    # reads any value that is set, 0 included, as off. An empty or any other value keeps devkit's opt-out. Telemetry,
-    # the update check and DO_NOT_TRACK stay devkit's.
+    # IMPECCABLE_HOOK_DISABLED and IMPECCABLE_NO_SWITCH_SYNC are on by default. Only an explicit 0 or false that the
+    # developer sets in their own terminal (core.set_by_developer) turns hook wiring or switch sync back on, and devkit
+    # then leaves the variable out, since the engine's switch sync reads any value that is set, 0 included, as off. In an
+    # agent's session, and for an empty or any other value, devkit's opt-out stays. Telemetry, the update check and
+    # DO_NOT_TRACK stay devkit's.
     KEYS = ("IMPECCABLE_HOOK_DISABLED", "IMPECCABLE_NO_SWITCH_SYNC", "IMPECCABLE_NO_TELEMETRY", "DO_NOT_TRACK")
 
-    def test_an_explicit_0_or_false_turns_hook_wiring_and_switch_sync_back_on(self):
-        rc, err, got = self.dev("detect", "src", env={"IMPECCABLE_HOOK_DISABLED": "0", "IMPECCABLE_NO_SWITCH_SYNC": "False",
-                                                      "IMPECCABLE_NO_TELEMETRY": "0", "DO_NOT_TRACK": "0"})
-        self.assertEqual(rc, 0, err)
-        self.assertEqual({k: got["env"].get(k) for k in self.KEYS},
+    def test_an_explicit_0_or_false_in_the_developers_terminal_turns_hook_wiring_and_switch_sync_back_on(self):
+        with mock.patch.dict(os.environ, {"FAKE_ENGINE_OUT": str(self.out), "IMPECCABLE_HOOK_DISABLED": "0",
+                                          "IMPECCABLE_NO_SWITCH_SYNC": "False", "IMPECCABLE_NO_TELEMETRY": "0",
+                                          "DO_NOT_TRACK": "0"}), \
+                mock.patch.object(core, "set_by_developer", return_value=True), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            rc = impeccable.run(["detect", "src"], cwd=str(self.project))
+        self.assertEqual(rc, 0, err.getvalue())
+        env = json.loads(self.out.read_text())["env"]
+        self.assertEqual({k: env.get(k) for k in self.KEYS},
                          {"IMPECCABLE_HOOK_DISABLED": None, "IMPECCABLE_NO_SWITCH_SYNC": None,
                           "IMPECCABLE_NO_TELEMETRY": "1", "DO_NOT_TRACK": "1"})
+
+    def test_an_agents_0_or_false_keeps_devkits_opt_out(self):
+        with mock.patch.dict(os.environ, {"FAKE_ENGINE_OUT": str(self.out), "CLAUDECODE": "1",
+                                          "IMPECCABLE_HOOK_DISABLED": "0", "IMPECCABLE_NO_SWITCH_SYNC": "false"}), \
+                mock.patch.object(core, "set_by_developer", return_value=False), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            rc = impeccable.run(["detect", "src"], cwd=str(self.project))
+        self.assertEqual(rc, 0, err.getvalue())
+        env = json.loads(self.out.read_text())["env"]
+        self.assertEqual({k: env.get(k) for k in self.KEYS[:2]},
+                         {"IMPECCABLE_HOOK_DISABLED": "1", "IMPECCABLE_NO_SWITCH_SYNC": "1"})
 
     def test_an_empty_or_other_value_keeps_devkits_opt_out(self):
         rc, err, got = self.dev("detect", "src", env={"IMPECCABLE_HOOK_DISABLED": "", "IMPECCABLE_NO_SWITCH_SYNC": "no"})

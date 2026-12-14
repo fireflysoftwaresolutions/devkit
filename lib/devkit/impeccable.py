@@ -15,8 +15,9 @@ command does the launcher's job from devkit's own paths instead:
 3. The engine runs with an argument list (no shell), in the caller's folder, with the environment the launcher gives
    it: IMPECCABLE_SKILL_DIR, the skill folder, and IMPECCABLE_SELF, the name it prints in the commands it suggests
    (`dev impeccable`); plus devkit's SETTINGS: no update check, no telemetry, DO_NOT_TRACK, no hook wiring
-   (IMPECCABLE_HOOK_DISABLED) and no switch sync (IMPECCABLE_NO_SWITCH_SYNC). Only the developer's explicit 0 or false
-   turns either of the last two back on, and devkit then leaves that variable out; an empty value counts as unset.
+   (IMPECCABLE_HOOK_DISABLED) and no switch sync (IMPECCABLE_NO_SWITCH_SYNC). Only an explicit 0 or false that the
+   developer sets in their own terminal turns either of the last two back on, and devkit then leaves that variable out;
+   in an agent's session the opt-out stays, and an empty value counts as unset.
    IMPECCABLE_CRITIQUE_META, the critique's scores as JSON, passes through as data. Every other IMPECCABLE_* variable
    is dropped: IMPECCABLE_BIN picks another engine, and the others move its downloads, caches and plugins.
 
@@ -43,10 +44,12 @@ SELF = "dev impeccable"
 SETTINGS = {"IMPECCABLE_NO_UPDATE_CHECK": "1", "IMPECCABLE_NO_TELEMETRY": "1", "IMPECCABLE_HOOK_DISABLED": "1",
             "IMPECCABLE_NO_SWITCH_SYNC": "1", "DO_NOT_TRACK": "1"}
 OWN_VARS = ("IMPECCABLE_HOOK_DISABLED", "IMPECCABLE_NO_SWITCH_SYNC")  # a developer's explicit 0 or false (OPT_BACK_IN)
-OPT_BACK_IN = ("0", "false")  # turns that feature back on: devkit leaves the variable out (switch sync reads any value
-#                               set, 0 included, as off); an empty or any other value keeps devkit's 1
-# The engine verbs the impeccable skill runs (its SKILL.md and reference/ at the pinned commit), and `logout`, the way out
-# of a sign-in that `dev doctor` names. devkit runs no other verb for any caller: the others install, update or link
+OPT_BACK_IN = ("0", "false")  # in the developer's own terminal (core.set_by_developer), turns that feature back on:
+#     devkit leaves the variable out (switch sync reads any value set, 0 included, as off); an empty or any other value,
+#     or any value in an agent's session, keeps devkit's 1
+# The engine verbs the impeccable skill runs (its SKILL.md and reference/ at the pinned commit), except the ones that wire
+# hooks or connect a service (SKILL_REFUSED), and `logout`, the way out of a sign-in that `dev doctor` names. devkit runs
+# no other verb for any caller: the others install, update or link
 # impeccable outside devkit's pinned copy (install, update, skills, link), wire hooks into the agents' settings (hooks,
 # hook-admin), sign in or connect a service (login, loop, designer), or sync switches and agent lines (switches…,
 # agent-lines-refresh). The engine takes its first word as the verb, and a path, URL or option there as a detect target;
@@ -124,12 +127,13 @@ DATA_VARS = ("IMPECCABLE_CRITIQUE_META",)
 def engine_env(skill, environ=None) -> dict:
     """The engine's environment (step 3 of the module's docstring): `environ` (default: this process's) without any
     IMPECCABLE_* variable but the data ones (DATA_VARS), plus the launcher's two variables and devkit's settings, without
-    an OWN_VARS variable the developer set to an explicit 0 or false (OPT_BACK_IN)."""
+    an OWN_VARS variable the developer set to an explicit 0 or false (OPT_BACK_IN) in their own terminal."""
     src = os.environ if environ is None else environ
     env = {k: v for k, v in src.items() if not k.startswith("IMPECCABLE_") or k in DATA_VARS}
     env.update(IMPECCABLE_SKILL_DIR=str(skill), IMPECCABLE_SELF=SELF, **SETTINGS)
-    for k in OWN_VARS:
-        if str(src.get(k, "")).strip().lower() in OPT_BACK_IN:
+    back_on = [k for k in OWN_VARS if str(src.get(k, "")).strip().lower() in OPT_BACK_IN]
+    if back_on and core.set_by_developer(environ):  # an agent's session keeps devkit's opt-out whatever it set
+        for k in back_on:
             del env[k]
     return env
 
