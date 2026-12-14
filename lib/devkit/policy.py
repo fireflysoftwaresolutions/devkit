@@ -231,10 +231,11 @@ def diff_git():
 
 # --------------------------------------------------------------------------- settings that switch devkit off
 
-# what a settings file says that turns devkit's hooks or plugin off: (pattern, what it does)
+# what a Claude settings file's disableAllHooks does when it is anything but false (hooks_off reads it)
+HOOKS_OFF_DOES = "disables every hook, including devkit's context, crew gates and canary"
+
+# what else a settings file says that turns devkit's hooks or plugin off: (pattern, what it does)
 DEVKIT_OFF = [
-    (re.compile(r'"disableAllHooks"\s*:\s*true'),
-     "disables every hook, including devkit's context, crew gates and canary"),
     (re.compile(r'"devkit@firefly-devkit"\s*:\s*false'), "disables the devkit plugin"),
     # TOML spells the key bare, quoted, dotted (features.hooks) or in an inline table ({ hooks = false })
     (re.compile(r'(?:^|[\n{,])[ \t]*(?:[\w"\'-]+[ \t]*\.[ \t]*)*["\']?(?:codex_)?hooks["\']?[ \t]*=[ \t]*false\b'),
@@ -317,7 +318,9 @@ def devkit_env(text: str, toml: bool = False, shell: bool = False) -> dict:
 
 
 def project_overrides(root=None) -> list:
-    """Project-level agent settings under ~/Development that switch devkit off: [(file, what)]."""
+    """Project-level agent settings under ~/Development that switch devkit off: [(file, what)]. A Claude settings
+    file's disableAllHooks is read as Claude Code reads it (hooks_off): any value but false at the top level, its key
+    spelled with escapes or not; one nested in another object turns nothing off."""
     root = Path(root or core.DEV)
     out = []
     for pattern in (".claude/settings.json", ".claude/settings.local.json", ".codex/config.toml"):
@@ -327,6 +330,9 @@ def project_overrides(root=None) -> list:
                     text = f.read_text(errors="ignore")
                 except OSError:
                     continue
+                off = hooks_off(text) if f.suffix == ".json" else None
+                if off is not None:
+                    out.append((str(f), f"disableAllHooks is {off}, which {HOOKS_OFF_DOES}"))
                 for rx, what in DEVKIT_OFF:
                     if rx.search(text):
                         out.append((str(f), what))
@@ -445,11 +451,14 @@ def _repair(include_codex: bool) -> list:
     left = []
     if "claude" in targets:
         try:
-            setup.write_claude_settings()
+            wrote = setup.write_claude_settings()
         except setup.SettingsNotWritten as e:  # the user settings left as they are: their drifts stay unrepaired
             left.append(str(e))
             drifts = [d for d in drifts if d.target != "claude"]
             _log(f"left claude unrepaired: {e}")
+        else:
+            if not wrote:  # they already held devkit's values: nothing of this repair's to log
+                drifts = [d for d in drifts if d.target != "claude"]
     if "instructions" in targets:
         setup.write_agent_instructions(quiet=True)
     if "skills" in targets:

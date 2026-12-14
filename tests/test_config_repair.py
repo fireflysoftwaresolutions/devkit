@@ -220,6 +220,45 @@ class RepairLockTests(_Home):
         self.assertEqual(list(result["got"]), [])
         self.assertNotRegex(self.log(), r"\brepaired ")
 
+    def test_repair_logs_and_reports_nothing_when_the_user_settings_already_hold_devkits_values(self):
+        # B-igtxxylw9uf7: a drift compared before another writer restored it is no repair of this one
+        self.write_settings()
+        before = self.settings.read_bytes()
+        stale = [policy.Drift("claude", "disableAllHooks", True, False)]
+        with mock.patch.object(policy, "diff", lambda **k: list(stale)):
+            got = policy.repair(quiet=True)
+        self.assertEqual(list(got), [])
+        self.assertEqual(got.left, [])
+        self.assertNotIn("repaired claude", self.log())
+        self.assertEqual(self.settings.read_bytes(), before)
+
+    def test_a_repair_that_writes_logs_what_it_restored(self):
+        self.write_settings(disableAllHooks=True)
+        got = policy.repair(quiet=True)
+        self.assertEqual([(d.target, d.key) for d in got], [("claude", "disableAllHooks")])
+        self.assertIn("repaired claude disableAllHooks: true -> false", self.log())
+        self.assertNotIn("disableAllHooks", json.loads(self.settings.read_text()))
+
+
+class ProjectOverrideTests(unittest.TestCase):
+    # B-igtxxylw9uf7: the doctor row "no project switches devkit off" reads disableAllHooks as Claude Code does
+    def test_any_top_level_disable_all_hooks_but_false_switches_devkit_off(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        files = {"acme/one/.claude/settings.json": '{"disableAllHooks": 1}',
+                 "acme/two/.claude/settings.local.json": '{"disableAllHook\\u0073": true}',
+                 "acme/three/.claude/settings.json": '{"disableAllHooks": "yes"}',
+                 "acme/off/.claude/settings.json": '{"disableAllHooks": false}',
+                 "acme/nested/.claude/settings.json": '{"x": {"disableAllHooks": true}}'}
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True)
+            (root / rel).write_text(text)
+        got = {str(Path(f).relative_to(root)): what for f, what in policy.project_overrides(root)}
+        self.assertEqual(sorted(got), ["acme/one/.claude/settings.json", "acme/three/.claude/settings.json",
+                                       "acme/two/.claude/settings.local.json"])
+        self.assertIn("disables every hook", got["acme/one/.claude/settings.json"])
+        self.assertIn("disableAllHooks is 1", got["acme/one/.claude/settings.json"])
+
 
 if __name__ == "__main__":
     unittest.main()
