@@ -32,7 +32,7 @@ import _hermetic  # noqa: E402
 
 _hermetic.activate()  # a probe that imports this module by path gets the suite's temporary home too
 
-from devkit import audit, backup, branches, canary, cli, core, crew, gitx, notes, pipelines, progress, registry, work  # noqa: E402,E501
+from devkit import audit, backup, branches, canary, cli, core, crew, delivery, gitx, notes, pipelines, progress, registry, work  # noqa: E402,E501
 
 GITHUB_URL = "https://github.com/acme/widget.git"
 PID = "acme/widget"
@@ -1499,6 +1499,22 @@ class PruneTests(PruneCase):
             self.assertTrue(self.local(kept), kept)
         self.assertTrue(self.on_origin("feat/open"))
         self.assertIn("deleted local fix/picked and its worktree", out)
+
+    # A long-lived branch other than the permanent ones (a staging branch the release flow keeps) is named in the
+    # project's delivery policy: prune keeps it, here and on origin, like develop.
+    def test_a_branch_the_delivery_policy_names_is_kept_here_and_on_origin(self):
+        self.feature("staging", "feat: stage the thing", push=True)
+        git(self.repo, "merge", "-q", "--ff-only", "staging")
+        git(self.repo, "push", "-q", "origin", "main")
+        with mock.patch.object(delivery, "POLICIES", self.root / "handoff" / "policies"):
+            policy = delivery.policy_path(delivery.scope_for(self.repo))
+            policy.parent.mkdir(parents=True, exist_ok=True)
+            policy.write_text(json.dumps({"branch_model": "trunk", "release_flow": "feat/* → staging → main"}))
+            rc, out = self.dev("branch", "prune", "--apply")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((bool(self.local("staging")), bool(self.on_origin("staging"))), (True, True), out)
+        self.assertIn("local staging protected: a long-lived branch of the delivery policy", out)
+        self.assertIn("remote staging protected: a long-lived branch of the delivery policy", out)
 
     def test_each_deletion_is_audited_with_how_the_branch_was_merged(self):
         self.scene()

@@ -1364,6 +1364,7 @@ def prune_plan(top, prs=None, offline=False, where=("local", "remote"), now=None
                 numbers = {p.get("number") for p in opens}
                 prs = opens + [p for p in prs if p.get("number") not in numbers]
     held, unreadable = read_embargoes(c.pid)
+    named = policy_branches(c.top)
     done = backups(c.pid)
     trees = registry.list_worktrees(Path(c.main))
     in_main = (trees[:1] or [{}])[0].get("branch")
@@ -1391,11 +1392,10 @@ def prune_plan(top, prs=None, offline=False, where=("local", "remote"), now=None
              "worktree": w["path"] if w else None, "action": "keep", "why": "",
              "backup": bool((done.get(name) or {}).get("backup")),
              "pr_merged": m["how"] == "pr" or pr_merge(c.top, name, sha, base, mine) is not None}
-        protect = ("the default branch" if name == c.default else
-                   "a permanent branch" if name in _permanent() else
-                   "the current branch" if name == c.branch else
-                   "checked out in the main checkout" if kind == "local" and name == in_main else
-                   "embargoed" if name in (held or {}) else None)
+        protect = long_lived(c.top, name, c.default, named) or (
+            "the current branch" if name == c.branch else
+            "checked out in the main checkout" if kind == "local" and name == in_main else
+            "embargoed" if name in (held or {}) else None)
         if protect:
             r.update(state="protected", why=f"protected: {protect}")
         elif open_pr:
@@ -1435,6 +1435,36 @@ def prune_plan(top, prs=None, offline=False, where=("local", "remote"), now=None
 def _permanent() -> set:
     from . import gitrules
     return set(gitrules.PERMANENT_BRANCHES)
+
+
+_BRANCH_WORD = re.compile(r"[A-Za-z0-9][\w./-]*")
+
+
+def policy_branches(top) -> set:
+    """The branch names the project's recorded delivery policy names in its branch model and release flow (a staging
+    branch in `feat/* → staging → main`); a name is any word there, so only an exact branch name ever matches."""
+    from . import gitx
+    policy = gitx.delivery_policy(top)
+    words = set()
+    for key in ("branch_model", "release_flow"):
+        if isinstance(policy.get(key), str):
+            words |= {w.rstrip("./-") for w in _BRANCH_WORD.findall(policy[key])}
+    return words
+
+
+def long_lived(top, name: str, default: str, named=None) -> str:
+    """Why `name` is a long-lived branch that devkit never deletes, here or on the remote, or '': the default branch,
+    a permanent one (main, master, develop, trunk, gh-pages) or one the delivery policy names (policy_branches; pass
+    `named`, its result, when asking for many branches)."""
+    if not name:
+        return ""
+    if name == default:
+        return "the default branch"
+    if name in _permanent():
+        return "a permanent branch"
+    if name in (policy_branches(top) if named is None else named):
+        return "a long-lived branch of the delivery policy"
+    return ""
 
 
 def _record(plan: dict, r: dict, what: str, outcome: str = "ok", error: str = "") -> None:

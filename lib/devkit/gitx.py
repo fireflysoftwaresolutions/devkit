@@ -4747,12 +4747,15 @@ def _pr_merge(c, a) -> int:
         args += ["--subject", subject, "--body", body]
     if auto:
         args.append("--auto")
-    if not a.keep_branch and not auto:
+    from . import branches
+    lasting = branches.long_lived(c.top, p.get("headRefName") or "", c.default)  # never deleted, here or on GitHub
+    if not a.keep_branch and not lasting and not auto:
         args.append("--delete-branch")
     if a.dry_run:
         ok(f"dry run: would merge #{n} ({method}) into {p.get('baseRefName')}" +
            (" · auto, once the checks and reviews the base branch requires pass" if auto else "") +
-           ("" if a.keep_branch or auto else " · delete the branch"))
+           (f" · {p.get('headRefName')} kept: {lasting}" if lasting else
+            "" if a.keep_branch or auto else " · delete the branch"))
         if method == "squash":
             print(f"  subject: {subject}\n  body: " + (body.replace("\n", "\n        ") or "-"))
         return 0
@@ -4760,13 +4763,15 @@ def _pr_merge(c, a) -> int:
     if not done:
         return fail(f"gh pr merge failed: {err}")
     if not auto:
-        return _merged(c, a, p, method, "remote branch deleted")
+        return _merged(c, a, p, method, lasting or _remote_after_merge(c, p.get("headRefName")), lasting=bool(lasting))
     # gh merges at once a PR that nothing holds any more (the required checks passed meanwhile): what GitHub did
     now, err = gh_json(["pr", "view", str(n), "-R", c.slug, "--json", "state,autoMergeRequest"], c)
     state = (now or {}).get("state") if isinstance(now, dict) else None
     if state == "MERGED":
-        return _merged(c, a, p, method, "remote branch deleted" if repo.get("deleteBranchOnMerge") else
-                       "remote branch kept (the repository does not delete merged branches: dev branch prune --apply)")
+        return _merged(c, a, p, method, lasting or (
+            _remote_after_merge(c, p.get("headRefName")) if repo.get("deleteBranchOnMerge") else
+            "remote branch kept (the repository does not delete merged branches: dev branch prune --apply)"),
+            lasting=bool(lasting))
     if state == "OPEN" and now.get("autoMergeRequest"):
         ok(f"auto-merge ({method}) enabled for #{n}: GitHub merges it once the checks and reviews the base branch "
            f"requires pass, which can be before every job ends · dev ci watch --wait --pr {n}")
@@ -4778,12 +4783,26 @@ def _pr_merge(c, a) -> int:
                 f"it merged or waits")
 
 
-def _merged(c, a, p: dict, method: str, remote: str) -> int:
-    """The bookkeeping of a merged PR `p`: the local branch and its clean worktree (unless --keep-branch), the PR
-    cache, and the open items linked to the branch. `remote`: what happened to the remote branch."""
+def _remote_after_merge(c, head: str) -> str:
+    """What happened to a merged PR's branch on origin, as origin shows it now: deleted only once it is gone (branch
+    protection keeps a branch that gh was asked to delete)."""
+    rc, out, _ = core.git(c.top, "ls-remote", "--heads", "origin", f"refs/heads/{head}", timeout=60)
+    if rc != 0:
+        return "remote branch not checked (origin could not be read: dev branch prune lists it)"
+    if out.strip():
+        return "remote branch kept on GitHub (a branch protection rule can keep it: dev branch prune lists it)"
+    return "remote branch deleted"
+
+
+def _merged(c, a, p: dict, method: str, remote: str, lasting: bool = False) -> int:
+    """The bookkeeping of a merged PR `p`: the local branch and its clean worktree (unless --keep-branch, or the branch
+    is long-lived), the PR cache, and the open items linked to the branch. `remote`: what happened to the remote
+    branch; with `lasting`, why the branch is long-lived and stays on both sides."""
     n = p["number"]
     tail, kept = [f"merged #{n} ({method}) into {p.get('baseRefName')}"], ""
-    if not a.keep_branch:
+    if lasting:
+        tail.append(f"{p.get('headRefName')} kept: {remote}")
+    elif not a.keep_branch:
         tail.append(remote)
         note, kept = _after_merge(c, p.get("headRefName"), p)
         tail.append(note)
