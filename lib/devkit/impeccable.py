@@ -21,9 +21,10 @@ command does the launcher's job from devkit's own paths instead:
    is dropped: IMPECCABLE_BIN picks another engine, and the others move its downloads, caches and plugins.
 
 An engine that fails these checks is refused with the fix, `dev install --only skills`. So is, for every caller, any
-first word that is no verb the impeccable skill runs (ALLOWED, plus logout), and --trust-hooks on any verb: the other
-verbs install, update or link impeccable, wire its hooks, sign in, connect a service or sync its switches. The verbs
-the skill runs and their words are the caller's: the engine runs them for any caller, in the caller's folder."""
+first word that is no verb the impeccable skill runs (ALLOWED, plus logout), the skill's hooks and designer verbs
+(SKILL_REFUSED), and --trust-hooks on any verb: the other verbs install, update or link impeccable, wire its hooks,
+sign in, connect a service or sync its switches. The verbs the skill runs and their words are the caller's: the engine
+runs them for any caller, in the caller's folder."""
 from __future__ import annotations
 
 import argparse
@@ -59,6 +60,8 @@ ALLOWED = frozenset((
     "live-poll", "live-resume", "live-server", "live-status", "live-wrap",
     "logout", "--help", "-h", "--version", "-v"))
 TRUST_HOOKS = "--trust-hooks"  # lets the engine wire hooks into the agents' settings, on any verb that takes it
+SKILL_REFUSED = {"hooks": "wires hooks into your agents' settings",  # verbs the skill runs that devkit refuses anyway
+                 "designer": "connects a service (Impeccable's Loop app)"}
 
 class Refused(core.Refusal):
     """Why `dev impeccable` does not run the engine."""
@@ -132,10 +135,13 @@ def engine_env(skill, environ=None) -> dict:
 
 
 def refusal(args) -> str:
-    """Why devkit runs the engine with `args` for no caller, or '' when it runs them: --trust-hooks on any verb, or a
-    first word that is no verb the skill runs (ALLOWED)."""
+    """Why devkit runs the engine with `args` for no caller, or '' when it runs them: --trust-hooks on any verb, a verb
+    of the skill that devkit refuses anyway (SKILL_REFUSED), or a first word that is no verb the skill runs (ALLOWED)."""
     if any(a == TRUST_HOOKS or a.startswith(TRUST_HOOKS + "=") for a in args):
         return f"{TRUST_HOOKS} lets impeccable wire hooks into your agents' settings, so devkit runs no verb with it"
+    if args and args[0] in SKILL_REFUSED:
+        return (f"the impeccable skill runs `{args[0]}`, but devkit refuses it because it {SKILL_REFUSED[args[0]]}, for "
+                "every caller")
     if args and args[0] not in ALLOWED:
         return (f"`{args[0]}` is not one of the verbs the impeccable skill runs, so devkit runs it for no caller: the "
                 "others install, update or link impeccable outside devkit's pinned copy, wire its hooks, sign in, "

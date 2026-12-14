@@ -234,6 +234,16 @@ class RefusedVerbTests(WrapperCase):
                 self.assertEqual((rc, argv), (1, None), err)
                 self.assertIn(FIX, err)
 
+    def test_the_skills_hook_and_designer_verbs_are_refused_with_their_reason(self):
+        # the skill runs `hooks …` and `designer --wait`, so their refusal says why instead of calling them foreign
+        for args, why in ((["hooks", "ignore-value", "overused-font"], "wires hooks into your agents' settings"),
+                          (["designer", "--wait"], "connects a service")):
+            with self.subTest(args=args):
+                rc, err, argv = self.run_as(args)
+                self.assertEqual((rc, argv), (1, None), err)
+                self.assertIn(f"the impeccable skill runs `{args[0]}`, but devkit refuses it because it {why}", err)
+                self.assertNotIn("is not one of the verbs", err)
+
     def test_trust_hooks_is_refused_on_any_verb(self):
         for args in (["doctor", "--trust-hooks"], ["context", "--trust-hooks=yes"], ["detect", "src", "--", "--trust-hooks"]):
             with self.subTest(args=args):

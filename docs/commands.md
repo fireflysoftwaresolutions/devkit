@@ -541,7 +541,8 @@ between. Before every run, the command checks the engine's SHA-256 against the i
 skills folder. A refusal runs nothing and names the fix, `dev install --only skills`. Otherwise the command exits
 with the engine's exit code.
 
-It runs only the engine verbs the impeccable skill runs, plus `logout`, and refuses `--trust-hooks` on any verb.
+It runs only the skill's verbs, except the ones that wire hooks or connect a service, plus `logout`, and refuses
+`--trust-hooks` on any verb.
 Any other first word exits with `1`, for you and for agents: the other verbs install, update, or link impeccable
 outside devkit's pinned copy, wire its hooks into the agents' settings, sign in, connect a service, or sync its
 switches. The skill's verbs run for whoever calls them, from any folder. Agents and crew members run impeccable this way, never by the launcher's path,

@@ -338,11 +338,13 @@ would silence hooks you wired yourself. `dev impeccable` sets it for its own run
 
 `dev impeccable <verb> [args…]` does the launcher's job from devkit's own paths, without a shell:
 
-1. It runs only the engine verbs the impeccable skill runs, such as `context`, `detect`, `doctor`, `shot`, `live` and
-   the other `live-…` verbs, `critique-storage`, and `pin`, plus `logout`, and it refuses `--trust-hooks` on any verb.
-   Every other first word is refused for every caller, your own shell included: the other verbs install, update, or
-   link impeccable outside devkit's pinned copy (`install`, `update`, `skills`, `link`), wire hooks into the agents'
-   settings (`hooks`, `hook-admin`), sign in or connect a service (`login`, `loop`, `designer`), or sync switches
+1. It runs only the skill's verbs, except the ones that wire hooks or connect a service, plus `logout`: `context`,
+   `detect`, `doctor`, `shot`, `live` and the other `live-…` verbs, `critique-storage`, `pin`, and the rest. It refuses
+   `--trust-hooks` on any verb. The skill also runs `hooks` and `designer`, and devkit refuses both and says why:
+   `hooks` wires hooks into the agents' settings, and `designer` connects a service (Impeccable's Loop app). Every
+   other first word is refused for every caller, your own shell included: the other verbs install, update, or link
+   impeccable outside devkit's pinned copy (`install`, `update`, `skills`, `link`), wire hooks into the agents'
+   settings (`hook-admin`), sign in or connect a service (`login`, `loop`), or sync switches
    (`switches…`, `agent-lines-refresh`). A path, URL, or option as the first word, which the engine would scan with
    `detect`, is refused too: name `detect`. It prints why and exits with `1`; devkit installs and updates impeccable
    with `dev install --only skills`.
