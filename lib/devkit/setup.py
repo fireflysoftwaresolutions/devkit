@@ -952,8 +952,18 @@ def setup_handoff():
                 else:
                     fail("another devkit process kept the handoff repository busy, so nothing was committed; "
                          "dev sync commits and pushes it")
-            rc3, _, err = core.git(HANDOFF, "push", "-q", "-u", "origin", "main", timeout=120)
-            done("initialised and pushed") if rc3 == 0 else fail(f"push failed: {err}")
+            # the push check of every dev sync: a commit that publishes a team policy file no Mac could load stays here.
+            # With the remote's history fetched, only the commits this push adds are checked (@{u}..HEAD)
+            if core.git(HANDOFF, "rev-parse", "-q", "--verify", "origin/main")[0] == 0:
+                core.git(HANDOFF, "branch", "-q", "--set-upstream-to", "origin/main")
+            held = work.unpublishable_commits(HANDOFF)
+            if held:
+                fail("not pushed: " + "; ".join(f"{p} ({why}{', commit ' + sha if sha else ''})"
+                                                for p, why, sha in held)
+                     + "; fix the file, commit, and dev sync pushes it")
+            else:
+                rc3, _, err = core.git(HANDOFF, "push", "-q", "-u", "origin", "main", timeout=120)
+                done("initialised and pushed") if rc3 == 0 else fail(f"push failed: {err}")
     else:
         for f in tpl.iterdir():
             if not (HANDOFF / f.name).exists():
