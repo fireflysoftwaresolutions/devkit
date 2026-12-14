@@ -1749,10 +1749,12 @@ def _check_writes(agent: str, data: dict):
         _swallowed("scope-write", ex)
 
 
-def _reconcile(agent: str, data: dict):
-    """The reconciler at every hook of the session (progress.reconcile_hook), while the hook has time to spare
-    (budget.allows): the next hook reconciles again. Never raises."""
-    if _headless() or not budget.allows("reconcile"):
+def _reconcile(agent: str, data: dict, must: bool = False):
+    """The reconciler at every hook of the session (progress.reconcile_hook). Bookkeeping, done while the hook has
+    time to spare (budget.allows) and again by the next hook; but `must` before a member's binding, which it decides
+    (a lane that stopped meanwhile, such as an interrupted Codex child, passes admission again before it binds), so
+    then it runs whatever the time. Never raises."""
+    if _headless() or not (must or budget.allows("reconcile")):
         return
     try:
         from . import progress
@@ -3607,13 +3609,15 @@ def pre_tool(agent: str):
     as a notice in its lane (_post_codex_advice). It never denies or asks: the only permission decision it emits is
     `allow` on a Codex rewrite, which is how Codex applies a changed input (_rewrite), and only for a call that is one
     plain devkit call or where Codex never asks (_codex_may_rewrite); any other Codex call keeps its input and gets no
-    decision. A failure anywhere leaves the call to run with no output (run() logs it). The reconciler runs last, so
-    the call's identity, route and binding have the hook's budget first."""
+    decision. A failure anywhere leaves the call to run with no output (run() logs it). For a member's call the
+    reconciler runs first, with its binding, as must-run work; for the main session's calls it runs last, so the
+    call's identity and route have the hook's budget first."""
     data = _stdin_json()
     try:
         _pre_tool(agent, data)
     finally:
-        _reconcile(agent, data)
+        if not data.get("agent_id"):
+            _reconcile(agent, data)
 
 
 def _stamp_session(agent: str, data: dict):
@@ -3635,7 +3639,8 @@ def _pre_tool(agent: str, data: dict):
         _swallowed("pre-tool", e)
     if data.get("agent_id"):  # late binding: this call already runs with its launch's step and scope
         try:
-            with _must_run():  # the binding gets the hook's budget before any bookkeeping
+            with _must_run():  # the lane's state, then its binding, get the hook's budget before any bookkeeping
+                _reconcile(agent, data, must=True)
                 if agent == "codex" and data.get("session_id") and data.get("tool_use_id"):
                     # A delivered child hook identifies its caller. Native lineage can repair a missed start here; it
                     # cannot identify CLI callers on hosts that deliver neither lifecycle nor child tool hooks.
@@ -4412,16 +4417,20 @@ def post_tool_payload(agent: str, data: dict):
     except Exception:
         opened = None
     _close_call(data)
+    member = bool(data.get("agent_id"))
     try:
-        with _must_run():  # the binding gets the hook's budget before any bookkeeping
+        with _must_run():  # the lane's state, then the binding, get the hook's budget before any bookkeeping
+            if member:
+                _reconcile(agent, data, must=True)
             _bind_launch(agent, data)
-            if data.get("agent_id"):
+            if member:
                 _bind_member(agent, data)
     except state.StateHeld as e:
         _bind_dropped("post-tool", agent, data, e)
     except Exception:
         _log(f"post-tool bind {agent}: {traceback.format_exc()[-300:]}")
-    _reconcile(agent, data)
+    if not member:
+        _reconcile(agent, data)
     _prompt_refresh(data)
     # main: a compaction only the transcript shows (its brief) or "Not in the summary"; a member: its reminder after
     # its own compaction. Each once

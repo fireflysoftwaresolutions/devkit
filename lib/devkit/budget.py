@@ -25,14 +25,15 @@ parts once and records the run's time (bugs.hook_ended).
 
 Rules
 - What keeps devkit correct never asks allows(): a call's identity and call token, the route of a member's call to
-  its lane, the binding of a lane to its launch's step (with the Codex launch record it needs), and every check that
-  refuses a call or sends a turn back. It runs first, with whatever time is left. Its lock waits are bounded by
+  its lane, the binding of a lane to its launch's step (with the reconciler before it, which decides whether a lane
+  that stopped passes admission again, and the Codex launch record it needs), and every check that refuses a call or
+  sends a turn back. It runs first, with whatever time is left. Its lock waits are bounded by
   wait(), so a lock held past the deadline ends the hook on time with the call let through, as a kill would let it
   through, instead of a kill that loses the rest. A binding may wait longer than any other wait (must_wait): before
   any bookkeeping, it gets the budget but the share the rest keeps; one still kept out is noted in .dropped and done
   again by the session's next hook (hooks._retry_binds).
-- Only bookkeeping that the next hook does again asks allows(): the reconciler, continuity, the prompt's facts, the
-  status canary, message delivery and scratch-folder checks.
+- Only bookkeeping that the next hook does again asks allows(): the reconciler of the main session's calls,
+  continuity, the prompt's facts, the status canary, message delivery and scratch-folder checks.
 - No imports from devkit: core and state ask it, and it must load before them.
 """
 from __future__ import annotations

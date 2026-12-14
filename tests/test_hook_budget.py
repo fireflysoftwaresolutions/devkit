@@ -65,10 +65,10 @@ class SkippedBookkeepingTests(HookCase):
         self.ran.clear()
         with _limits(post_tool=0):
             self.post_tool()
-        self.assertEqual(self.ran, ["bind"])
+        self.assertEqual(self.ran, ["reconcile", "bind"])  # a member's lane state and binding run whatever the time
         lines = self.budget_lines()
         self.assertEqual(len(lines), 1, lines)  # one line for the run, naming each part it skipped
-        for part in ("reconcile", "prompt refresh", "continuity", "messages"):
+        for part in ("prompt refresh", "continuity", "messages"):
             self.assertIn(part, lines[0])
 
     def test_a_prompt_starts_its_turn_before_the_reconciler_and_without_it_when_no_time_is_left(self):
@@ -125,7 +125,9 @@ class SkippedBookkeepingTests(HookCase):
 
 
 class PreToolOrderTests(unittest.TestCase):
-    # a crew member's shell call through the real PreToolUse hook: its lane's route and call token come first
+    # shell calls through the real PreToolUse hook. A member's: its lane's state (the reconciler, which decides whether
+    # a stopped lane passes admission again), its binding, route and call token, whatever the time. The main
+    # session's: its call token first, the reconciler after it, as bookkeeping
     def setUp(self):
         self.state = TempState().__enter__()
         self.addCleanup(self.state.__exit__, None, None, None)
@@ -135,39 +137,40 @@ class PreToolOrderTests(unittest.TestCase):
         self.call = {"session_id": "s1", "agent_id": "a_tank", "agent_type": "devkit:tank", "tool_name": "Bash",
                      "tool_use_id": "toolu_order1", "permission_mode": "bypassPermissions", "cwd": str(ROOT),
                      "hook_event_name": "PreToolUse", "tool_input": {"command": 'dev progress note "working"'}}
+        self.main = {k: v for k, v in self.call.items() if k not in ("agent_id", "agent_type")}
+        self.main.update(tool_use_id="toolu_main1", tool_input={"command": "git status --short"})
         self.order = []
-        real_bind, real_reconcile = pg.bind, pg.reconcile_hook
+        for name, label in (("bind", "bind"), ("reconcile_hook", "reconcile"), ("call_opened", "ledger")):
+            real = getattr(pg, name)
 
-        def bind(*a, **k):
-            self.order.append("bind")
-            return real_bind(*a, **k)
-
-        def reconcile(*a, **k):
-            self.order.append("reconcile")
-            return real_reconcile(*a, **k)
-        for p in (mock.patch.object(pg, "bind", bind), mock.patch.object(pg, "reconcile_hook", reconcile)):
+            def spy(*a, _real=real, _label=label, **k):
+                self.order.append(_label)
+                return _real(*a, **k)
+            p = mock.patch.object(pg, name, spy)
             p.start()
             self.addCleanup(p.stop)
 
-    def pre_tool(self):
+    def pre_tool(self, call):
         out = io.StringIO()
-        with mock.patch("sys.stdin", io.StringIO(json.dumps(self.call))), contextlib.redirect_stdout(out):
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(call))), contextlib.redirect_stdout(out):
             hooks.run("pre-tool", "claude")
         spec = (json.loads(out.getvalue()) if out.getvalue().strip() else {}).get("hookSpecificOutput") or {}
         return (spec.get("updatedInput") or {}).get("command", "")
 
-    def test_the_reconciler_runs_after_the_member_is_bound(self):
-        with _limits(pre_tool=15):
-            command = self.pre_tool()
-        self.assertIn("DEVKIT_FROM_AGENT=a_tank", command)
-        self.assertEqual(self.order, ["bind", "reconcile"])
-
-    def test_with_no_time_left_the_call_keeps_its_route_and_token_and_skips_the_reconciler(self):
+    def test_with_no_time_left_a_member_still_reconciles_and_binds_and_the_main_session_skips_the_reconciler(self):
         with _limits(pre_tool=0):
-            command = self.pre_tool()
-        self.assertIn("DEVKIT_FROM_AGENT=a_tank", command)
-        self.assertRegex(pg.call_entry(self.call).get("token_sha256") or "", r"^[0-9a-f]{64}$")
-        self.assertEqual(self.order, ["bind"])
+            command = self.pre_tool(self.call)
+            self.assertIn("DEVKIT_FROM_AGENT=a_tank", command)
+            self.assertRegex(pg.call_entry(self.call).get("token_sha256") or "", r"^[0-9a-f]{64}$")
+            self.assertEqual([x for x in self.order if x != "ledger"], ["reconcile", "bind"])
+            self.order.clear()
+            self.pre_tool(self.main)
+        self.assertEqual(self.order, ["ledger"])  # its call token still; the reconciler waits for a hook with time
+
+    def test_a_main_session_call_is_reconciled_after_its_call_token(self):
+        with _limits(pre_tool=15):
+            self.pre_tool(self.main)
+        self.assertEqual(self.order, ["ledger", "reconcile"])
 
 
 class DroppedBindTests(unittest.TestCase):
