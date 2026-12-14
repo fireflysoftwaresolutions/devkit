@@ -144,7 +144,7 @@ class ImpeccableAutoTests(WrapperCase):
         super().setUp()
         self.root, self.config = agent(self)
 
-    def test_auto_runs_verified_engine_off_allowlist(self):
+    def test_auto_runs_the_skills_verbs(self):
         with mock.patch.dict("os.environ", {"FAKE_ENGINE_OUT": str(self.out)}):
             for args in (["doctor", "--fix"], ["context"], ["live-poll"], ["critique-storage", "write", "s", "b.md"]):
                 self.assertEqual(impeccable.run(args, cwd=str(self.project)), 0)
