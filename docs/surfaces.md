@@ -32,7 +32,7 @@ the Code tab.
 | Required skills and known pitfalls in crew briefs | Yes, added to every brief | Yes | `dev crew brief` names them; SubagentStart also returns required skills, known pitfalls, and the report format | The same; required-skill context observed in this app investigation | Not applicable |
 | Crew gates when a member stops | Yes: status block, `dev progress step`, then proofs, skills, unfinished work, tests, and lessons | Yes | Implemented at SubagentStop for recorded launches; covered by hook contract tests | Live SubagentStop sent a member back for missing `dev progress step`; other gates have contract coverage | Not applicable |
 | After the context is compacted | PreCompact keeps a checkpoint and tells the summarizer what to keep; SessionStart gives the continuity brief (the run, the crew working now, what waits, your latest requests) before the workspace context; the next hook names what the summary left out | The same | The checkpoint and the brief (`compact` source); Codex sends no summary to check. Verified on the payloads Codex CLI 0.167 sends | As in the CLI | `devkit_resume` gives the same brief, with your request text only when the chat is the session's own provider |
-| Sessions on one Mac: see the others, talk, claim, escalate ([Teams and machines](teams.md#sessions-on-one-mac)) | Every `dev session` command; a background `dev watch --wait` wakes the session for other sessions' messages | The same | Every `dev session` command; use a bounded foreground wait and resume its process if the host yields | The same; `--timeout` is in minutes, so `--timeout 0.1` waits up to six seconds | No |
+| Sessions on one Mac: see the others, talk, claim, escalate ([Sessions on one Mac](sessions.md)) | Every `dev session` command; a background `dev watch --wait` wakes the session for other sessions' messages | The same | Every `dev session` command; use a bounded foreground wait and resume its process if the host yields | The same; `--timeout` is in minutes, so `--timeout 0.1` waits up to six seconds | No |
 | Status block checked and scored | Implemented at Stop for development turns | The same | Implemented; contract tests cover scoring and send-backs | Projectless app sessions exposed a scoring gap; see the evidence matrix below | Asked for, not checked |
 | Writes code | Yes | Yes | Yes | Yes | No |
 | Verified in real sessions | Terminal: yes. IDEs: none recorded yet | Yes | Partly, with Codex CLI 0.167.0 (see below) | Partly, on November 10, 2026; gaps and evidence below | The tools have tests; `dev desktop status` checks the install |
@@ -163,6 +163,40 @@ acknowledge or answer canonical messages.
 
 Source and fixture checks do not establish installed host behavior. Live acceptance still needs to verify
 message recovery in each host and actual macOS display and permission persistence for the branded DevKit app.
+
+## Host versions
+
+devkit 26.12.0 was checked with these host versions on December 14, 2026. Older and newer versions were not checked
+for this release.
+
+| Host | Checked with | What devkit reads or checks there | Read your version |
+| --- | --- | --- | --- |
+| Claude Code in Terminal and IDEs | 2.1.346 | The hooks; `claude plugin list --json` for the folder Claude Code really loads devkit's plugin from (`readFromFolder`, else `installPath`), which `dev doctor` compares with the pinned copy in the row `devkit plugin copy is current` | `claude --version`, or `dev agents` |
+| Claude Desktop and its Code tab | 19.9903.1; the Code tab runs Claude Code 2.1.345 | In the Code tab, the same hooks, and Claude Code found under `~/Library/Application Support/Claude/`, a path with a space in it, so each call's token names its caller (see [The crew › Who is calling](crew.md#who-is-calling)). For chat and Cowork, `dev desktop status` reads the extension's install record | Claude › About Claude |
+| Codex CLI | 0.167.2 | The hooks; `codex plugin list --json` for the plugins' state (devkit's own marketplace first, then one full read for up to 180 s); the models the account lists, for `review_model` and the profiles | `codex --version`, or `dev agents` |
+| Codex in the ChatGPT app | 0.173.0-alpha.4.1, the app's own copy of Codex | The same reads, with the app's binary, after the CLI's, so it finds OpenAI's catalog cache warm | `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex --version` |
+
+What devkit changed in this release for these hosts:
+
+- Codex plugins: read from `codex plugin list --json`, never from its table text, so a slow catalog is a warning
+  (could not read the list, or the remote catalog unreachable), never `0/11 enabled`; withdrawn plugins say `dev ext remove`
+  (see [Skills and plugins › Codex plugins](skills-and-plugins.md#codex-plugins)).
+- Codex models: devkit writes only models your account lists, with `model_fallbacks` (see
+  [Models and tokens › Codex profiles](models-and-tokens.md#codex-profiles)).
+- Codex plugins that Codex keeps current itself, and the ones it installs by default for the ChatGPT account, are no
+  longer drift failures (see
+  [Skills and plugins › Who changes extensions](skills-and-plugins.md#who-changes-extensions-and-how-drift-shows)).
+- Claude Desktop's Code tab: state changes work again for the tech lead and the crew (see
+  [Troubleshooting](troubleshooting.md#a-dev-command-says-devkit-could-not-verify-its-caller)).
+
+On an older host:
+
+- **Codex older than 0.174** installs OpenAI's remote plugins without a signature check. A plugin that Codex updated
+  itself is a warning that says so; update with `brew upgrade --cask codex`. The ChatGPT app updates its own copy of
+  Codex with the app.
+- **Codex without `codex plugin list --json`.** It was seen in 0.167.0 and 0.173.0; older versions were not checked.
+  Without it, `dev doctor` says it could not read the plugin list. Update Codex.
+- **Claude Code and Claude Desktop** update themselves; `claude update` updates Claude Code in Terminal now.
 
 ## Surfaces devkit does not reach
 

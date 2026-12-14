@@ -10,7 +10,7 @@ machine.
 | Guide | What it covers |
 | --- | --- |
 | [Getting started](getting-started.md) | Your first install step by step, even without a terminal habit; the setup wizard, the pinned copy, Tab completion and the zsh helpers (`dev setup shell`), onboarding another developer, the first-day checklist, updating and `dev update --check`, what devkit touches |
-| [Where to use devkit](surfaces.md) | The six surfaces compared: hooks, crew, routing, skills in briefs, and status block checks on each, and which tutorial to follow |
+| [Where to use devkit](surfaces.md) | The six surfaces compared: hooks, crew, routing, skills in briefs, and status block checks on each, which tutorial to follow, and the host versions this release was checked with |
 | [Concepts](concepts.md) | How devkit fits together (its parts, what happens in a turn, who checks what), workspace layout, project ids, how work is organized, from plan to operate, the handoff repository and notes, worktrees, agents' permissions and what devkit still checks, the status block, the session-start welcome, and background sync and scheduled jobs |
 
 ## Tutorials: your first task
@@ -22,8 +22,8 @@ block, progress updates, approvals, the crew graph, and the dashboard.
 | --- | --- |
 | [Claude Code](tutorials/claude-code.md) | Claude Code in Terminal, VS Code, or a JetBrains IDE |
 | [Claude Desktop's Code tab](tutorials/claude-desktop.md) | The Code tab of Claude Desktop, where development happens in the app |
-| [Codex CLI](tutorials/codex-cli.md) | Codex in Terminal (not verified live yet) |
-| [Codex in the ChatGPT app](tutorials/chatgpt-codex.md) | Codex in the ChatGPT desktop app (not verified live yet) |
+| [Codex CLI](tutorials/codex-cli.md) | Codex in Terminal (partly verified live; see [the evidence](surfaces.md#evidence-matrix)) |
+| [Codex in the ChatGPT app](tutorials/chatgpt-codex.md) | Codex in the ChatGPT desktop app (partly verified live; see [the evidence](surfaces.md#evidence-matrix)) |
 | [Claude Desktop chat and Cowork](tutorials/desktop-chat-and-cowork.md) | Status, plans, and reports through the devkit extension; code changes go to the Code tab |
 
 Then follow one request the whole way:
@@ -37,6 +37,7 @@ Then follow one request the whole way:
 | Guide | What it covers |
 | --- | --- |
 | [Teams and machines](teams.md) | Sharing a handoff repository: work items, locks, reasons, and history, shipped and stale items and `dev task reconcile`, delegation, versioned plans, session logs, presence, merge rules, a handoff repository that stopped syncing |
+| [Sessions on one Mac](sessions.md) | Two or more agent sessions on this Mac: see who else works here, talk to another session, claim a shared resource, and escalate a disagreement to you (`dev session ls`, `tell`, `ask`, `claim`, `escalate`) |
 | [Work states](work-states.md) | The states of work items and locks, runs, steps, and crew lanes, decisions and crew messages, waits and CI watches, the pinned install, and branches after a merge: what moves each, where you see it, and how to repair drift |
 | [Initiatives](initiatives.md) | Cross-project initiatives: creating them, who may write what, progress, adopting an older handoff repository |
 | [The crew](crew.md) | devkit's 25 specialist agents and the tech lead (Morpheus): who does what, parallel or in sequence, slots, lanes, scopes, messages, delegation, guided or automatic decisions, moot and withdrawn decisions, how the tech lead asks you, the crew canary, and rooms (planned, not available yet) |
@@ -44,6 +45,7 @@ Then follow one request the whole way:
 | [Continuity](continuity.md) | What devkit keeps of a session through compaction, resume, and `/clear`, the continuity brief, `dev session`, and `devkit_resume` in chat |
 | [Dashboard](dashboard.md) | The live command center: `dev dashboard` and its server, Now (the view it opens on: does anything need you), the views, Background work, the crew, drawers, live and honest states, search, shortcuts, routes |
 | [Git and GitHub](git-and-github.md) | `dev branch`, `commit`, `rebase`, `push`, `pr`, `run`, `release`, and `issue`: local CI evidence, the PR template, safe merges, releases by the policy |
+| [Run CI on your Mac](local-ci.md) | `dev ci --run`: run what GitHub CI runs before the one push, read what is skipped and why, resume after a failure, and record a suite on other hosts |
 | [Testing](testing.md) | `dev test`: failed first, then the blast radius of your changes; `dev test audit` and `dev test prove`: tests that can fail; `dev ci --run --resume` |
 | [Visual diagnosis](visual-diagnosis.md) | `dev visual`: reviewing a screen, a flow, a product, a deck, or a PDF with captures that keep their recipe, the product map, structure and screen passes in a fixed order, findings verified on the same recipe, the checks, and what is never stored |
 | [CI/CD pipelines](ci-cd.md) | `dev ci audit` and `dev ci init` on GitHub Actions, GitLab, Bitbucket, and Azure; `dev ci watch`: every run followed to the end, each result reported once, failures diagnosed; `dev ci watch --wait` and `dev ci watches`: a wait that wakes the agent |
