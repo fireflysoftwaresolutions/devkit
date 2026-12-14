@@ -2457,8 +2457,21 @@ def _commands(code: str, as_root: bool = False, depth: int = 0, state=None, wrap
     (see _segments), and, with `state` (the step's folder and variables), a wrapper script of the checkout that runs
     the command it is given (see _wrapper_script), with that command where the script runs it (`wrapped`). The
     redirects are (the files `>`, `>>`, `2>`, `&>` write, whether the shell that opens them runs as root): the shell
-    opens them, so `sudo pytest > ~/log` writes as the developer, and a `sudo sh -c` script's redirects as root."""
-    for argv, targets in shellparse.split_commands(code) or []:
+    opens them, so `sudo pytest > ~/log` writes as the developer, and a `sudo sh -c` script's redirects as root.
+    A subshell keeps what it sets: the variables and the folder (`state`) a command inside `$(…)`, `( … )` or one
+    element of a pipeline sets hold for the rest of that subshell only, as the shell runs them."""
+    levels = []
+    kept = []  # `state` where each open subshell started: the shell has it again after the subshell's `)`
+    piped, before = False, 0  # the command before ended in a pipe, at subshell level `before`
+    for (argv, targets, op, _), level in zip(shellparse.split_commands(code, ops=True, depths=levels) or [], levels):
+        if state is not None:
+            while len(kept) > level:
+                _restore(state, kept.pop())
+            while len(kept) < level:
+                kept.append(_saved(state))
+        pipe = op.strip("()") in ("|", "|&")
+        own = _saved(state) if state is not None and (pipe or (piped and level == before)) else None
+        piped, before = pipe, level
         argv = list(argv)
         if wrapped and _WRAPPED in argv:
             k = argv.index(_WRAPPED)
@@ -2473,6 +2486,21 @@ def _commands(code: str, as_root: bool = False, depth: int = 0, state=None, wrap
         elif wrapper:  # the command it is given first, so a skip names it; then the script around it
             yield from _commands(" ".join(shlex.quote(w) for w in wrapper[1]), root, depth + 1, state)
             yield from _commands(wrapper[0], root, depth + 1, state, wrapper[1])
+        if own is not None:  # a pipeline element runs in a subshell of its own
+            _restore(state, own)
+    while kept:
+        _restore(state, kept.pop())
+
+
+def _saved(state: dict) -> tuple:
+    """What a subshell may change of the step's `state` (_commands): its variables and its folder."""
+    return dict(state["env"]), state.get("here")
+
+
+def _restore(state: dict, saved: tuple) -> None:
+    state["env"].clear()
+    state["env"].update(saved[0])
+    state["here"] = saved[1]
 
 
 def _informational(argv, words) -> bool:

@@ -1364,6 +1364,26 @@ class RunnerSetupInsideACheckTests(unittest.TestCase):
             with self.subTest(step=name):
                 self.assertEqual((got[name]["skip"], got[name]["blocking"]), (None, False))
 
+    # A variable set inside `$(…)`, `( … )` or one element of a pipeline stays in that subshell: `LOG=~/.bashrc;
+    # X=$(LOG=pytest.log; echo); pytest > "$LOG"` writes ~/.bashrc, as `echo x | LOG=pytest.log; pytest > "$LOG"`
+    # does, but devkit read LOG as pytest.log and ran both. Inside the subshell its own value holds, and a `cd` in a
+    # substitution leaves the step's folder as it was.
+    def test_a_variable_or_folder_set_in_a_subshell_or_a_pipeline_stays_there(self):
+        with Sandbox() as s, mock.patch.dict(os.environ, {"HOME": str(s.root)}):
+            got = self.plan_steps(s, {"Substitution": 'LOG=~/.bashrc; X=$(LOG=pytest.log; echo); pytest > "$LOG"',
+                                      "Pipeline": 'LOG=~/.bashrc; echo x | LOG=pytest.log; pytest > "$LOG"',
+                                      "Piped first": 'LOG=~/.bashrc; LOG=pytest.log | cat; pytest > "$LOG"',
+                                      "Group": 'LOG=~/.bashrc; (LOG=pytest.log); pytest > "$LOG"',
+                                      "Inside": 'LOG=~/.bashrc; (LOG=pytest.log; pytest > "$LOG")',
+                                      "Folder": "X=$(cd /opt); rm -rf ghc"})
+        for name in ("Substitution", "Pipeline", "Piped first", "Group"):
+            with self.subTest(step=name):
+                self.assertTrue(got[name]["blocking"], got[name]["skip"])
+                self.assertRegex(got[name]["skip"] or "", r"into a dotfile of the home folder next to a check")
+        for name in ("Inside", "Folder"):
+            with self.subTest(step=name):
+                self.assertEqual((got[name]["skip"], got[name]["blocking"]), (None, False))
+
     # `${VAR:-word}` and `${VAR-word}` read as unknown, so `pytest > "${TMPDIR:-/tmp}/pytest.log"` blocked the
     # evidence. They name the variable's value, or the word when it is unset (or empty, with the colon), as the
     # shell expands them; a default this Mac cannot tell still blocks.
