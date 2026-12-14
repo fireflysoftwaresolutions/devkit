@@ -31,13 +31,14 @@ sys.path.insert(0, str(ROOT / "lib"))
 
 from devkit import core, impeccable, setup  # noqa: E402
 
-# The made-up engine: writes its arguments, folder and IMPECCABLE_* variables to $FAKE_ENGINE_OUT, then exits with
-# $FAKE_ENGINE_RC. Run by the interpreter running the tests, isolated (-I).
+# The made-up engine: writes its arguments, folder, IMPECCABLE_* variables and DO_NOT_TRACK to $FAKE_ENGINE_OUT, then
+# exits with $FAKE_ENGINE_RC. Run by the interpreter running the tests, isolated (-I).
 ENGINE = (f"#!{sys.executable} -I\n"
           "import json, os, sys\n"
           "with open(os.environ['FAKE_ENGINE_OUT'], 'w') as fh:\n"
           "    json.dump({'argv': sys.argv[1:], 'cwd': os.getcwd(),\n"
-          "               'env': {k: v for k, v in os.environ.items() if k.startswith('IMPECCABLE_')}}, fh)\n"
+          "               'env': {k: v for k, v in os.environ.items()\n"
+          "                       if k.startswith('IMPECCABLE_') or k == 'DO_NOT_TRACK'}}, fh)\n"
           "sys.exit(int(os.environ.get('FAKE_ENGINE_RC', '0')))\n").encode()
 FIX = "dev install --only skills"
 
@@ -119,11 +120,12 @@ class RunTests(WrapperCase):
         rc, err, got = self.dev("detect", "src", env={
             "IMPECCABLE_BIN": "/tmp/evil", "IMPECCABLE_SKILL_DIR": "/tmp/other", "IMPECCABLE_HOME": "/tmp/h",
             "IMPECCABLE_DOWNLOAD_BASE": "https://example.com", "IMPECCABLE_SYNTAX_PLUGINS": "/tmp/p.js",
-            "IMPECCABLE_NO_TELEMETRY": "0", "IMPECCABLE_SELF": "/tmp/evil"})
+            "IMPECCABLE_NO_TELEMETRY": "0", "IMPECCABLE_SELF": "/tmp/evil", "DO_NOT_TRACK": "0"})
         self.assertEqual(rc, 0, err)
         self.assertEqual(got["env"], {"IMPECCABLE_SKILL_DIR": os.path.realpath(self.skill),
                                       "IMPECCABLE_SELF": "dev impeccable", "IMPECCABLE_NO_UPDATE_CHECK": "1",
-                                      "IMPECCABLE_NO_TELEMETRY": "1"})
+                                      "IMPECCABLE_NO_TELEMETRY": "1", "IMPECCABLE_HOOK_DISABLED": "1",
+                                      "IMPECCABLE_NO_SWITCH_SYNC": "1", "DO_NOT_TRACK": "1"})
 
     def test_the_critiques_score_metadata_reaches_the_engine(self):
         # the skill's critique step passes its scores as data in IMPECCABLE_CRITIQUE_META to `critique-storage write`
@@ -187,18 +189,51 @@ class RefusalTests(WrapperCase):
         self.assertIn(FIX, err)
 
 
+class OwnSettingsTests(WrapperCase):
+    # IMPECCABLE_HOOK_DISABLED and IMPECCABLE_NO_SWITCH_SYNC are on by default, and a developer's own value of them
+    # reaches the engine; telemetry, the update check and DO_NOT_TRACK stay devkit's.
+    def test_a_developers_own_hook_and_switch_sync_settings_reach_the_engine(self):
+        rc, err, got = self.dev("detect", "src", env={"IMPECCABLE_HOOK_DISABLED": "0", "IMPECCABLE_NO_SWITCH_SYNC": "0",
+                                                      "IMPECCABLE_NO_TELEMETRY": "0", "DO_NOT_TRACK": "0"})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual({k: got["env"].get(k) for k in ("IMPECCABLE_HOOK_DISABLED", "IMPECCABLE_NO_SWITCH_SYNC",
+                                                          "IMPECCABLE_NO_TELEMETRY", "DO_NOT_TRACK")},
+                         {"IMPECCABLE_HOOK_DISABLED": "0", "IMPECCABLE_NO_SWITCH_SYNC": "0",
+                          "IMPECCABLE_NO_TELEMETRY": "1", "DO_NOT_TRACK": "1"})
+
+
+class RefusedVerbTests(WrapperCase):
+    # The verbs that install or update impeccable, wire its hooks, sign in to its account, connect Loop or sync its
+    # switches change the agents' settings or send data outside devkit: refused for every caller, the developer's own
+    # shell included, and pointed to `dev install`.
+    def test_install_update_hook_sign_in_loop_and_switch_verbs_are_refused_for_an_agent(self):
+        for args in (["install"], ["update"], ["hooks", "on"], ["hooks", "status"], ["login", "--no-browser"],
+                     ["loop", "connect"], ["switches"], ["switches-refresh"], ["--", "hooks", "on"]):
+            with self.subTest(args=args):
+                rc, err, argv = self.run_as(args)
+                self.assertEqual((rc, argv), (1, None), err)
+                self.assertIn(FIX, err)
+
+    def test_the_developers_own_shell_is_refused_too(self):
+        for args in (["login"], ["hooks", "on"]):
+            with self.subTest(args=args):
+                rc, err, got = self.dev(*args)
+                self.assertEqual((rc, got), (1, None), err)
+                self.assertIn(f"`{args[0]}`", err)
+
+
 class AnyCallerTests(WrapperCase):
     # The verb and its words are the caller's: once the engine is verified, an agent's call runs any verb the engine
-    # has (the ones that write the agents' settings and hooks included), in any folder, with any path.
+    # has but the ones devkit refuses for every caller (RefusedVerbTests), in any folder, with any path.
     def test_an_agents_call_runs_any_verb(self):
-        for args in (["hooks", "on"], ["doctor", "--fix"], ["skills", "update"], ["polish"], ["concept-seed"],
+        for args in (["doctor", "--fix"], ["skills", "update"], ["polish"], ["concept-seed"], ["logout"], ["whoami"],
                      ["build-phase", "advance", "--force", "--reason", "x"], []):
             with self.subTest(args=args):
                 rc, err, argv = self.run_as(args)
                 self.assertEqual((rc, argv), (0, args), err)
         # through bin/dev with Claude Code's marker: its parser drops one first `--`, and the rest reaches the engine
-        rc, err, got = self.dev("--", "--", "hooks", "on", env={"CLAUDECODE": "1"})
-        self.assertEqual((rc, got and got["argv"]), (0, ["--", "hooks", "on"]), err)
+        rc, err, got = self.dev("--", "--", "doctor", "--fix", env={"CLAUDECODE": "1"})
+        self.assertEqual((rc, got and got["argv"]), (0, ["--", "doctor", "--fix"]), err)
 
     def test_an_agents_call_runs_outside_a_project_checkout_and_with_paths_outside_it(self):
         claude = core.HOME / ".claude"

@@ -31,7 +31,10 @@
         "GH_TELEMETRY": "0",
         "HOMEBREW_NO_ANALYTICS": "1",
         "AZURE_CORE_COLLECT_TELEMETRY": "false",
-        "CLOUDSDK_CORE_DISABLE_USAGE_REPORTING": "true"
+        "CLOUDSDK_CORE_DISABLE_USAGE_REPORTING": "true",
+        "IMPECCABLE_NO_TELEMETRY": "1",
+        "IMPECCABLE_NO_UPDATE_CHECK": "1",
+        "IMPECCABLE_NO_SWITCH_SYNC": "1"
       }
     },
     "agents": {

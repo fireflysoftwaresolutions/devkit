@@ -21,9 +21,9 @@
     },
     {
       "repo": "pbakaus/impeccable",
-      "ref": "414603bf14c7a344edb466bb1f85690c77ce8b7d",
+      "ref": "f62fb69834780a3794a15656a1121ed51e915c05",
       "license": "Apache-2.0",
-      "why": "Codex gets impeccable from its plugin; Claude gets the same skill (tag skill-v4.8.0) here",
+      "why": "Codex gets impeccable from its plugin; Claude gets the same skill here (commit f62fb698 of 2026-12-14, engine 0.1.42: its engine-checksums.txt and the engine-v0.1.42 release both give impeccable-darwin-arm64 the SHA-256 c040e2a2f1d766e37c0e94c46d64a6ef779bc083c2eb200cdefea4d567d0e4da)",
       "agents": [
         "claude"
       ],
@@ -35,9 +35,14 @@
       "repo": "GoogleChrome/modern-web-guidance",
       "ref": "583b65a74d801452949eee62242c1e432b804b1e",
       "license": "Apache-2.0",
-      "why": "The Chrome team's web platform guidance (tag v1.0.4): modern HTML, CSS and JavaScript, Core Web Vitals, accessibility, security and browser support; its searches run the npm package (SLSA provenance) pinned below instead of @latest, and its guides are in the skill folder",
+      "why": "The Chrome team's web platform guidance (tag v1.0.4): modern HTML, CSS and JavaScript, Core Web Vitals, accessibility, security and browser support; its searches run the npm package (SLSA provenance) pinned below instead of @latest, with --telemetry=false so they send Google no usage data, and its guides are in the skill folder",
       "pin_npx": {
         "modern-web-guidance": "1.0.4"
+      },
+      "npx_flags": {
+        "modern-web-guidance": [
+          "--telemetry=false"
+        ]
       },
       "skills": {
         "modern-web-guidance": "skills/modern-web-guidance"

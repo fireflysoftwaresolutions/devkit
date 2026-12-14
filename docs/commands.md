@@ -541,8 +541,11 @@ between. Before every run, the command checks the engine's SHA-256 against the i
 skills folder. A refusal runs nothing and names the fix, `dev install --only skills`. Otherwise the command exits
 with the engine's exit code.
 
-Every verb runs for whoever calls it, you or an agent, from any folder. Agents and crew members run impeccable this
-way, never by the launcher's path, which runs whatever engine sits beside it unchecked. See
+It refuses `install`, `update`, `hooks`, `login`, `loop`, and every verb that starts with `switches`, and exits with
+`1`; the refusal holds for you and for agents. These verbs install or update impeccable outside devkit's pinned copy,
+wire its hooks into the agents' settings, sign in to its account, connect its Loop app, or sync its switches. Every
+other verb runs for whoever calls it, from any folder. Agents and crew members run impeccable this way, never by the launcher's path,
+which runs whatever engine sits beside it unchecked. See
 [Skills and plugins › impeccable and its engine](skills-and-plugins.md#impeccable-and-its-engine).
 
 ```bash
@@ -1854,7 +1857,7 @@ own files and starts no process, so agents may run it.
 $ dev ext ls --agent claude
 NAME             KIND    SOURCE                   PIN                       STATE      ON   LICENSE     LAYER
 superpowers      plugin  claude-plugins-official  ⚠ observed 7.0.0 bb92a77  installed  yes  MIT         team
-impeccable       skill   pbakaus/impeccable       sha 414603bf              linked     yes  Apache-2.0  team
+impeccable       skill   pbakaus/impeccable       sha f62fb698              linked     yes  Apache-2.0  team
 chrome-devtools  mcp     npm chrome-devtools-mcp  version 1.12.0            added      yes  Apache-2.0  team
 ```
 

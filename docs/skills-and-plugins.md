@@ -261,7 +261,7 @@ hooks and MCP servers of its own outside devkit's catalog, so the skills step le
 warning.
 
 Both design skills reach both agents. Each agent's plugin brings one of them, so devkit links the other one only where
-the plugin does not: `impeccable` (pbakaus/impeccable, tag `skill-v4.8.0`, Apache-2.0) for Claude Code, and
+the plugin does not: `impeccable` (pbakaus/impeccable, commit `f62fb698` with engine 0.1.42, Apache-2.0) for Claude Code, and
 `frontend-design` (anthropics/claude-plugins-official, Apache-2.0) for Codex. The `ui` rule requires both: frontend-design
 for the direction, impeccable for hierarchy, layout, typography, color, and the audit.
 
@@ -289,6 +289,13 @@ that `pin_npx` in `config/skills.json` names (`modern-web-guidance@1.0.4`). When
 skill's calls, the skills step says so and installs nothing of that skill. The same guides are Markdown files in the skill's `guides/` folder, which an
 agent can read without npm.
 
+The package sends Google usage data by default: the searches the agent runs, the ids of the guides it reads, and the
+agent's name. devkit's copy turns that off. `npx_flags` in `config/skills.json` adds `--telemetry=false` to every call
+of the pinned package (`npx -y modern-web-guidance@1.0.4 --telemetry=false search …`), and the skills step installs
+nothing of the skill when a call cannot take it. To send the usage data again, remove the `npx_flags` entry from the
+modern-web-guidance source on a branch of the devkit checkout, then run `dev install --only skills`. A `.mwgrc` file
+with `"telemetry": true` does not turn it back on while the calls carry the option, because the option wins.
+
 ### impeccable and its engine
 
 impeccable's first setup step is its `context` command, which loads the project's PRODUCT.md, DESIGN.md, and surface
@@ -299,13 +306,13 @@ at its first run, inside an agent session. devkit fetches the engine at install 
 
 | Part | Claude Code | Codex |
 | --- | --- | --- |
-| The skill | `pbakaus/impeccable` at the commit pinned in `config/skills.json` (tag `skill-v4.8.0`), copied to `~/.local/share/devkit/skills/impeccable` and linked as `~/.claude/skills/impeccable` | The `impeccable@openai-curated-remote` plugin (`config/codex/plugins.json`) |
+| The skill | `pbakaus/impeccable` at the commit pinned in `config/skills.json` (`f62fb698`, engine 0.1.42), copied to `~/.local/share/devkit/skills/impeccable` and linked as `~/.claude/skills/impeccable` | The `impeccable@openai-curated-remote` plugin (`config/codex/plugins.json`) |
 | The engine | `dev install --only skills` fetches it (below) | Comes with the plugin; `dev impeccable` runs devkit's copy, as on Claude Code |
 | Use by default | The `ui` rule requires `frontend-design` and `impeccable`; the Frontend engineer, the UX designer, and the Mobile engineer run `dev impeccable context` once at the start of their work | The same rule and the same procedure |
 
 How the skills step installs the engine:
 
-1. It reads the engine version from the pinned skill's `scripts/VERSION` (0.1.18 today) and the SHA-256 of this
+1. It reads the engine version from the pinned skill's `scripts/VERSION` (0.1.42 today) and the SHA-256 of this
    platform's asset, such as `impeccable-darwin-arm64`, from the same commit's `scripts/engine-checksums.txt`. It
    never trusts a digest published beside the binary.
 2. It downloads only that asset, over HTTPS, from
@@ -321,35 +328,41 @@ output, and records it in the audit trail. The rest of the install goes on: the 
 linked. Fix the cause that the line names, then run `dev install --only skills` again. A file error names its path:
 fix that path's owner or permissions, or move away a folder that sits where the engine goes.
 
-Claude Code sessions set `IMPECCABLE_NO_UPDATE_CHECK=1`, so the engine does not check the network for a newer
-version (devkit moves impeccable by its pinned commit instead, below), and `IMPECCABLE_NO_TELEMETRY=1`, so it sends
-no telemetry.
+Claude Code and Codex sessions set `IMPECCABLE_NO_UPDATE_CHECK=1`, so the engine does not check the network for a
+newer version (devkit moves impeccable by its pinned commit instead, below), `IMPECCABLE_NO_TELEMETRY=1`, so it sends
+no telemetry, and `IMPECCABLE_NO_SWITCH_SYNC=1`, so it does not sync its switches with its account service.
 
 #### How `dev impeccable` runs the engine
 
 `dev impeccable <verb> [args…]` does the launcher's job from devkit's own paths, without a shell:
 
-1. It takes the engine from devkit's skills folder,
+1. It refuses `install`, `update`, `hooks`, `login`, `loop`, and every verb that starts with `switches`, for every
+   caller, your own shell included: they install or update impeccable outside devkit's pinned copy, wire its hooks
+   into the agents' settings, sign in to its account, connect its Loop app, or sync its switches. It prints why and
+   exits with `1`; devkit installs and updates impeccable with `dev install --only skills`.
+2. It takes the engine from devkit's skills folder,
    `~/.local/share/devkit/skills/impeccable/scripts/bin/<os>-<arch>/impeccable`, and refuses a path that goes
    through a symbolic link. It never takes the engine's path from the current folder, an argument, or the
    environment.
-2. Before every run, it checks that `~/.local/state/devkit/skill-engines.json` names that file, that the file's
+3. Before every run, it checks that `~/.local/state/devkit/skill-engines.json` names that file, that the file's
    SHA-256 matches the one recorded there, and that the file did not change between the check and the start.
-3. It runs the engine in your current folder, with each word after `dev impeccable` as one argument, as typed: no
+4. It runs the engine in your current folder, with each word after `dev impeccable` as one argument, as typed: no
    shell reads them. For an agent, that folder must be in a project checkout of the workspace (below). The engine gets `IMPECCABLE_SKILL_DIR` (the skill folder) and `IMPECCABLE_SELF`
    (`dev impeccable`, the name it prints in the commands it suggests), as the launcher sets them, plus
-   `IMPECCABLE_NO_UPDATE_CHECK=1` and `IMPECCABLE_NO_TELEMETRY=1`. `IMPECCABLE_CRITIQUE_META`, the scores the
+   `IMPECCABLE_NO_UPDATE_CHECK=1`, `IMPECCABLE_NO_TELEMETRY=1`, `DO_NOT_TRACK=1`, `IMPECCABLE_HOOK_DISABLED=1`, so
+   `context` does not wire the engine's hooks into `~/.claude/settings.json`, and `IMPECCABLE_NO_SWITCH_SYNC=1`. Your
+   own `IMPECCABLE_HOOK_DISABLED` and `IMPECCABLE_NO_SWITCH_SYNC` win over devkit's. `IMPECCABLE_CRITIQUE_META`, the scores the
    skill's critique step passes to `critique-storage write` as JSON, passes through as data. Every other
    `IMPECCABLE_*` variable is dropped: `IMPECCABLE_BIN` would pick another engine, and the others move its
    downloads, caches, and plugins.
-4. It exits with the engine's exit code. A missing record, a digest that does not match, or an engine path outside
+5. It exits with the engine's exit code. A missing record, a digest that does not match, or an engine path outside
    devkit's skills folder runs nothing, prints why, and exits with `1`. The fix is `dev install --only skills`.
 
 Agents and crew members run impeccable with `dev impeccable`, never by the launcher's path: the launcher runs
 whatever engine sits beside the path it was run by, while `dev impeccable` runs only the engine devkit installed and
-checked. Every verb runs for whoever calls it, from any folder; devkit no longer keeps a list of the verbs an agent
-may run. Some verbs reach the internet, cost money, write outside the project, skip one of the skill's gates, or
-change the agents' settings or hooks (`detect` on a remote URL, `generate-image`, `doctor --fix`, `hooks on`): in
+checked. Every other verb runs for whoever calls it, from any folder. Some verbs reach the internet, cost money,
+write outside the project, skip one of the skill's gates, or change the agents' settings (`detect` on a remote URL,
+`generate-image`, `doctor --fix`): in
 guided mode, the global instructions have the agent ask you first, as for any decision about risk.
 
 - **Run it from the project folder.** The engine counts the paths it takes (`--target`, `--file`, and the helpers'
@@ -366,6 +379,7 @@ unless the developer asks (see [Settings that tame the plugins](#settings-that-t
 | --- | --- | --- |
 | Agents · impeccable skill (Claude) | `~/.claude/skills/impeccable` links to devkit's copy | `dev install --only skills` |
 | Agents · impeccable engine | The engine for this platform is in place and its SHA-256 matches `engine-checksums.txt` | `dev install --only skills` |
+| Agents · impeccable sign-in | `~/.impeccable/account/` is absent, or its `state.json` says the account signed out; checked for both agents, since a signed-in engine starts background workers that write your agents' settings and upload DESIGN.md | `dev impeccable logout` |
 | Codex · impeccable plugin | `codex plugin list --json` shows `impeccable@openai-curated-remote` installed and enabled; a list that could not be read, or a catalog that was unreachable, is a warning (see [Codex plugins](#codex-plugins)) | `dev install --only codex` |
 
 To move to a newer impeccable, change its `ref` in `config/skills.json` after review and run
@@ -444,6 +458,7 @@ attribution, with the other sources.
 | `CLAUDE_SECURITY_SCAN_TIP=off` | Claude `env` | No scan tip in every session; run Claude Security when you want it |
 | Scanner telemetry off (Trivy, Semgrep, Syft, Grype) | Claude `env`, Codex `shell_environment_policy`, shell, `dev sec scan` | No usage data or update checks leave the machine |
 | Usage statistics and update checks off for the Chrome DevTools and Angular CLI MCP servers | each server's `env` and arguments in `config/*/plugins.json` | Codex gives an MCP server no shell environment, so each server carries its own opt-outs (see [Configuration › Data that leaves your Mac](configuration.md#data-that-leaves-your-mac)) |
+| `--telemetry=false` on every modern-web-guidance call | `npx_flags` in `config/skills.json` | Its searches would otherwise send Google the agent's queries and the guides it reads |
 | No PRODUCT.md or DESIGN.md unless asked | global instructions | impeccable creates them by default |
 | Pinned versions for MCP servers launched with `npx` | `config/*/plugins.json` | No unreviewed code on each launch |
 | Output folders of the security tools (`CLAUDE-SECURITY-*/`, `threat-model-*/`) | global git ignore | Reports never get committed by accident |
@@ -619,6 +634,13 @@ it on every Mac.
    `<package>@latest`, or when a call of the package still names no version or another one (`npx <package> …`,
    `<package>@next`), since that copy would run unpinned. When you move `ref`, check the package's
    version that the new commit expects and move the pin with it.
+
+   To add options to those calls, such as a package's own switch for usage data, name them in `npx_flags`, a list
+   of long options per pinned package: `"npx_flags": { "modern-web-guidance": ["--telemetry=false"] }`. The skills
+   step puts them right after the package in each call through npx, pnpx, bunx, `pnpm dlx`, or `yarn dlx`, once per
+   call. It fails and installs nothing of that source's skill when an option is not a plain `--name` or
+   `--name=value`, when `pin_npx` does not pin the package, or when a call runs through `npm exec`, which reads an
+   option after the package as its own setting and drops it.
 
 3. If a kind of work should require it, add or change a rule in `config/skill-rules.json`. A skill that sets
    `disable-model-invocation` goes in its source's `user_only` list instead: the developer runs it as a slash
