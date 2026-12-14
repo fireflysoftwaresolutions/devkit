@@ -362,7 +362,7 @@ with `dev install --only <step>`, which re-applies it from the copy that is inst
 | Step | Effect |
 | --- | --- |
 | `config` | Creates `~/.config/devkit/config.json` if it is missing, and the workspace folders |
-| `tools` | Installs the Homebrew and npm packages that are missing for your stacks, git hosts, and clouds, and the Azure DevOps CLI extension (only reports them when `packages.auto` is off) |
+| `tools` | Installs the Homebrew and npm packages that are missing for your stacks, git hosts, and clouds, and the Azure DevOps CLI extension. Moves each npm package devkit pins (a `name@version` line of `config/npm-globals.txt`) that is installed at another version to its pin, and the summary at the end of `dev install` names each move (`Moved to devkit's pins: @playwright/cli 0.1.24 → 0.1.25`); a package devkit does not pin keeps the version it has. Then downloads the Chromium that the installed Playwright CLI starts when it is missing (see [Visual diagnosis](visual-diagnosis.md#before-you-start)). With `packages.auto` off, it only reports what it would do, with the command for each |
 | `cli` | Links `~/.local/bin/dev` to the pinned copy and adds a managed block to `~/.zshrc` that sources its `shell/devkit.zsh` |
 | `git` | Sets `user.name` and `user.email` from your GitHub account, makes `gh` git's credential helper, includes the shared git defaults, and the global ignore file |
 | `handoff` | Clones your handoff repository, or creates it as a private GitHub repository and pushes the first commit; writes the multi-machine merge rules |

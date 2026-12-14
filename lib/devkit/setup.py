@@ -2871,13 +2871,63 @@ def setup_tools():
         rc = wizard.install_packages(profile["package_groups"], CFG.get("agents", {}).get("claude", True),
                                      extra=toolchain.groups(), with_codex="codex" in agents)
         done("installed what was missing") if rc == 0 else fail("some packages failed — `brew bundle` output above")
+    move_npm_pins(groups)  # before the Chromium step: a new pin of @playwright/cli brings a new Chromium revision
     if (CFG.get("packages") or {}).get("auto", True):
         for line in toolchain.postinstall(toolchain.selected()):
             done(line)
     ensure_pinned_chromium(groups)
 
 
+PIN_MOVES = []  # "name old → new" for each package this install moved to devkit's pin, for its summary
+NPM_MOVE_TIMEOUT = 600  # seconds npm may take to move the pinned packages
 CHROMIUM_FIX = "playwright-cli install-browser chromium"
+
+
+def drifted_npm_pins(groups) -> list:
+    """[(line, installed version)] for each package of these groups that devkit pins (a `name@version` line of
+    config/npm-globals.txt) and that npm's global folder holds at another version. A pinned package that is missing
+    is the packages step's to install; a package devkit does not pin stays at whatever version it has."""
+    from . import wizard
+    pins = [s for s in dict.fromkeys(wizard._npm_globals(groups)) if wizard.npm_spec(s)[1]]
+    root = wizard._npm_folder() if pins else None
+    drifted = []
+    for spec in pins if root else ():
+        have = (wizard._npm_package(root / wizard.npm_spec(spec)[0]) or {}).get("version")
+        if have and str(have) != wizard.npm_spec(spec)[1]:
+            drifted.append((spec, str(have)))
+    return drifted
+
+
+def move_npm_pins(groups) -> None:
+    """Move each pinned npm package of these groups that is installed at another version to its pin, with the
+    packages step's own command (npm install -g --ignore-scripts name@version), and record each move for the install
+    summary (PIN_MOVES). A pin moves when devkit's copy moves it, so `dev update` brings every Mac to it. With
+    packages.auto off, the step names the command instead; a move that fails says why and names it."""
+    from . import wizard
+    drifted = drifted_npm_pins(groups)
+    if not drifted:
+        return
+    if not (CFG.get("packages") or {}).get("auto", True):
+        for spec, have in drifted:
+            name, want = wizard.npm_spec(spec)
+            note(f"{name} {have} is installed, devkit pins {want} (packages.auto is off): {wizard.npm_fix([spec])}")
+        return
+    why = ""
+    for argv in wizard.npm_install_commands([spec for spec, _ in drifted]):
+        rc, out, err = sh(argv, timeout=NPM_MOVE_TIMEOUT)
+        if rc != 0:
+            why = next((ln.strip() for ln in reversed((err or out or "").splitlines()) if ln.strip()),
+                       f"npm exit code {rc}")
+    root = wizard._npm_folder()
+    for spec, have in drifted:
+        name, want = wizard.npm_spec(spec)
+        now = (wizard._npm_package(root / name) or {}).get("version") if root else None
+        if str(now) == want:
+            PIN_MOVES.append(f"{name} {have} → {want}")
+            done(f"moved {name} {have} → {want}, devkit's pin")
+        else:
+            left = why or f"npm left {now or 'no version'}"
+            fail(f"{name} stays at {now or have} (devkit pins {want}): {left}; run {wizard.npm_fix([spec])}")
 CHROMIUM_TIMEOUT = 900  # seconds the download of Chromium (about 180 MB, with its headless shell) may take
 
 
@@ -3433,6 +3483,7 @@ def run_install(only=None, unverified_why=None, version=None, as_pinned=False, c
              ("launchd", setup_launchd), ("prompt", install_prompt), ("shell", install_shell),
              ("bugs", install_bug_consent)]
     failed, problems = False, False
+    PIN_MOVES.clear()  # this run's moves only (move_npm_pins), for the summary below
     for name, fn in steps:
         if only and name not in only:
             continue
@@ -3464,6 +3515,8 @@ def run_install(only=None, unverified_why=None, version=None, as_pinned=False, c
         removed = prune_pins()
         done(f"{len(pinned_copies())} kept in {tilde(core.pin_root())} (the newest {PIN_KEEP} and any in use)"
              + (f"; removed {', '.join(removed)}" if removed else "") + " · rollback: `dev install --version <v>`")
+    if PIN_MOVES:
+        print(f"\n{ui.OK} Moved to devkit's pins: {', '.join(PIN_MOVES)}")
     print(f"\n{ui.ARROW} Run {ui.bold('dev doctor')} to verify, and open a new terminal (or `exec zsh`).")
     return 1 if failed else INSTALL_PROBLEMS if problems else 0
 
