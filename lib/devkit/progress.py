@@ -4088,12 +4088,23 @@ def _take_messages(agent, sid, me: str, mark=True, select=None, limit=None) -> l
     with _tx(agent, sid):
         run, new = mine(load_run(agent, sid) or {})
         out = [dict(m) for m in new]
+        now = time.time()
+        index = _moot_index(run) if me == "main" else None
         for m in new:
             m["delivered"] = True
-            m["notification_at"] = time.time()
+            m["notification_at"] = now
+            if index is not None:
+                _close_moot(run, m, index, now)
         if out:
             _save(run, touch_session=False)
     return out
+
+
+def _close_moot(run, m: dict, index: tuple, now: float):
+    """A question delivered to the tech lead as moot (is_moot_message) is closed in the same write, with why: it is
+    told once, and never comes back every minute with a rewrite of the run and an audit record each time."""
+    if _moot(run, m, index):
+        m.update(closed=round(now), reason=("moot: " + moot_message_reason(run, m))[:300])
 
 
 def claim_message(agent, sid, me: str, mid: str, select=None):
@@ -4111,6 +4122,8 @@ def claim_message(agent, sid, me: str, mid: str, select=None):
                 return None
             before, now = dict(m), time.time()
             m["delivered"], m["notification_at"] = True, now
+            if me == "main":
+                _close_moot(run, m, _moot_index(run), now)
             _save(run, touch_session=False)
             return before, now
     return None
@@ -4125,7 +4138,7 @@ def unclaim_message(agent, sid, before: dict, at: float):
             if m.get("id") != before.get("id"):
                 continue
             if m.get("notification_at") == at:
-                for field in ("delivered", "notification_at"):
+                for field in ("delivered", "notification_at", "closed", "reason"):  # a moot close goes back too
                     if field in before:
                         m[field] = before[field]
                     else:

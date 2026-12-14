@@ -95,5 +95,47 @@ class MootIndexTests(unittest.TestCase):
         self.assertLessEqual(_Counted.passes, 2)  # one pass to index the steps, not one per question
 
 
+class MootOnceTests(unittest.TestCase):
+    # a member asked the tech lead, then its lane ended with its step: nobody waits on the question any more
+    def setUp(self):
+        from test_progress import launch
+        self.state = TempState().__enter__()
+        self.addCleanup(self.state.__exit__, None, None, None)
+        pg.start("Export", plan=["api=30m"])
+        pg.assign("api", "Tank", why="the api")
+        launch("a_tank", "devkit:tank", "Tank: api")
+        # longer than its preview, as most were: shown only in part, it is not read on delivery and is due again
+        pg.crew_ask("Which schema version should the export use for the invoices of last month? " * 4,
+                    from_agent="a_tank")
+        with pg._tx("claude", "s1"):
+            run = pg.load_run("claude", "s1")
+            run["agents"]["a_tank"]["state"] = "done"
+            run["plan"][0]["state"] = "done"
+            pg._save(run)
+
+    def moot_records(self):
+        from devkit import audit
+        return audit.records(1, action="crew.message-moot")
+
+    def test_a_moot_question_is_told_and_closed_once(self):
+        from devkit import watch
+        first = watch.mail("claude", "s1", "main")
+        self.assertIn("moot", first)
+        self.assertEqual(len(self.moot_records()), 1)
+        with pg._tx("claude", "s1"):  # a minute and more goes by: an unread message would be due again
+            run = pg.load_run("claude", "s1")
+            for m in run["messages"]:
+                if m.get("notification_at"):
+                    m["notification_at"] -= 120
+            pg._save(run)
+        before = os.stat(pg.run_path("claude", "s1")).st_ino
+        self.assertNotIn("moot", watch.mail("claude", "s1", "main"))
+        self.assertEqual(len(self.moot_records()), 1)  # one record, not one a minute
+        self.assertEqual(os.stat(pg.run_path("claude", "s1")).st_ino, before)  # and no rewrite of the run
+        q = next(m for m in pg.load_run("claude", "s1")["messages"] if m.get("from") == "a_tank")
+        self.assertTrue(q.get("closed"))
+        self.assertTrue(str(q.get("reason") or "").startswith("moot"), q.get("reason"))
+
+
 if __name__ == "__main__":
     unittest.main()
