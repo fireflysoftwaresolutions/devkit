@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -1556,10 +1557,12 @@ class PinMoveTests(unittest.TestCase):
             pw.mkdir(parents=True, exist_ok=True)
             (pw / "browsers.json").write_text(json.dumps({"browsers": [{"name": "chromium", "revision": chromium}]}))
 
-    def tools_step(self, auto=True, npm_rc=0):
+    def tools_step(self, auto=True, npm_rc=0, npm_removes=False):
         def sh(argv, timeout=None, **kw):
             argv = list(argv)
             self.calls.append(argv)
+            if argv[:3] == ["npm", "install", "-g"] and npm_removes:  # npm took the old version out, then failed
+                shutil.rmtree(self.root / "@playwright" / "cli")
             if argv[:3] == ["npm", "install", "-g"] and npm_rc == 0:
                 for spec in argv[3:]:
                     name, version = wizard.npm_spec(spec)
@@ -1573,7 +1576,7 @@ class PinMoveTests(unittest.TestCase):
                                               "agents": {"claude": False, "codex": False}, "packages": {"auto": auto}})
         with mock.patch.dict(core.CFG, cfg, clear=True), \
                 mock.patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": str(self.browsers)}), \
-                mock.patch.object(setup, "sh", sh), mock.patch.object(setup, "PIN_MOVES", [], create=True), \
+                mock.patch.object(setup, "sh", sh), mock.patch.object(setup, "PIN_MOVES", []), \
                 mock.patch.object(core, "have", lambda t: True), \
                 mock.patch.object(wizard, "missing_packages", lambda groups: []), \
                 mock.patch.object(wizard, "missing_npm_packages", lambda groups: []), \
@@ -1590,6 +1593,9 @@ class PinMoveTests(unittest.TestCase):
         move = f"@playwright/cli 0.1.24 → {self.pin['@playwright/cli']}"
         self.assertEqual(moves, [move])
         self.assertIn(f"moved {move}, devkit's pin", out)
+        # npm may take minutes: a line says what runs before it starts
+        self.assertIn(f"moving to devkit's pins: {move}", out)
+        self.assertLess(out.index(f"moving to devkit's pins: {move}"), out.index(f"moved {move}"))
         self.assertIn("Chromium 1255 for @playwright/cli downloaded", out)
         self.assertEqual(json.loads((self.root / "typescript" / "package.json").read_text())["version"], "5.0.0")
 
@@ -1606,13 +1612,21 @@ class PinMoveTests(unittest.TestCase):
                       f"run npm install -g --ignore-scripts @playwright/cli@{self.pin['@playwright/cli']}", out)
         self.assertNotIn(["playwright-cli", "install-browser", "chromium"], self.calls)  # its Chromium 1254 is there
 
+    def test_a_failed_move_that_left_no_package_says_it_is_missing_with_its_command(self):
+        out, moves = self.tools_step(npm_rc=1, npm_removes=True)
+        pin = self.pin["@playwright/cli"]
+        self.assertEqual(moves, [])
+        self.assertIn(f"@playwright/cli is missing now (devkit pins {pin}, 0.1.24 was installed): npm exit code 1; "
+                      f"run npm install -g --ignore-scripts @playwright/cli@{pin}", out)
+        self.assertNotIn("stays at 0.1.24", out)
+
     def test_the_install_summary_names_the_packages_moved_to_their_pins(self):
         agent_session(self)
 
         def tools():
             setup.PIN_MOVES.append("@playwright/cli 0.1.24 → 0.1.25")
         with installing() as _, mock.patch.object(setup, "setup_tools", side_effect=tools), \
-                mock.patch.object(setup, "PIN_MOVES", ["axe-core 4.13.0 → 4.14.0"], create=True), \
+                mock.patch.object(setup, "PIN_MOVES", ["axe-core 4.13.0 → 4.14.0"]), \
                 mock.patch("sys.stdout", io.StringIO()) as out:  # a list an earlier run left: never shown again
             self.assertEqual(setup.run_install(as_pinned=True), 0)
         text = out.getvalue()

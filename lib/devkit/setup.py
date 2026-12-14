@@ -2881,6 +2881,7 @@ def setup_tools():
 PIN_MOVES = []  # "name old → new" for each package this install moved to devkit's pin, for its summary
 NPM_MOVE_TIMEOUT = 600  # seconds npm may take to move the pinned packages
 CHROMIUM_FIX = "playwright-cli install-browser chromium"
+CHROMIUM_TIMEOUT = 900  # seconds the download of Chromium (about 180 MB, with its headless shell) may take
 
 
 def drifted_npm_pins(groups) -> list:
@@ -2913,6 +2914,8 @@ def move_npm_pins(groups) -> None:
             note(f"{name} {have} is installed, devkit pins {want} (packages.auto is off): {wizard.npm_fix([spec])}")
         return
     why = ""
+    moves = ", ".join(f"{wizard.npm_spec(spec)[0]} {have} → {wizard.npm_spec(spec)[1]}" for spec, have in drifted)
+    print(f"  {ui.ARROW} moving to devkit's pins: {moves} (npm, up to {NPM_MOVE_TIMEOUT // 60} minutes)")
     for argv in wizard.npm_install_commands([spec for spec, _ in drifted]):
         rc, out, err = sh(argv, timeout=NPM_MOVE_TIMEOUT)
         if rc != 0:
@@ -2925,10 +2928,15 @@ def move_npm_pins(groups) -> None:
         if str(now) == want:
             PIN_MOVES.append(f"{name} {have} → {want}")
             done(f"moved {name} {have} → {want}, devkit's pin")
+        elif not root:
+            fail(f"{name}: the move to {want} could not be checked, because npm named no global folder; "
+                 f"run {wizard.npm_fix([spec])}")
+        elif now is None:  # npm took the old version out and installed nothing: the package is gone
+            fail(f"{name} is missing now (devkit pins {want}, {have} was installed): {why or 'npm left no package'}; "
+                 f"run {wizard.npm_fix([spec])}")
         else:
-            left = why or f"npm left {now or 'no version'}"
-            fail(f"{name} stays at {now or have} (devkit pins {want}): {left}; run {wizard.npm_fix([spec])}")
-CHROMIUM_TIMEOUT = 900  # seconds the download of Chromium (about 180 MB, with its headless shell) may take
+            left = why or f"npm left {now}"
+            fail(f"{name} stays at {now} (devkit pins {want}): {left}; run {wizard.npm_fix([spec])}")
 
 
 def pinned_chromium(root: Path):

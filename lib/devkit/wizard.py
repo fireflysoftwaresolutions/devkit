@@ -721,8 +721,8 @@ def _npm_names(specs) -> set:
 
 def _missing_npm(names, folder=None) -> list:
     """Lines of config/npm-globals.txt whose package is not installed, found by its name whatever its version (a
-    drifted pin is `dev doctor`'s to report): by the command it provides, else in npm's global directory, which
-    `folder` looks up (_npm_folder)."""
+    pinned package at another version is the tools step's to move, setup.move_npm_pins): by the command it provides,
+    else in npm's global directory, which `folder` looks up (_npm_folder)."""
     names = list(names)
     root = (folder or _npm_folder)() if any(npm_spec(s)[0] not in _NPM_COMMANDS for s in names) else None
     missing = []
@@ -748,8 +748,9 @@ def npm_pin_check(stacks) -> tuple:
     """`dev doctor`'s row for the pinned npm packages (`name@version` in config/npm-globals.txt) of the groups every
     Mac gets and of these stacks: each one installed at its pinned version, and each dependency of _NPM_EXACT_DEPS at
     the exact version the installed package's own package.json names (Node looks inside the package first, then in
-    the global folder). The packages step finds a package by its name whatever its version, so a drifted pin stays
-    until the fix reinstalls it."""
+    the global folder). The packages step finds a package by its name whatever its version; the tools step of
+    `dev install` (and so `dev update`) then moves a pinned package at another version to its pin
+    (setup.move_npm_pins), and until it runs, the fix this row prints does the same."""
     groups = set(BASE_GROUPS) | set(profiles.resolve({**core.CFG, "stacks": stacks})["package_groups"])
     pins = [s for s in dict.fromkeys(_npm_globals(groups)) if npm_spec(s)[1]]
     if not pins:
