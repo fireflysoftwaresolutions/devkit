@@ -112,7 +112,7 @@ class FileSetTests(unittest.TestCase):
         Path(root, "docs", "old.md").unlink()  # tracked, deleted here: nothing to check
         return root
 
-    def files_each_checker_gets(self, root, paths=None):
+    def files_each_checker_gets(self, root, paths=None, code=0):
         seen = {}
         saved = (core.have, docs.subprocess.run)
         core.have = lambda tool: tool in ("markdownlint-cli2", "lychee", "vale")
@@ -129,8 +129,34 @@ class FileSetTests(unittest.TestCase):
                 rc = docs.check(root, paths=paths)
         finally:
             core.have, docs.subprocess.run = saved
-        self.assertEqual(rc, 0, out.getvalue())
+        self.assertEqual(rc, code, out.getvalue())
+        self.output = out.getvalue()
         return seen
+
+    # The Markdown checkers read the files of test fixture folders while the diagram check left them out, and the
+    # diagram check did not run at all on named folders. One rule for every checker, named in the output: a test
+    # fixture is what a test loads, not a page or picture a reader sees.
+    def test_every_checker_leaves_out_the_same_test_fixtures_and_says_so(self):
+        plain = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'
+        with tempfile.TemporaryDirectory() as d:
+            root = self.checkout(d)
+            for name, text in {"tests/fixtures/broken.md": "no title\n", "pkg/testdata/case.md": "# Case\n",
+                               "src/__fixtures__/x.md": "# X\n", "docs/images/a.svg": plain,
+                               "tests/fixtures/b.svg": plain}.items():
+                Path(root, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(root, name).write_text(text)
+            whole = self.files_each_checker_gets(root, code=1)
+            whole_output = self.output
+            named = self.files_each_checker_gets(root, paths=[str(root / "docs"), str(root / "tests")], code=1)
+            named_output = self.output
+        markdown = ["README.md", "client/_inputs/kept.md", "docs/guide.md"]
+        self.assertEqual(whole, {"markdownlint-cli2": markdown, "lychee": markdown, "vale": markdown})
+        self.assertEqual(named, {c: ["docs/guide.md"] for c in ("markdownlint-cli2", "lychee", "vale")})
+        for out in (whole_output, named_output):
+            self.assertIn("Diagrams · 1 SVG(s)", out)
+            self.assertIn("docs/images/a.svg: ", out)
+            self.assertNotIn("b.svg", out)
+            self.assertIn("test fixtures (fixtures, __fixtures__, testdata)", out)
 
     def test_every_checker_gets_the_tracked_files_and_the_untracked_ones_git_does_not_ignore(self):
         with tempfile.TemporaryDirectory() as d:
