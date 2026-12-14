@@ -3,7 +3,6 @@
 """dev docs check never reports success when it cannot read a checker's output (lesson: hidden failures)."""
 import io
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -12,7 +11,6 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
@@ -181,6 +179,8 @@ class LinterLaunchTests(unittest.TestCase):
                 '[ "${0##*/}" = vale ] && echo "{}"\nexit 0\n')
 
     def run_check(self, root: Path, broken=()):
+        import os
+        from unittest import mock
         stand_ins, logs = root.parent / "bin", root.parent / "logs"
         stand_ins.mkdir()
         logs.mkdir()
