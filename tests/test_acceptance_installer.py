@@ -135,11 +135,17 @@ if args[:1] == ["setup"]:
                 "docker": {"colima": True, "running": True}}
 
     plan = {"groups": {"core"}, "brew": ['brew "jq"', 'brew "tree"'], "npm": [], "post": []}
+    # the developer's login shell is the scenario's only parent, and the kernel confirms its program, as it does a real
+    # one's: a parent it cannot confirm counts as an agent (core.set_by_developer). Every other pid reads the kernel.
+    shell, kernel_args, kernel_exe = 101, core.proc_args, core.exe_path
     # what the line front end (no terminal) reads about this Mac: the same survey
     with mock.patch.object(wizard, "DEVKIT_HOME", Path(here)), mock.patch.object(wizard, "survey", survey), \
             mock.patch.object(wizard, "detect", survey), \
             mock.patch.object(core, "gh_user", lambda: {"login": "ada", "name": "Ada", "id": 1}), \
-            mock.patch.object(core, "_ancestry", lambda pids=False: [(101, "/bin/zsh")] if pids else ["/bin/zsh"]), \
+            mock.patch.object(core, "_ancestry", lambda pids=False: [(shell, "/bin/zsh")] if pids else ["/bin/zsh"]), \
+            mock.patch.object(core, "proc_args",
+                              lambda pid: ("/bin/zsh", ["/bin/zsh"]) if pid == shell else kernel_args(pid)), \
+            mock.patch.object(core, "exe_path", lambda pid: "/bin/zsh" if pid == shell else kernel_exe(pid)), \
             mock.patch.object(providers, "status", status), \
             mock.patch.object(wizard, "package_status",
                               lambda groups, folder=None:
