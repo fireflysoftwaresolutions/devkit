@@ -3432,13 +3432,14 @@ class ContextReadTests(unittest.TestCase):
     def test_audit_records_read_an_unchanged_run_once(self):
         from devkit import state
         reads = []
-        real = core.read_json
+        real = state.load_bounded
 
-        def read_json(path, *a, **k):
+        def load_bounded(path, *a, **k):
             if Path(path) == self.run:
                 reads.append(path)
             return real(path, *a, **k)
-        with mock.patch.object(core, "read_json", read_json):
+        progress._READ.clear()  # a new process: the run is not read yet
+        with mock.patch.object(state, "load_bounded", load_bounded):
             for _ in range(3):
                 self.assertNotIn("step", audit._context())
             state.replace(self.run, {"agent": "claude", "session": "s1", "started": 1.0, "goal": "Export",

@@ -1147,15 +1147,64 @@ def session_path(agent: str, sid: str) -> Path:
     return SESSIONS / f"{agent}-{sid}.json"
 
 
+_READ = {}  # run file -> (its signature, the message store's path and signature, the run load_run made of them)
+_READ_MAX = 8  # runs kept: a process works on its own session's run, now and then on another's
+
+
+def _signature(path):
+    """What tells one version of a file from the next: devkit replaces a record whole (a new inode), and its size
+    and modification time change with it. None when the file is missing."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def _cached(p):
+    """The run load_run made of `p` and its message store, while neither file changed since; else None."""
+    hit = _READ.get(str(p))
+    if hit is None or _signature(p) != hit[0] or (hit[1] is not None and _signature(hit[1]) != hit[2]):
+        return None
+    return hit[3]
+
+
 def load_run(agent: str, sid: str):
     """The session's run, or None. Inside the record's lock (a writer that will save it), a run that does not parse
-    raises state.StateBusy instead of reading as missing, so it is never written over."""
+    raises state.StateBusy instead of reading as missing, so it is never written over. A process parses an
+    unchanged run once (_READ, keyed on both files' signatures) and each call gets its own copy to change."""
     p = run_path(agent, sid)
+    kept = _cached(p)
+    if kept is not None:
+        return copy.deepcopy(kept)
+    run = _load_run(p)
+    return copy.deepcopy(run) if isinstance(run, dict) else run
+
+
+def peek_run(agent: str, sid: str):
+    """The session's run for a reader that never changes it (audit._context): the run load_run keeps, shared, with no
+    copy; None when it is missing or cannot be read."""
+    p = run_path(agent, sid)
+    kept = _cached(p)
+    if kept is not None:
+        return kept
+    try:
+        run = _load_run(p)
+    except (ValueError, OSError):
+        return None
+    return run if isinstance(run, dict) else None
+
+
+def _load_run(p):
     from . import messaging
+    sig = _signature(p)  # before the read: a file replaced meanwhile only makes the next call read again
     run = state.load_bounded(p, messaging.STORE_MAX)
     if not isinstance(run, dict):
+        _READ.pop(str(p), None)
         return run
-    canonical = state.load_bounded(_message_path(messaging.run_id(run)), messaging.STORE_MAX)
+    mpath = _message_path(messaging.run_id(run))
+    msig = _signature(mpath)
+    canonical = state.load_bounded(mpath, messaging.STORE_MAX)
     if canonical:
         if canonical.get("messaging_schema") != 2:
             raise messaging.MessageError("corrupt_state", "upgrade and restart for this messaging schema")
@@ -1164,6 +1213,9 @@ def load_run(agent: str, sid: str):
             run[field] = _merged(canonical.get(field) or [], run.get(field), field)
         for field in ("run_id", "messaging_schema"):
             run[field] = canonical.get(field)
+    if len(_READ) >= _READ_MAX:
+        _READ.clear()
+    _READ[str(p)] = (sig, mpath, msig, run)
     return run
 
 
@@ -1214,6 +1266,103 @@ def _archive_run(run):
         raise messaging.MessageError("persistence_uncertain", "archive verification failed; original run retained")
 
 
+SETTLE_AFTER = 86400  # seconds a settled message stays in the live run before it moves to its settled archive
+SETTLED_FILE_MAX = 4 * 1024 * 1024  # bytes of messages one settled archive file holds at most
+
+
+def _settled_dir(run) -> Path:
+    """messaging-v2/settled/<run id>/: the files of the messages _archive_settled moved out of the live run. gc
+    purges them as it purges the run's message store: never while the run is live."""
+    from . import messaging
+    return RUNS.parent / "messaging-v2" / "settled" / messaging.run_id(run)
+
+
+def _last_change(m: dict) -> float:
+    """The latest time a message records: sent, delivered, closed."""
+    return max((float(m[k]) for k in ("ts", "created_at", "notification_at", "closed")
+                if isinstance(m.get(k), (int, float)) and not isinstance(m.get(k), bool)), default=0.0)
+
+
+def _is_settled(m, now: float) -> bool:
+    """Is message `m` done with for good, and for SETTLE_AFTER: closed, an answered question, or a notice, report or
+    answer its addressee read (its receipt) or that an earlier devkit delivered before messages had receipts. None of
+    these is ever due again (_due) or waits for an answer."""
+    from . import messaging
+    if not isinstance(m, dict) or not isinstance(m.get("id"), str) or now - _last_change(m) < SETTLE_AFTER:
+        return False
+    if m.get("closed") or (_asks(m) and m.get("answered")):
+        return True
+    return not _asks(m) and (bool((m.get("receipts") or {}).get(m.get("to"))) or messaging.delivered_before_upgrade(m))
+
+
+def _id_number(item) -> int:
+    rest = str((item or {}).get("id") or "")[1:]
+    return int(rest) if rest.isdigit() else -1
+
+
+def _archive_settled(run: dict, now: float) -> int:
+    """Move the messages settled for SETTLE_AFTER (_is_settled) out of the live run, and so out of both the run file
+    and its message store, into its settled archive (settled_messages reads it). The newest message stays: an older
+    devkit that numbers a new message after the highest id it sees then never reuses an archived one. Each archive
+    file is written whole and durably and read back before the run drops its messages, so a failure leaves them in
+    the run and the next save tries again. -> how many moved."""
+    from . import messaging
+    msgs = [m for m in run.get("messages") or [] if isinstance(m, dict)]
+    newest = max(msgs, key=_id_number, default=None)
+    moving = [m for m in msgs if m is not newest and _is_settled(m, now)]
+    if not moving:
+        return 0
+    batches, batch, size = [], [], 0
+    for m in moving:
+        n = len(messaging.encoded(m))
+        if batch and size + n > SETTLED_FILE_MAX:
+            batches.append(batch)
+            batch, size = [], 0
+        batch.append(m)
+        size += n
+    batches.append(batch)
+    moved = []
+    for k, part in enumerate(batches):
+        doc = {"run_id": messaging.run_id(run), "messaging_schema": 2, "messages": part}
+        path = _settled_dir(run) / f"{int(now * 1000)}-{k}.json"
+        try:
+            state.replace(path, doc, durable=True, max_bytes=messaging.STORE_MAX)
+            if state.load_bounded(path, messaging.STORE_MAX) != doc:
+                break
+        except (OSError, ValueError):  # StateBusy is a ValueError: the rest stays live for the next save
+            break
+        moved += part
+    if moved:
+        gone = {id(m) for m in moved}
+        run["messages"] = [m for m in run.get("messages") or [] if id(m) not in gone]
+        kept = run.setdefault("settled", {})
+        kept["messages"] = int(kept.get("messages") or 0) + len(moved)
+        kept["max_id"] = max([int(kept.get("max_id") or 0)] + [_id_number(m) for m in moved])
+    return len(moved)
+
+
+def settled_messages(run) -> list:
+    """The messages _archive_settled moved out of `run`, by id: the history dev crew read, the inbox with --all and
+    the dashboard's run view show with the live ones. [] when there are none; a file that cannot be read is left
+    out."""
+    from . import messaging
+    try:
+        folder = _settled_dir(run)
+    except (messaging.MessageError, TypeError):
+        return []
+    out, seen = [], set()
+    for f in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            doc = state.load_bounded(f, messaging.STORE_MAX) or {}
+        except (OSError, ValueError):
+            continue
+        for m in doc.get("messages") or []:
+            if isinstance(m, dict) and m.get("id") not in seen:
+                seen.add(m.get("id"))
+                out.append(m)
+    return sorted(out, key=_id_number)
+
+
 def _tx(agent: str, sid: str):
     """The session's lock around `load_run → change → _save` (state.hold): the run is read and written inside one
     hold, so no other hook or command changes it in between. No git, subprocess or network call inside it."""
@@ -1251,7 +1400,9 @@ def _save(run: dict, touch_session: bool = True):
     _coord_shape(run)
     _settle(run)
     p = run_path(run["agent"], run["session"])
+    _READ.pop(str(p), None)
     with state.hold(p):
+        _archive_settled(run, time.time())
         from . import messaging
         canonical = messaging.migrate(run)
         try:
@@ -3574,9 +3725,10 @@ def _post(run, frm: str, to: str, text: str, now: float, from_name: str = "", ki
     body = messaging.validate_body(text, redact=devkits)
     msgs = run.get("messages", [])
     rid = messaging.run_id(run)
-    mid = _next_id(msgs, "M")
+    kept = run.get("settled") or {}
+    mid = _next_id(msgs + [{"id": f"M{int(kept.get('max_id') or 0)}"}], "M")  # after the archived ones too
     m = {"id": mid, "ref": mid + "@r-" + rid, "schema": 2, "run_id": rid,
-         "seq": len(msgs) + 1, "generation": 1, "receipts": {},
+         "seq": len(msgs) + int(kept.get("messages") or 0) + 1, "generation": 1, "receipts": {},
          "ts": round(now), "created_at": now, "from": frm, "to": to, **body,
          "delivered": False, "kind": kind or ("notice" if frm in NOTICE_SENDERS else "question")}
     if reply_to:
@@ -3606,7 +3758,23 @@ def _unanswered(run) -> list:
 
 def _open_questions(run) -> list:
     """The unanswered questions of `run` that someone still waits on: never a moot one (is_moot_message)."""
-    return [m for m in _unanswered(run) if not is_moot_message(run, m)]
+    index = _moot_index(run)
+    return [m for m in _unanswered(run) if not _moot(run, m, index)]
+
+
+def _moot_index(run) -> tuple:
+    """What the moot check needs of the plan, read in one pass for all the questions of a run: (the owners of a step
+    still open, the names of the steps still open). Open is running or blocked; on Codex, any step not done, as its
+    pending and unverified work stays actionable."""
+    codex = (run or {}).get("agent") == "codex"
+    owners, names = set(), set()
+    for s in (run or {}).get("plan") or []:
+        if isinstance(s, dict) and (s.get("state") not in DONE if codex else s.get("state") in ("running", "blocked")):
+            if isinstance(s.get("owner"), str):
+                owners.add(s["owner"])
+            if isinstance(s.get("name"), str):
+                names.add(s["name"])
+    return owners, names
 
 
 def is_moot_message(run, m: dict) -> bool:
@@ -3614,22 +3782,27 @@ def is_moot_message(run, m: dict) -> bool:
     lost, or closed unverified) and owns no running or blocked step. Codex also keeps questions for pending or
     unverified work actionable, including its recorded originating steps after reassignment. A moot question
     never waits or wakes and is shown as moot. A question of the tech lead's, or of an unknown lane, never is."""
+    return _moot(run, m, _moot_index(run))
+
+
+def _moot(run, m: dict, index: tuple) -> bool:
+    """is_moot_message with the plan already read (_moot_index): a loop over a run's questions reads it once."""
     if not isinstance(m, dict) or m.get("to") != "main" or not _asks(m) or m.get("answered") or m.get("closed"):
         return False
     lane = ((run or {}).get("agents") or {}).get(m.get("from") or "")
     if m.get("from") in (None, "", "main") or not isinstance(lane, dict) or \
             lane.get("state") not in ENDED_LANE + ("unverified",):
         return False
+    owners, names = index
     codex = (run or {}).get("agent") == "codex"
     steps = m.get("steps") if codex and isinstance(m.get("steps"), list) else []
-    return not any(isinstance(s, dict) and (s.get("owner") == m.get("from") or s.get("name") in steps)
-                   and (s.get("state") not in DONE if codex else s.get("state") in ("running", "blocked"))
-                   for s in (run or {}).get("plan") or [])
+    return m.get("from") not in owners and not any(isinstance(n, str) and n in names for n in steps)
 
 
 def moot_messages(run) -> list:
     """The unanswered questions to the tech lead nobody waits on any more (is_moot_message)."""
-    return [m for m in _unanswered(run) if is_moot_message(run, m)]
+    index = _moot_index(run)
+    return [m for m in _unanswered(run) if _moot(run, m, index)]
 
 
 def moot_message_reason(run, m: dict) -> str:
@@ -3825,7 +3998,8 @@ def crew_answer(msg_id: str, text: str, from_agent: str | None = None, cwd: str 
         target, elsewhere = own, ([] if from_agent else _waiting_elsewhere(bare, own, cwd))
     with _tx(*target):
         run = normalize(load_run(*target) or {})
-        q = next((m for m in run.get("messages") or [] if str(m.get("id") or "").lower() == bare.lower()), None)
+        q = next((m for m in run.get("messages") or [] if str(m.get("id") or "").lower() == bare.lower()), None) or \
+            next((m for m in settled_messages(run) if str(m.get("id") or "").lower() == bare.lower()), None)
         if elsewhere and (not q or q not in waiting_messages(run, q.get("to") or "main")):
             what = f"{bare} in this session's run is no question waiting for an answer" if q else \
                 f"this session's run has no message {bare}"
@@ -3898,7 +4072,8 @@ def _readable_message(ref, from_agent=None, cwd=None):
         run = load_run(*target)
     if not run or (run.get("agent"), run.get("session")) != (agent, sid):
         raise messaging.MessageError("not_recipient", "reference is outside this authenticated run")
-    item = next((m for m in run.get("messages", []) + run.get("decisions", []) if m.get("id") == bare), None)
+    item = next((m for m in run.get("messages", []) + run.get("decisions", []) if m.get("id") == bare), None) or \
+        next((m for m in settled_messages(run) if m.get("id") == bare), None)
     if not item:
         raise messaging.MessageError("not_found", "message is unavailable")
     if lane != "main" and lane not in (item.get("from"), item.get("to")):
@@ -3917,6 +4092,13 @@ def crew_ack(ref, *, digest, generation, from_agent=None, cwd=None):
     agent, sid = current_session(cwd)
     with _tx(agent, sid):
         run, item, lane = _readable_message(ref, from_agent, cwd)
+        if not any(m is item for m in run.get("messages", []) + run.get("decisions", [])):
+            # settled and moved out of the live run: read for good already, so the same checks and no write
+            if item.get("body_sha256") != digest or item.get("generation", 1) != generation:
+                raise messaging.MessageError("invalid_cursor", "digest or generation changed")
+            if item.get("to") != lane:
+                raise messaging.MessageError("not_recipient", "only the exact recipient may acknowledge")
+            return {"digest": digest, "generation": generation}
         result = messaging.acknowledge(run, item.get("ref", item["id"]), recipient=lane,
                                        digest=digest, generation=generation)
         # An archived run is updated only in the canonical namespace.
@@ -3934,7 +4116,8 @@ def crew_inbox(from_agent: str | None = None, cwd: str | None = None, mark: bool
     me = from_agent or "main"
     run = normalize(run)
     lane = (run.get("agents") or {}).get(me) or {}
-    return [dict(m, new=not bool(m.get("receipts"))) for m in run.get("messages") or []
+    history = settled_messages(run) if all_ else []  # settled ones are read or closed: only the history lists them
+    return [dict(m, new=not bool(m.get("receipts"))) for m in history + list(run.get("messages") or [])
             if _addressed_to(m, me, lane) and (all_ or not ((m.get("receipts") or {}).get(me) or m.get("closed")))]
 
 
@@ -4046,7 +4229,12 @@ def _take_messages(agent, sid, me: str, mark=True, select=None, limit=None) -> l
     `select(run, message)`: only the messages it keeps; `limit`: at most that many, oldest first (watch.mail). Every
     hook call asks: the lock is taken only when there is something to take. A message delivered but not read comes
     back after a minute (one its preview showed whole is read on delivery: acknowledge_on_delivery); one an earlier
-    devkit delivered before messages had receipts never comes back."""
+    devkit delivered before messages had receipts never comes back. In a hook with no time to spare
+    (budget.allows): none, and they stay due for the next hook."""
+    from . import budget
+    if not budget.allows("messages"):
+        return []
+
     def mine(run):
         run = normalize(run)
         lane = (run.get("agents") or {}).get(me) or {}
@@ -4068,12 +4256,23 @@ def _take_messages(agent, sid, me: str, mark=True, select=None, limit=None) -> l
     with _tx(agent, sid):
         run, new = mine(load_run(agent, sid) or {})
         out = [dict(m) for m in new]
+        now = time.time()
+        index = _moot_index(run) if me == "main" else None
         for m in new:
             m["delivered"] = True
-            m["notification_at"] = time.time()
+            m["notification_at"] = now
+            if index is not None:
+                _close_moot(run, m, index, now)
         if out:
             _save(run, touch_session=False)
     return out
+
+
+def _close_moot(run, m: dict, index: tuple, now: float):
+    """A question delivered to the tech lead as moot (is_moot_message) is closed in the same write, with why: it is
+    told once, and never comes back every minute with a rewrite of the run and an audit record each time."""
+    if _moot(run, m, index):
+        m.update(closed=round(now), reason=("moot: " + moot_message_reason(run, m))[:300])
 
 
 def claim_message(agent, sid, me: str, mid: str, select=None):
@@ -4091,6 +4290,8 @@ def claim_message(agent, sid, me: str, mid: str, select=None):
                 return None
             before, now = dict(m), time.time()
             m["delivered"], m["notification_at"] = True, now
+            if me == "main":
+                _close_moot(run, m, _moot_index(run), now)
             _save(run, touch_session=False)
             return before, now
     return None
@@ -4105,7 +4306,7 @@ def unclaim_message(agent, sid, before: dict, at: float):
             if m.get("id") != before.get("id"):
                 continue
             if m.get("notification_at") == at:
-                for field in ("delivered", "notification_at"):
+                for field in ("delivered", "notification_at", "closed", "reason"):  # a moot close goes back too
                     if field in before:
                         m[field] = before[field]
                     else:
@@ -4706,8 +4907,11 @@ def _ci(agent, sid, mark: bool = True) -> list:
 
 
 def _mail(agent, sid, me: str) -> str:
-    """watch.mail: crew messages, decisions, ready steps, CI results and notices new for `me`, each told once."""
-    from . import watch
+    """watch.mail: crew messages, decisions, ready steps, CI results and notices new for `me`, each told once. In a
+    hook with no time to spare (budget.allows), nothing: all of it waits for the next hook."""
+    from . import budget, watch
+    if not budget.allows("messages"):
+        return ""
     return watch.mail(agent, sid, me)
 
 
@@ -6062,14 +6266,27 @@ def notify(title: str, text: str, security: bool = False, event=None):
         pass
 
 
+def _recent_runs(pattern: str, max_age_h: float) -> list:
+    """The run files matching `pattern` written within the last `max_age_h` hours, sorted by name: their age comes
+    from the file, so a large run left idle for days costs a stat, not a parse of megabytes."""
+    out, now = [], time.time()
+    for f in sorted(RUNS.glob(pattern)) if RUNS.exists() else []:
+        try:
+            if now - f.stat().st_mtime < max_age_h * 3600:
+                out.append(f)
+        except OSError:
+            continue  # removed meanwhile
+    return out
+
+
 def active_runs(max_age_h: float = 12, first=None) -> list:
     """The live runs on this Mac, newest first. `first`: an (agent, session id) whose run comes ahead of every other
     one, so `dev progress` shows the caller's own run first however recently another session started one (a
     status block once took the step counts of the run listed first)."""
     out = []
-    for f in RUNS.glob("*.json") if RUNS.exists() else []:
+    for f in _recent_runs("*.json", max_age_h):  # an idle run is not parsed to learn that it is not live
         r = core.read_json(f, None)
-        if r and r.get("state") != "orphaned" and time.time() - f.stat().st_mtime < max_age_h * 3600:
+        if r and r.get("state") != "orphaned":
             out.append(r)  # an orphaned run (its session ended, approvals.reconcile) is not live
     out.sort(key=lambda r: -r.get("started", 0))
     if first:
@@ -7888,14 +8105,18 @@ def _passed_now(token, lane: dict, now: float) -> bool:
     return isinstance(since, (int, float)) and since <= token <= now
 
 
+LISTING_MAX_AGE_H = 24  # hours a run that lists a member may go unwritten and still be the one its stop frees
+
+
 def runs_listing(agent: str, aid: str, skip_sid: str) -> list:
     """The session ids of this agent's other live runs on this Mac that list agent `aid` as running: after a
     compaction gives the conversation a new session id, a member's stop comes under the new id while the run that
-    launched it still lists it under the old one."""
+    launched it still lists it under the old one. Only runs written within LISTING_MAX_AGE_H are read: a member's
+    stop comes within its lifetime, and an older run is not parsed at all."""
     if not AGENT_ID.fullmatch(str(aid or "")):
         return []
     out = []
-    for f in sorted(RUNS.glob(f"{_safe_name(agent)}-*.json")) if RUNS.exists() else []:
+    for f in _recent_runs(f"{_safe_name(agent)}-*.json", LISTING_MAX_AGE_H):
         r = core.read_json(f, None)
         if isinstance(r, dict) and r.get("state") in LIVE_RUN and r.get("agent", agent) == agent and \
                 str(r.get("session") or "") not in ("", str(skip_sid)) and \
