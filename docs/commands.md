@@ -1,7 +1,8 @@
 # Commands
 
-This page lists every `dev` command and option. `dev help` (or `dev -h`) prints the grouped list, and
-`dev <command> -h` prints the options of one command.
+This page lists every `dev` command and option. `dev help` (or `dev -h`, `dev --help`) prints the grouped list of
+every command, and `dev <command> -h` prints the options of one command. A test compares that list with the parser,
+so a new command cannot ship without its line.
 
 A `<query>` is a project id, a project name, a path, or part of an id. A path starts with `/`, `~`, or `.` and may be
 any folder of the project; with a worktree's path the command works in that worktree and its branch. An exact id,
@@ -48,9 +49,20 @@ In a narrow terminal the wordmark becomes one line.
 The projects on this Mac: those with a checkout or a worktree here. One row per project, newest activity first: the
 alias you type, the branch, your changes in words ("78 to push, 1 new file"), the checks of the branch (`✓`, `✗`, `…`,
 or `–` when there are none), the number of worktrees, and the last activity. At 100 columns and wider the row also
-shows the size and, when the alias differs, the repository name. `●` marks a project a session is working in now, and
+shows the size and, when the alias differs, the repository name; an `owner/name` alias is shown whole, without the
+name again. `●` marks a project a session is working in now, and
 `!` one outside devkit's folder layout (`dev adopt` fixes it). A footer counts the portfolio projects that are not on
 this Mac.
+
+A name too long for its column keeps its repository name whole and shortens its owner, so two projects with the same
+repository name stay apart: `acme-in…/widget` and `globex…/widget`. When two shortened names would still read the
+same, both keep more of their end. `dev ls --all` shortens the portfolio's names the same way.
+
+`dev ls` and `dev overview` inspect the repositories and their checkouts at the same time, and read each checkout
+with one `git status`, which runs every time, so an edit shows at once. The answers that depend only on refs
+(branches, last commits, commits to push, merged branches) are kept in `~/.local/state/devkit/cache/git/` until a
+ref, a HEAD, or the git configuration changes; the hourly `dev sync` and `dev gc` read everything from git again.
+Commit activity counts whole days, from midnight 30 days ago.
 
 | Option | Effect |
 | --- | --- |
@@ -359,8 +371,8 @@ Live progress of long agent work, with active time, a critical-path ETA and a pl
 | `dev progress step "<what finished>" --check "<evidence>" --approves "api, screens"` | The step's Check is also its verdict on the finished steps it names: `✓` approves them, `✗` or `⚠` sends them back. Refused, whole, when a named step is not done (an unverified one excepted, below), has no kind of work, was done by the same member in any of its versions, or is approved by someone else in the RACI. A `✓` on a step that ended unverified also closes it, and the command says why it was unverified; a `✗` or `⚠` on one is refused, and the tech lead reopens it. A verdict given before the step last ended unverified closes and approves nothing. The tech lead's verdict counts at once. A crew member's is checked at once and counts at the end of its lane, only when the crew gates pass its report without a finding ([The crew › Kinds of work](crew.md#kinds-of-work-and-the-raci)) |
 | `dev progress note "<what is happening>" [--next "…"] [--step <n or name> --check "<evidence>"]` | An update while a step is still running: recorded and printed as the status block (Check `–` the step is still running), and no step changes state. From a crew member, it stays in its lane. `--step` with `--check` keeps partial evidence on a step that is not finished: the step stays as it is, and the crew gates count it as the member's recorded step. A crew member's goes on a step its lane holds; for another step it stays in its lane |
 | `dev progress add "<name>=<estimate> [after …] [<id>]" [--why "…"]` | Adds a step found during the work; add it when it starts. `[<id>]` declares its kind of work, as in a plan. Each quoted spec is a step (`dev progress add "a=5h [security]" "b=2h [testing]"` adds two), and so is each part between `;`; a step name that still holds an estimate (`a=5h b`) is refused. From a crew member, the step goes to its own lane |
-| `dev progress assign <step> --to <member> [--scope "<globs>"] [--activity ID] [--why "…"]` | Hands a step to a crew member; its time is that member's, and an edit outside the scope gets advice in the member's context. A working lane of that member that runs no other step takes it at once, a member resumed with `SendMessage` included, so the lane gets the step's scope and its report closes it. Otherwise the step keeps its assignment and waits: the first lane of the member that frees takes it, oldest assignment first, with its scope; `--to "<launch description>"` binds it to one lane. `--activity` declares the step's kind of work (an id from `dev crew raci`, such as `backend` or `ux`), so the RACI check and the approver do not depend on the language of the step's name. Refused when the crew's RACI does not make that member Responsible for the step's kind of work, unless `--why` gives the reason, which is recorded. A review step is refused, with no `--why` override, for a member whose lane ran a step it follows, directly or through other work and across reopens, and for a label that names no crew member |
-| `dev progress begin <step>` | Starts a step in parallel with the running one; the tech lead's next `dev progress step` without `--step` closes that step or nothing. Refused for a step that is already done or skipped, with the line that adds your evidence to it (`dev progress note "…" --step "<step>" --check "…"`, or `dev progress confirm` when its dependencies were reopened) and the `dev progress reopen` line that works on it again; refused too while its dependencies are open. A member's blocked step goes back as an answer returns it: to its lane when that lane is free, else first in that lane's or its member's queue |
+| `dev progress assign <step> --to <member> [--scope "<globs>"] [--activity ID] [--why "…"]` | Hands a step to a crew member; its time is that member's, and an edit outside the scope gets advice in the member's context. A working lane of that member that runs no other step takes it at once, a member resumed with `SendMessage` included, so the lane gets the step's scope and its report closes it. Otherwise the step keeps its assignment and waits: the first lane of the member that frees takes it, oldest assignment first, with its scope; `--to "<launch description>"` binds it to one lane; when that lane has already ended, the tech lead gets a notice: the step waits for that lane's resume, or the member's next launch takes it. `--activity` declares the step's kind of work (an id from `dev crew raci`, such as `backend` or `ux`), so the RACI check and the approver do not depend on the language of the step's name. Refused when the crew's RACI does not make that member Responsible for the step's kind of work, unless `--why` gives the reason, which is recorded. A review step is refused, with no `--why` override, for a member whose lane ran a step it follows, directly or through other work and across reopens, and for a label that names no crew member |
+| `dev progress begin <step>` | Starts a step in parallel with the running one; the tech lead's next `dev progress step` without `--step` closes that step or nothing. Refused for a step that is already done or skipped, with the line that adds your evidence to it (`dev progress note "…" --step "<step>" --check "…"`, or `dev progress confirm` when its dependencies were reopened) and the `dev progress reopen` line that works on it again; refused too while its dependencies are open, and while the step waits for a decision the developer has not answered, with the `dev crew decide <id> "<answer>"` and `dev crew withdraw <id> --why "…"` lines; the decision and the step stay as they were. A member's blocked step goes back as an answer returns it: to its lane when that lane is free, else first in that lane's or its member's queue |
 | `… --verbose` on `add`, `assign`, `begin`, `reopen`, `skip` and `confirm` | Prints the whole plan after the change. Without it, these commands print the steps the change touched and one line with the run's progress |
 | `dev progress reopen <step> --why "…"` · `dev progress skip <step> --why "…"` · `dev progress confirm <step> --why "…"` | Undoes a wrong close, skips a step on purpose, or confirms a step whose dependencies were reopened and closed again. A reopened step keeps who did its work, and the `--approves` verdicts members still hold on it are dropped, with a notice to each member still at work. The steps that used it get a recheck flag ([Work states › Steps](work-states.md#steps)) |
 | `dev progress block "<why>" [--next "<what is needed>"]` | The run is blocked; prints the update and sends a desktop notification |
@@ -382,7 +394,20 @@ calling](crew.md#who-is-calling)).
 
 How long things take, over the last `N` days (default 7): turn length (median, p90, longest), how accurate past
 estimates were and the factor that corrects new ones, subagent durations, the slowest commands by total time, and the
-runs in progress.
+runs in progress. Without `-p`, a **Hooks** section follows: for each hook event of this Mac, its runs, the median
+(P50), the time 95 percent of runs stay under (P95), and the longest run, beside the time limit the agent gives that hook, and how many
+runs skipped bookkeeping to keep to it (see [Agent setup › The hook time budget](agent-setup.md#the-hook-time-budget)).
+Hook times belong to this Mac, not to a project, so `-p` leaves the section out.
+
+```text
+  Hooks (time per run) ─────────────────────────────────────────────
+  EVENT           RUNS  P50     P95     LONGEST  LIMIT  SKIPPED
+  ──────────────  ────  ──────  ──────  ───────  ─────  ───────
+  post-tool       40    0.30 s  0.51 s  0.53 s   10 s
+  pre-tool        40    0.28 s  0.41 s  0.41 s   15 s
+  stop            12    1.23 s  2.10 s  2.10 s   10 s   1
+  subagent-start  6     1.16 s  2.56 s  2.56 s   10 s
+```
 
 ### `dev report [--days N] [-i SLUG] [-p PROJECT] [-o FILE]`
 
@@ -396,7 +421,11 @@ outside initiatives. `--days` sets the period (default 7), `-i` or `-p` limits i
 ### `dev handoff-import <staging> --slug SLUG [--dry-run]`
 
 Adopts an older handoff or program repository as an initiative, from a prepared staging folder. `--dry-run` prints
-what it would import. The staging format is in [Initiatives › Adopt an existing handoff
+what it would import. The import commits through the same guards as `dev sync`, under the handoff repository's lock,
+so a file over the handoff size limit or a team policy file no Mac could load stays on this Mac; when the repository
+is busy, it commits nothing and leaves its files to `dev sync`. A `docs.txt` line whose path could leave the
+initiative's `docs/` folder (a `..` part, a leading `/`, a backslash, `?`, `#`, `%`, or a control character) is
+skipped and named. The staging format is in [Initiatives › Adopt an existing handoff
 repository](initiatives.md#adopt-an-existing-handoff-repository).
 
 ## The crew
@@ -415,7 +444,7 @@ devkit's specialist agents. See [The crew](crew.md).
 | `dev crew set <member> <field> "<value>" --why "…"` | Changes a member's definition for the whole team (`name`, `title`, `role`, `summary`, `goal`, `skills`, `procedure`, `tools`, `tier`, and the other fields), recorded in the handoff repository. List fields take `"a; b; c"`; `procedure` takes JSON. The members get it in their briefs; Codex roles with `dev install --only codex` |
 | `dev crew history` | The team's changes to the crew and the RACI, newest first: what changed, who changed it, and why |
 | `dev crew show <name>` | One member: role, personality, when to use it, skills, tools, model tier, keywords |
-| `dev crew brief <name> "<task>" [--scope "<globs>"] [--step <step>] [--activity ID]` | A ready brief for the Agent tool or `spawn_agent`, the exact launch line for Claude Code and Codex, and the `dev progress assign` command that links the lane. `--activity` declares the task's kind of work, which picks the brief's skills, knowledge, and known pitfalls in any language; without it, the member's Responsible kind of work decides |
+| `dev crew brief <name> "<task>" [--scope "<globs>"] [--step <step>] [--activity ID]` | A ready brief for the Agent tool or `spawn_agent` and the exact launch line for Claude Code and Codex. `--step` links the lane: a step nobody was given yet is assigned to the member first, with the RACI and scope checks of `dev progress assign`, so the launch holds it, and when that assignment is refused it prints no brief and says why. A step that is the member's already reads `“<step>” is <member>'s: the launch takes it`, and one given to someone else prints the `dev progress assign` command that gives it to this member. The brief's record command names the step (`dev progress step "…" --step "<step>" --check "…"`). `--activity` declares the task's kind of work, which picks the brief's skills, knowledge, and known pitfalls in any language; without it, the member's Responsible kind of work decides |
 | `dev crew route "<task>" [--files a,b]` · `dev crew route --plan [--apply]` | The best members for a task, with scores and reasons; or a member for every unowned plan step |
 | `dev crew delegate "<task>" [--to <name>\|auto] [--scope …] [--after <step>] [--estimate 30m] [--files a,b]` | A step for another member, with who asked; joins a working member's lane, or waits for the tech lead (Morpheus) to launch it. The whole task is checked for secrets before anything changes, and a notice that cannot be sent, such as one holding a secret, refuses the whole command, with nothing saved |
 | `dev crew decline "<step>" --why "…"` | Hands a delegated step back to the tech lead (Morpheus). A notice that cannot be sent, such as one holding a secret, refuses the whole command, with nothing saved |
@@ -1774,12 +1803,12 @@ skills are visible. `--model` picks the model for that session, and `-v` prints 
 
 ### `dev desktop pack | status [--no-validate] [--json]`
 
-The devkit extension for Claude Desktop's chat and Cowork (see [Agents › The devkit
-extension](agents.md#the-devkit-extension)).
+The devkit extension for Claude Desktop's chat and Cowork (see [Agent setup › The devkit
+extension](agent-setup.md#the-devkit-extension)).
 
 | Command | Effect |
 | --- | --- |
-| `dev desktop status [--json]` | The installed version, whether it is enabled, since when, the **devkit folder** setting, and whether its launcher finds your devkit checkout |
+| `dev desktop status [--json]` | The installed version, whether it is enabled, since when, the **devkit folder** setting, and whether its launcher finds your devkit checkout. It reads both shapes of Claude Desktop's install record: the older one keeps the version, and the one Claude Desktop 19 writes keeps only the bundle's hash, so the version comes from the extension's unpacked `manifest.json`. The installed build is current when its hash equals the SHA-256 of this version's bundle, `devkit-<version>.mcpb`, and by the version alone when either is missing. The same version from another build reads `26.12.0, a different build than ~/.local/share/devkit/desktop/devkit-26.12.0.mcpb`: run `dev install --only desktop`. `--json` adds `installed_hash` (the installed bundle's SHA-256), `build_matches` (`true` or `false`, `null` with nothing to compare), and `version_text` (the text `dev doctor` and `dev install` show for it) |
 | `dev desktop pack [--no-validate]` | Builds the bundle `devkit-<version>.mcpb` (in `dist/desktop/` of a checkout; from the pinned copy, which is read-only, in `~/.local/share/devkit/desktop/`) and validates it with the `mcpb` CLI; `--no-validate` skips that check (no `npx` download). `dev install --only desktop` packs it and opens it in Claude Desktop |
 
 ### `dev mcp`
@@ -1790,7 +1819,7 @@ timeout.
 
 ### `dev config [diff | repair | show | edit | validate | set | lock | unlock | status] [--check] [--quiet]`
 
-Previews and enforces the agent settings that devkit manages. See [Agents](agents.md).
+Previews and enforces the agent settings that devkit manages. See [Agent setup](agent-setup.md).
 
 | Command | Effect |
 | --- | --- |
@@ -1807,7 +1836,16 @@ Previews and enforces the agent settings that devkit manages. See [Agents](agent
 ### `dev plugin validate`
 
 Validates the devkit plugin with Claude Code's validator and with Codex's own manifest parser (version, display name,
-logo and skills).
+logo and skills). Claude Code's runs as `claude plugin validate --strict --json`, so a warning Claude Code tolerates
+when it loads the plugin (an unknown field, missing metadata) fails the check, and the line names the first three
+findings. A Claude Code without `--strict` still validates the plugin, and the line says that warnings were not
+checked. The doctor's "Claude Code validator" row runs the same check. Exits with `1` when a check fails.
+
+```text
+  ✓ Claude Code validator              validation passed with --strict
+  ✓ Codex parser (.agents)             v26.12.0 · devkit · 23 skills · logo ok
+  ✓ Codex parser (.claude-plugin)      v26.12.0 · devkit · 23 skills · logo ok
+```
 
 ### `dev ext ls [--agent claude|codex] [--all] [-v] [--json]`
 
@@ -2096,7 +2134,7 @@ costs well under 5 ms. `dev prompt refresh` writes that cache for every project 
 ## Internal commands
 
 `dev hook <event> --agent claude|codex` is the hook entry point that Claude Code and Codex call (see
-[Agents › Hooks](agents.md#hooks)). `dev __complete <kind> [arg] [-p PROJECT | -i SLUG] [--tab]` feeds shell
+[Agent setup › Hooks](agent-setup.md#hooks)). `dev __complete <kind> [arg] [-p PROJECT | -i SLUG] [--tab]` feeds shell
 completion and the fzf pickers: `value:description` lines (`value<TAB>description` with `--tab`) for `projects`,
 `initiatives`, `tasks`, `steps`, `crew`, `activities`, `plans`, `branches`, `worktrees`, `versions`, and `places`.
 `dev jobs exec <job>` is what launchd runs for a scheduled job, `dev audit --publish` is the `audit` job's command,

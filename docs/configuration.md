@@ -192,7 +192,7 @@ the choice across tools, skills, and agent integrations. A partial install repai
 | `claude.default_mode` | `bypassPermissions` | Claude Code's permission mode: `bypassPermissions` (no prompts; what the agent runs is at your risk), `acceptEdits` or `default`. This setting, not devkit, decides what the agent may run. `dev doctor` checks the mode you chose |
 | `claude.subagent_model` · `claude.subagent_effort` | empty | Model and effort for every Claude subagent. Empty keeps the session's (recommended). See [Models and tokens](models-and-tokens.md#configuration-keys) |
 | `claude.fast_mode_per_session` | `true` | Keep `fastModePerSessionOptIn` in Claude's settings |
-| `claude.statusline` | `true` | Install devkit's status line when you have none (it records Claude's quota; see [Agents](agents.md#settings-claudesettingsjson)) |
+| `claude.statusline` | `true` | Install devkit's status line when you have none (it records Claude's quota; see [Agent setup](agent-setup.md#settings-claudesettingsjson)) |
 | `codex.mode` | `full` | The choice in `dev setup`: `full` (no prompts, full access) or `workspace` (sandboxed to the project, asks when it needs more) |
 | `codex.approval_policy` · `codex.sandbox_mode` | `never` · `danger-full-access` | Written to `~/.codex/config.toml`; `workspace` mode sets `on-request` · `workspace-write` |
 | `codex.max_subagent_threads` | `4` | Parallel subagent threads per Codex session |
@@ -414,7 +414,9 @@ See [Git and GitHub](git-and-github.md).
 Use the validated configuration commands to change `audit.*`. The team policy,
 `policy/audit.json` in the handoff repository, can raise the retention and the level and add redaction patterns for
 every machine; it can never lower or remove them. `dev config validate` checks every value; `dev audit config` shows the
-effective ones.
+effective ones. macOS loads the policy under any letter case (`Policy/audit.json`, `policy/AUDIT.json`), so `dev sync`
+checks every spelling and never publishes one that no Mac could load (see
+[The audit trail › Redaction and the team policy](audit.md#redaction-and-the-team-policy)).
 
 ```json
 {
@@ -595,4 +597,4 @@ so the row could not check the pins: check that `npm root -g` prints a folder he
 move a pin, change its version in `config/npm-globals.txt` in a branch: `dev doctor` then prints the command that
 installs it.
 
-See also [Agents](agents.md), [Skills and plugins](skills-and-plugins.md), and [Models and tokens](models-and-tokens.md).
+See also [Agent setup](agent-setup.md), [Skills and plugins](skills-and-plugins.md), and [Models and tokens](models-and-tokens.md).
