@@ -182,6 +182,28 @@ class SkillCopyRaceTests(_Home):
             self.install(src, pins={"pkg": "1.2.3"})  # before the fix: FileNotFoundError
         self.assert_installed(SKILL.replace("pkg@latest", "pkg@1.2.3"))
 
+    def test_a_skill_folder_holding_a_claude_plugin_is_not_linked_and_its_path_is_named(self):
+        # Claude Code loads a skill folder that holds .claude-plugin/ as the plugin <name>@skills-dir, with its own
+        # hooks and MCP servers, past devkit's catalog
+        src, final = self.source(plugin=True), self.share / "later"
+        own = self.tree / "agents" / "skills" / "mine"  # one of devkit's own skills, given one too
+        (own / ".claude-plugin").mkdir(parents=True)
+        (own / "SKILL.md").write_text("---\nname: mine\n---\n")
+        for home in (self.claude / "skills", self.agents / "skills"):  # linked before they held one
+            home.mkdir(parents=True)
+            (home / "later").symlink_to(final)
+            (home / "mine").symlink_to(own)
+        self.state.mkdir()
+        (self.state / "skills-managed.json").write_text(json.dumps({"later": ["claude", "codex"],
+                                                                    "mine": ["claude", "codex"]}))
+        out = self.install(src, quiet=False)
+        for home in (self.claude / "skills", self.agents / "skills"):
+            self.assertEqual([p.name for p in home.iterdir()], [], home)
+        self.assertIn(f"{core.tilde(final)} holds .claude-plugin/", out)
+        self.assertIn(f"{core.tilde(own)} holds .claude-plugin/", out)
+        self.assertEqual(json.loads((self.state / "skills-managed.json").read_text()), {})
+        self.assertEqual(policy.diff_skills(), [])  # so no repair tries to link them again
+
 
 class RepairLockTests(_Home):
     """Repair takes the config-repair lock, then compares: a repair that waited writes only what the one before it

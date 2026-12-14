@@ -1590,6 +1590,14 @@ def _install_skills():
     pw = SKILLS_SHARE / "playwright-cli"  # installed by the packages step from `playwright-cli install --skills`
     if (pw / "SKILL.md").exists():
         wanted["playwright-cli"] = pw
+    held_back = set()  # skill folders Claude Code would load as a plugin: linked to no agent, and unlinked
+    for name, target in sorted(wanted.items()):
+        if os.path.lexists(Path(target) / ".claude-plugin"):  # it loads as <name>@skills-dir, past devkit's catalog
+            note(f"{tilde(target)} holds .claude-plugin/, so Claude Code would load it as the plugin "
+                 f"{name}@skills-dir with its own hooks and MCP servers: devkit does not link it")
+            del wanted[name]
+            only.pop(name, None)
+            held_back.add(str(target))
     managed_f = STATE / "skills-managed.json"
     previous = set(read_json(managed_f, []) or [])  # a list, or {name: [agents]} since 26.11.0
     for agent, home in (("claude", CLAUDE_HOME / "skills"), ("codex", AGENTS_HOME / "skills")):
@@ -1599,7 +1607,8 @@ def _install_skills():
         mine = {n: tg for n, tg in wanted.items() if agent in only.get(n, {"claude", "codex"})}
         for name in previous - set(mine):
             link = home / name
-            if link.is_symlink() and str(os.readlink(link)).startswith(str(SKILLS_SHARE)):
+            if link.is_symlink() and (str(os.readlink(link)).startswith(str(SKILLS_SHARE))
+                                      or str(os.readlink(link)) in held_back):
                 link.unlink()
         for name, target in mine.items():
             link = home / name
