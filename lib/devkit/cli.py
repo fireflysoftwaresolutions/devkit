@@ -4505,8 +4505,11 @@ def _drift_lines(d, kind: str, hooks_conf: dict, cols: int) -> list:
         else:
             body += ui.row("devkit's value", _value(d.desired), cols, lw=17, indent=7)
             body += ui.row("installed now", _value(d.current), cols, lw=17, indent=7)
+    own = getattr(d, "fix", None)  # a difference neither repair nor dev config edit can settle names its own fix
+    if own:
+        fix_text, fix = own
     out += body + [" " * 5 + fix_text, ui.command(fix, 5)]
-    if kind == "changed" and d.target != "instructions":
+    if kind == "changed" and d.target != "instructions" and not own:
         out += ui.para("Or keep yours by adding it to your devkit config: dev config edit", cols, indent=5)
     return out
 
