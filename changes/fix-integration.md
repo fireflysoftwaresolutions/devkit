@@ -11,4 +11,5 @@
   another version to its pin, before they look for its Chromium, and the summary at the end names each move
   (`Moved to devkit's pins: @playwright/cli 0.1.24 → 0.1.25`). Before, a Mac kept the old version until someone ran
   the npm command `dev doctor` printed, so a new pin never reached it. A package devkit does not pin keeps the version
-  it has. With `packages.auto` off, or when a move fails, the step prints the command.
+  it has. With `packages.auto` off, or when a move fails, the step prints the command, and a failed move that left
+  no package behind says that the package is missing now.
