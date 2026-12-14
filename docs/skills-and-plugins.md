@@ -262,6 +262,13 @@ that `pin_npx` in `config/skills.json` names (`modern-web-guidance@1.0.4`). When
 skill's calls, the skills step says so and installs nothing of that skill. The same guides are Markdown files in the skill's `guides/` folder, which an
 agent can read without npm.
 
+The package sends Google usage data by default: the searches the agent runs, the ids of the guides it reads, and the
+agent's name. devkit's copy turns that off. `npx_flags` in `config/skills.json` adds `--telemetry=false` to every call
+of the pinned package (`npx -y modern-web-guidance@1.0.4 --telemetry=false search …`), and the skills step installs
+nothing of the skill when a call cannot take it. To send the usage data again, remove the `npx_flags` entry from the
+modern-web-guidance source on a branch of the devkit checkout, then run `dev install --only skills`. A `.mwgrc` file
+with `"telemetry": true` does not turn it back on while the calls carry the option, because the option wins.
+
 ### impeccable and its engine
 
 impeccable's first setup step is its `context` command, which loads the project's PRODUCT.md, DESIGN.md, and surface
@@ -416,6 +423,7 @@ attribution, with the other sources.
 | `ENABLE_STOP_REVIEW=0`, `ENABLE_COMMIT_REVIEW=0` | Claude `env` | security-guidance would otherwise run an Opus review after every turn and an agent review on every commit |
 | `CLAUDE_SECURITY_SCAN_TIP=off` | Claude `env` | No scan tip in every session; run Claude Security when you want it |
 | Scanner telemetry off (Trivy, Semgrep, Syft, Grype) | Claude `env`, `dev sec scan` | No usage data or update checks leave the machine |
+| `--telemetry=false` on every modern-web-guidance call | `npx_flags` in `config/skills.json` | Its searches would otherwise send Google the agent's queries and the guides it reads |
 | No PRODUCT.md or DESIGN.md unless asked | global instructions | impeccable creates them by default |
 | Pinned versions for MCP servers launched with `npx` | `config/*/plugins.json` | No unreviewed code on each launch |
 | Output folders of the security tools (`CLAUDE-SECURITY-*/`, `threat-model-*/`) | global git ignore | Reports never get committed by accident |
@@ -587,6 +595,13 @@ it on every Mac.
    `<package>@latest`, or when a call of the package still names no version or another one (`npx <package> …`,
    `<package>@next`), since that copy would run unpinned. When you move `ref`, check the package's
    version that the new commit expects and move the pin with it.
+
+   To add options to those calls, such as a package's own switch for usage data, name them in `npx_flags`, a list
+   of long options per pinned package: `"npx_flags": { "modern-web-guidance": ["--telemetry=false"] }`. The skills
+   step puts them right after the package in each call through npx, pnpx, bunx, `pnpm dlx`, or `yarn dlx`, once per
+   call. It fails and installs nothing of that source's skill when an option is not a plain `--name` or
+   `--name=value`, when `pin_npx` does not pin the package, or when a call runs through `npm exec`, which reads an
+   option after the package as its own setting and drops it.
 
 3. If a kind of work should require it, add or change a rule in `config/skill-rules.json`. A skill that sets
    `disable-model-invocation` goes in its source's `user_only` list instead: the developer runs it as a slash

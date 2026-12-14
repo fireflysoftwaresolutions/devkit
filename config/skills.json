@@ -35,9 +35,14 @@
       "repo": "GoogleChrome/modern-web-guidance",
       "ref": "583b65a74d801452949eee62242c1e432b804b1e",
       "license": "Apache-2.0",
-      "why": "The Chrome team's web platform guidance (tag v1.0.4): modern HTML, CSS and JavaScript, Core Web Vitals, accessibility, security and browser support; its searches run the npm package (SLSA provenance) pinned below instead of @latest, and its guides are in the skill folder",
+      "why": "The Chrome team's web platform guidance (tag v1.0.4): modern HTML, CSS and JavaScript, Core Web Vitals, accessibility, security and browser support; its searches run the npm package (SLSA provenance) pinned below instead of @latest, with --telemetry=false so they send Google no usage data, and its guides are in the skill folder",
       "pin_npx": {
         "modern-web-guidance": "1.0.4"
+      },
+      "npx_flags": {
+        "modern-web-guidance": [
+          "--telemetry=false"
+        ]
       },
       "skills": {
         "modern-web-guidance": "skills/modern-web-guidance"

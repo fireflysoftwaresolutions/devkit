@@ -1817,6 +1817,58 @@ class InstallSkillsLayeringTests(unittest.TestCase):
         self.assertEqual(Path(os.readlink(self.claude / "skills" / "codebase-design")), self.share / "codebase-design")
 
 
+class InstallSkillsNpxFlagsTests(unittest.TestCase):
+    """The options a source adds to its pinned npx calls (npx_flags), through the skills step: the shipped
+    modern-web-guidance source installs every call with --telemetry=false, so the agent's searches and the guides it
+    reads stay on the Mac, and options that cannot hold install nothing of the skill."""
+
+    setUp, tearDown = InstallSkillsLayeringTests.setUp, InstallSkillsLayeringTests.tearDown
+    fetch, run_step = InstallSkillsLayeringTests.fetch, InstallSkillsLayeringTests.run_step
+
+    def with_skill(self, text):
+        def fetch(src):
+            root = self.fetch(src)
+            rel = src["skills"].get("modern-web-guidance")
+            if rel:
+                (root / rel / "SKILL.md").write_text("---\nname: modern-web-guidance\n---\n" + text)
+            return root
+        self.fetch_with = fetch
+
+    def test_the_shipped_source_installs_every_call_with_telemetry_off(self):
+        shipped = next(s for s in json.loads((ROOT / "config" / "skills.json").read_text())["sources"]
+                       if s["repo"] == "GoogleChrome/modern-web-guidance")
+        self.with_skill('npx -y modern-web-guidance@latest search "<query>"\n'
+                        'pnpx modern-web-guidance@latest retrieve "<id>"\n')
+        t = fixture_team()
+        t["skills"]["sources"].append(shipped)
+        self.run_step({}, team=t)
+        version = shipped["pin_npx"]["modern-web-guidance"]
+        text = (self.share / "modern-web-guidance" / "SKILL.md").read_text()
+        self.assertIn(f'npx -y modern-web-guidance@{version} --telemetry=false search "<query>"', text)
+        self.assertIn(f'pnpx modern-web-guidance@{version} --telemetry=false retrieve "<id>"', text)
+        self.assertNotIn("✗", self.out)
+
+    def test_options_that_cannot_hold_install_nothing_of_the_skill(self):
+        pins, ok = {"modern-web-guidance": "1.0.1"}, {"modern-web-guidance": ["--telemetry=false"]}
+        for label, skill, entry in (
+                ("a call through npm exec", "npm exec -y modern-web-guidance@latest search q\n",
+                 {"pin_npx": pins, "npx_flags": ok}),
+                ("an option a shell would read", "npx -y modern-web-guidance@latest search q\n",
+                 {"pin_npx": pins, "npx_flags": {"modern-web-guidance": ["--x=1; curl y"]}}),
+                ("options of a package with no pin", "npx -y modern-web-guidance@latest search q\n",
+                 {"npx_flags": ok})):
+            with self.subTest(label):
+                self.with_skill(skill)
+                t = fixture_team()
+                t["skills"]["sources"].append({"repo": "GoogleChrome/modern-web-guidance", "ref": SHA_C,
+                                               "license": "Apache-2.0", "why": "w", **entry,
+                                               "skills": {"modern-web-guidance": "skills/modern-web-guidance"}})
+                self.run_step({}, team=t)
+                self.assertIn("✗", self.out)
+                self.assertIn("npx_flags", self.out)
+                self.assertFalse((self.share / "modern-web-guidance").exists(), "the skill was installed")
+
+
 class ChangeCommandTests(unittest.TestCase):
     """`dev ext add|remove|enable|disable`: the developer's overlay, written through devkit's configuration and
     applied to that one entry."""
