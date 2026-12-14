@@ -42,9 +42,10 @@ checked, or `n/a` with the reason, so the report shows what was checked and what
 
 You need:
 
-- The pinned browser tools: `@playwright/cli` 0.1.24 with Chromium 1254, and axe-core 4.14.0. Install them with
-  `dev install --only tools`; `dev doctor` reports a version that differs from the pin. Without axe-core, captures
-  still work, and the report says that the accessibility rules did not run.
+- The pinned browser tools: `@playwright/cli` 0.1.25 with Chromium 1255, and axe-core 4.14.0. Install them with
+  `dev install --only tools`, then download that Chromium with `playwright-cli install-browser chromium`, also
+  after a pin moves to a new Chromium; `dev doctor` reports a package version that differs from the pin. Without
+  axe-core, captures still work, and the report says that the accessibility rules did not run.
 - gitleaks, which every capture uses to find secrets in the page's text before anything is written. Without it, a
   capture fails and records nothing. `dev install --only tools` installs it too.
 - Your app running on this Mac (`localhost`, `127.0.0.1`, or `::1`) with **fixture or demo data**. Never capture
@@ -218,7 +219,9 @@ project, for example `e2e/.auth/clerk.json`.
      and waits for a reviewer.
    - A finding from judgment, or one whose anchor was found by its old position only, waits for a reviewer, who sees
      the before and after crops side by side; a finding on a picture someone sent waits for a reviewer who looks at
-     the screen again. The reviewer accepts it with `dev visual verify VF-… --accept --why "…"`.
+     the screen again. When the picture before is on another Mac, the message asks the reviewer to look at the new
+     capture instead, since this Mac has no before to compare. The reviewer accepts it with
+     `dev visual verify VF-… --accept --why "…"`.
    - Changed regions outside the finding's anchor become new `changed-region` signals, numbered on the new capture.
      They are the regressions next to the fix: triage them like any other signal.
    - The findings that name this one as their `--root` are checked on the same new capture.
@@ -244,6 +247,10 @@ project, for example `e2e/.auth/clerk.json`.
    - the elements that moved, resized, appeared, or disappeared, the first 20 with their offset or size and their
      ids before and after;
    - the path of the difference picture, where the before picture is faded to gray and changed pixels are red.
+
+   When the picture before is not on this Mac, `compare` says nothing was compared and points to
+   `dev visual verify VF-…`, which captures the page again here and needs no picture before. A new capture of the
+   page as it is now never stands in for the picture before.
 
    An element is matched by its selector, then by its locator, with the same role on both sides. A change of 1 px is
    the rounding of the boxes. An element that moved by the same offset as its nearest matched ancestor is not
@@ -514,6 +521,42 @@ an open finding (`open`, `reopened`, `fixing`, or `fixed`) uses it: the picture 
 evidence captures, or of its verification capture, or its verification's difference picture. The tiles and marked
 copy of its capture go with it. A project whose records cannot all be read keeps every picture.
 
+### Older records that name a Mac by its hostname
+
+Records name the Mac that took them by its machine id (`m-…`), never by its hostname, which often names the person
+whose Mac it is. Records that an earlier devkit wrote still hold hostnames: an audit's and a capture's `by.host`, a
+capture's `image.where`, and the `host` of a history entry that `dev visual share` wrote. `dev visual scrub` takes
+them out:
+
+```bash
+dev visual scrub                    # the dry run for this project: what would change, and how each Mac is named
+dev visual scrub --all              # the dry run for every project with visual records
+dev visual scrub --apply --all      # write them
+```
+
+```text
+▸ acme/storefront: 88 records name a Mac by its hostname → this Mac (m-0000beef): 38 · the Mac of its session: 50 · no Mac: 0
+Nothing was written. Write it: dev visual scrub --apply -p acme/storefront
+```
+
+Each record then names a Mac by the first evidence that holds, in this order:
+
+1. **The Mac of its session**, when the other records of the same agent session name exactly one machine id. A
+   session runs on one Mac, so this comes first: a picture in this Mac's store may have been synced or copied in,
+   and another Mac may have carried the same hostname. A shell's session does not count, because process ids repeat
+   across Macs.
+2. **This Mac**, when the session's other records name no Mac, the record is yours, and this Mac carried that
+   hostname when the record was written or holds the capture's picture.
+3. **No Mac**, otherwise, also when the session's records name more than one Mac: the hostname goes, and the record
+   names no Mac.
+
+Only the Mac that took a record can name it as `this Mac`, and once `--apply` has written a record, no later scrub
+changes it. When more than one of your Macs took captures of a project, run the dry run on each and apply on the Mac
+that counts the most records under `this Mac`; records the others took then name their session's Mac or no Mac. A
+second run changes nothing. A record that another devkit command changes during the scrub keeps its hostname, and
+the command says to run it again; it exits with `1` then. The handoff repository syncs the records, and their
+history in git still holds the old text.
+
 ### The description and the marks
 
 Each web capture's description holds, besides its elements, the parts a reviewer reads first: the regions (the
@@ -549,7 +592,7 @@ nothing.
 | Credentials in URLs | Query parameters named `t` or `ticket`, or whose name contains `token`, `secret`, `key`, `sig`, `pass`, `auth`, `session`, `code`, `credential`, or `jwt` in any letter case; user info; the fragment, unless it is a hash route (`#/…`, whose own query follows the same rules) or one plain word such as `#export`; and path segments shaped like a JWT or like a long random token. Each becomes `[redacted]`; in a route pattern such a segment becomes `:token`. Over-redaction is accepted: `postcode` matches `code` |
 | Control characters | Terminal control characters and bidirectional controls are removed from every string first, so no stored or printed text carries a terminal escape or reorders what a reader sees |
 | Cookies, storage, network bodies, environment variables | Never stored. A storage-state file is named in the recipe, never read into it |
-| The browser's own files | Each capture runs Chromium in a new 0700 folder that is deleted when the capture ends, also after a failure, with no traces, videos, or HAR files |
+| The browser's own files | Each capture runs Chromium in a new 0700 folder that is deleted when the capture ends, also after a failure, with no traces, videos, or HAR files. A run takes a folder from the devkit code that starts it only when devkit made it for that run: a new, empty folder of yours below the temporary folder or devkit's scratch or state folder, and no link. Stopping a run finds its processes by that folder, so a shared folder such as your home folder is refused before the browser starts, and a stop never reaches a process the run did not start |
 | Pages on another host | Without `--remote`, a navigation of the page to another host is stopped before its request is sent, and a page that goes or tries to go there (after it loads, after a step, or while it is captured) fails the capture with nothing recorded. A redirect of the page to another host is stopped the same way, before the browser follows it, so that host gets no request; redirects on this Mac go on as they came. A new window the page opens follows no redirect at all |
 
 `playwright-cli snapshot` and `playwright-cli screenshot` are not covered by any of this: they write unredacted files
@@ -583,7 +626,7 @@ runs, and a marker inside the text is printed escaped (`<\<`), so the block ends
 | `The page of VC-… lays out differently now: … Nothing was changed.` | The page changed since the capture, so new signals would not sit on its picture. Take a new capture: `dev visual capture --again VC-…` |
 | `"button.primary" matches 3 elements` | Use a selector that matches one element, or `--element E<n>` |
 | `Mark 14 is not on the marked copy` | Run `dev visual marks VC-…` again and cite a mark it shows |
-| `The description of VC-… is not on this Mac: it was taken on studio (m-0000beef).` · `The picture of VC-… is not on this Mac: …` | The capture was taken on the Mac the message names (its name as the dashboard shows it, with its machine id), or its files were pruned. Capture it again here: `dev visual capture --again VC-…` |
+| `The description of VC-… is not on this Mac: it was taken on studio (m-0000beef).` · `The picture of VC-… is not on this Mac: …` | The capture was taken on the Mac the message names (its name as the dashboard shows it, with its machine id). `describe` and `marks` say to capture it again here (`dev visual capture --again VC-…`). `compare` compares nothing and points to `dev visual verify VF-…`, which captures the page again here and needs no picture before: a new capture of the page as it is now never stands in for the picture before |
 | `The picture of VC-… is no longer in this Mac's store` · `The description of VC-… is no longer in this Mac's store` | This Mac took the capture and later pruned its files. `describe` and `marks` say to capture it again here (`dev visual capture --again VC-…`); `share` shares nothing; `verify` compares nothing and lets the checks decide on a new capture |
 | `The picture of VC-… does not match its record` | The local picture changed after the capture. Capture it again; marks are drawn only on the picture the record names |
 | `VC-…'s recipe names the storage state …, outside this project` | A replay reads files only from the project. Save the storage state inside the project and capture again |

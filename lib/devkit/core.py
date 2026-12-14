@@ -68,7 +68,7 @@ os.environ["PATH"] = ":".join(dict.fromkeys((sandbox_path() or _EXTRA_PATH) + os
 
 # --------------------------------------------------------------------------- config
 
-from . import configschema
+from . import budget, configschema
 from .configschema import (DEFAULTS, AUDIT_LEVELS, AUDIT_FLOOR_MIN, AUDIT_RULES, PROGRESS_RULES,
                            SLOT_KINDS, audit_config, progress_config)
 from .refusal import Busy, Refusal  # noqa: F401  (core.Refusal and core.Busy: what a command refuses, cli.main's seam)
@@ -1435,8 +1435,8 @@ def _lock_file(lock: Path, wait: float):
     """An open descriptor of the lock file `lock` holding its flock, or None when another process kept it for `wait`
     seconds. `dev sleep` removes a lock file nobody holds (remove_idle_lock): one removed between this open and its
     flock is locked by nobody else, so once the flock is held the path must still name it; else the lock is taken
-    again on the file the path names now."""
-    deadline = time.monotonic() + wait
+    again on the file the path names now. In a hook, `wait` ends by its deadline too (budget.wait)."""
+    deadline = time.monotonic() + budget.wait(wait)
     while True:
         fd = os.open(str(lock), os.O_RDWR | os.O_CREAT, 0o600)
         try:

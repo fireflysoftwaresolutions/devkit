@@ -36,6 +36,9 @@ import devkit at module level, for a run of one of them alone). It:
    import, a class or module fixture) fails the next test that ends, or the run itself when no test is left;
 8. removes the temporary home when the run ends.
 
+Importing this module installs a finder that runs `activate()` when devkit is first imported (_ActivateBeforeDevkit),
+so a module that imports it, or tests/_sandbox.py, above its devkit imports is isolated without calling it.
+
 A second call (tests/__init__.py, then such a module) changes nothing. When devkit was imported first, `activate()`
 does nothing either: its paths are already bound to the real home, so the run is not hermetic, and test_hermetic
 says so with the command to use.
@@ -813,3 +816,22 @@ def report() -> tuple:
 
 def state() -> dict:
     return _S
+
+
+class _ActivateBeforeDevkit:
+    """A finder first on sys.meta_path that activates the sandbox when devkit is first looked up, then lets the
+    regular finders load it. A module that imports this one, tests/_sandbox.py or a helper that imports either, and
+    then devkit, gets the run's temporary home even if it never calls activate(): a probe that imports a test helper
+    by path, or one module run alone. Importing this module alone changes nothing, so tests/__init__.py still reads
+    its part of the run before it activates. It finds nothing itself, and a module imported before devkit was (a
+    run that is not isolated) stays as activate() leaves it."""
+
+    def find_spec(self, name, path=None, target=None):
+        if name == "devkit" and not (_S["active"] or _S["late"]):
+            activate()
+        return None
+
+
+if not any(isinstance(f, _ActivateBeforeDevkit) or type(f).__name__ == "_ActivateBeforeDevkit"
+           for f in sys.meta_path):
+    sys.meta_path.insert(0, _ActivateBeforeDevkit())

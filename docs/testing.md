@@ -176,6 +176,7 @@ devkit says which line made it so.
 
 When it all passes, devkit records evidence of the kind `resumed`, which `dev push` and `dev pr create` accept and the PR
 describes honestly, for example "full on abc123 + 37 affected tests on def456." CI still runs everything.
+[Run CI on your Mac](local-ci.md) says which steps run here and which are skipped.
 
 ## Tests that can fail
 
@@ -270,7 +271,7 @@ never touched):
    `.mjs`, `.cjs`, `.mts`, `.cts`, `.vue`, or `.svelte`) whose lines outside its tests differ from the base, a fix
    inside a helper's body or a hook too, keeps its change: the run without your change runs it as it is now. A test
    of it that fails there proves your production change, on any error, because only the production change was
-   undone, unless it imports a changed test helper file, where the rule for test support above applies. A test
+   undone, unless it imports a changed test helper file, where the preceding rule for test support applies. A test
    that passes is "cannot be proven: its module keeps its change: devkit rebuilds only Python test modules." A
    module whose only change is its tests (each with the comment and blank lines that directly precede it) has
    nothing to rebuild. devkit's own JavaScript reader could not tell reliably where a helper's body or a

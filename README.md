@@ -160,18 +160,20 @@ stage's guide is in [Concepts › From plan to operate](docs/concepts.md#from-pl
 | Workspace | One canonical path per repository on any git host, managed worktrees, safe cleanup | [Concepts](docs/concepts.md) and [Disk and cleanup](docs/disk-and-cleanup.md) |
 | Handoff | A private (or team) handoff repository with notes, the projects map, task boards, and activity, kept current by a sync after each session and every hour | [Concepts](docs/concepts.md#the-handoff-repository) |
 | Teams and machines | Versioned work items with locks that every machine sees and that run out when nobody works on the item's branch, items that close when their branch merges, reasons for every change of scope, versioned plans, append-only session logs, presence, `dev team` | [Teams and machines](docs/teams.md) |
+| Sessions on one Mac | Two or more agent sessions on this Mac, in any project, see each other, send notes and questions, claim a shared resource for a while, and escalate a disagreement to you, without anything leaving this Mac (`dev session ls`, `tell`, `ask`, `claim`, `escalate`) | [Sessions on one Mac](docs/sessions.md) |
 | Work states | What devkit shows stays true: work items, runs, crew lanes, decisions, waits and CI watches, the install, and branches each end when their work ends, and `dev doctor` and the dashboard report what drifted, with the command that fixes it | [Work states](docs/work-states.md) |
 | Initiatives | Cross-project goals with workstreams, cross-project tasks, honest progress, and adoption of older handoff repositories | [Initiatives](docs/initiatives.md) |
 | Progress and communication | `dev progress` with active time, per-step estimates and dependencies, a critical-path ETA range, a plan that changes only with evidence, reminders, notifications, one wait that wakes an idle agent for every devkit event (`dev watch --wait`), a short welcome when a session starts, `dev time`, message templates, `dev report` | [Progress and communication](docs/progress-and-communication.md) |
 | The crew | 25 specialist agents, named by role, and the tech lead (Morpheus), the main session that leads them, for Claude Code and Codex from one roster: slots that follow your usage, lanes with their own time, file scopes with advice when a member writes outside its own, messages, routing and delegation, guided or automatic decisions, and a status block every member must end with | [The crew](docs/crew.md) |
 | Status block | Every reply starts with a `[Firefly> DevKit]` block (done, check, progress, next) that devkit checks, scores, and shows everywhere; while a run is active it always says which step of how many is running | [Concepts](docs/concepts.md#the-status-block) |
 | Dashboard | A live, local, read-only command center that opens on Now (does anything need you, and when does the running work land?), then tasks, background work, team and crew, projects, initiatives, activity, explorer, and health | [Dashboard](docs/dashboard.md) |
-| Claude Desktop and ChatGPT | The same setup in Claude Desktop's Code tab and the ChatGPT app's Codex; a devkit extension with 21 tools for Desktop chat and Cowork | [Agents](docs/agents.md#claude-desktop-and-the-chatgpt-app) |
+| Claude Desktop and ChatGPT | The same setup in Claude Desktop's Code tab and the ChatGPT app's Codex; a devkit extension with 21 tools for Desktop chat and Cowork | [Agent setup](docs/agent-setup.md#claude-desktop-and-the-chatgpt-app) |
 | Delivery | `dev ci`, local integration, one push and one CI run, CalVer, and no blind re-runs | [Delivery](docs/delivery.md) |
 | Git and GitHub | `dev branch`, `commit`, `rebase`, `push`, `pr`, `run`, `release`, and `issue`: local CI evidence before every push, the PR template filled and checked, gated merges, releases by the policy, WIP commits instead of a shared stash | [Git and GitHub](docs/git-and-github.md) |
 | Delivery policy | `dev delivery` detects how a project versions, tests, and releases, recommends a policy, and records it; sessions see it and `dev release` enforces its tags | [Delivery › The delivery policy](docs/delivery.md#the-delivery-policy) |
 | CI/CD status | `dev ci status [--watch]` for GitHub Actions, GitLab CI, Bitbucket Pipelines, and Azure Pipelines: jobs, current step, elapsed time, and an ETA | [Commands › dev ci status](docs/commands.md#dev-ci-status---watch---branch-name----all-branches---all-jobs---limit-n---json) |
 | CI/CD pipelines | `dev ci audit` finds what makes a pipeline slow, unreliable, or unsafe on all four hosts, and `--fix` applies the safe GitHub fixes; `dev ci init` writes a pinned pipeline with security scans and signed releases; `dev ci watch` follows every run after a push, reports each result once, and hands a failure, diagnosed, to the Release engineer (Link); `dev ci watch --wait` wakes an agent that waits on one run, and the session's one `dev watch --wait` covers every run devkit follows | [CI/CD pipelines](docs/ci-cd.md) |
+| Local CI | `dev ci --run` runs what GitHub CI runs, on your Mac, before the one push: it skips what only makes sense on a runner, says why for each step, resumes after a fix, and records the evidence `dev push` needs | [Run CI on your Mac](docs/local-ci.md) |
 | Testing | `dev test` runs the last failures first, then only what your changes can break; `dev test audit` finds tests that cannot fail, and `dev test prove` checks that new tests fail without the change; `dev ci --run --resume` repeats only what a fix affects | [Testing](docs/testing.md) |
 | Unfinished work | `dev stubs` finds TODOs, placeholders, and stubs without a task; the end of a turn sends them back, and a commit that would take them gets a warning | [Commands › Quality](docs/commands.md#quality) |
 | Files | `dev files`, `find`, `grep`, and `diff` with compact, capped output; `dev rm`, `mv`, and `cp` with the Trash, undo, and refusals instead of lost work | [Commands › Files](docs/commands.md#files) |
@@ -181,6 +183,7 @@ stage's guide is in [Concepts › From plan to operate](docs/concepts.md#from-pl
 | Git hosts and clouds | Installs and checks the hosts and clouds you select, including GitLab, Bitbucket, Azure DevOps, AWS, Azure, Google Cloud, DigitalOcean, Kubernetes with Helm, and OpenTofu. GitHub is part of the base setup | [Getting started](docs/getting-started.md#the-setup-wizard) |
 | Languages and frameworks | Choose runtimes separately from Angular, React, Next.js, NestJS, Spring Boot, Laravel, and Symfony. Setup, updates, extensions, skills, and checks share the selection; existing installations retain legacy defaults until customized | [Configuration](docs/configuration.md#frameworks) |
 | Security | `dev sec scan` (gitleaks, osv-scanner, Semgrep, Trivy, zizmor), a secret check before every commit, devkit run isolated from Python's environment, and the DevSecOps skills and plugins | [Skills and plugins](docs/skills-and-plugins.md), [Security policy](SECURITY.md) |
+| Privacy | Usage data, analytics, and update checks of the tools devkit installs are off in Claude Code, in the commands Codex runs, and in your shell, and `dev doctor` warns when gh or Homebrew saved them on; your prompts and code still go to the model providers | [Configuration › Data that leaves your Mac](docs/configuration.md#data-that-leaves-your-mac) |
 | Permissions | Agents run with the permissions you give them, at your risk: devkit records each call and adds advice, and never refuses one or asks you for a grant. Its own commands still check their work (`dev commit` refuses staged secrets, `dev push` needs local CI evidence, `dev release` follows the delivery policy). devkit is not a security boundary: agents work with your own `gh` account and keys, and your review remains the boundary | [Concepts › Agents act with your permissions](docs/concepts.md#agents-act-with-your-permissions), [Security policy](SECURITY.md) |
 | Backups and continuity | `dev backup` copies branches that exist only on this Mac to the remote when that starts no CI run, with a policy per project and embargoes; a session keeps its run, crew, and your requests through compaction | [Delivery](docs/delivery.md#back-up-early-ci-once), [Continuity](docs/continuity.md) |
 | Skills | A curated, pinned catalog for both agents, optional groups, and required skills enforced per kind of work; the impeccable design engine for frontend work, run through `dev impeccable` with its digest checked | [Skills and plugins](docs/skills-and-plugins.md) |
@@ -189,6 +192,7 @@ stage's guide is in [Concepts › From plan to operate](docs/concepts.md#from-pl
 | Updates | `dev update` moves devkit to the newest release and pins it, and names the running sessions to restart; a session still on the older release never undoes it; `dev update --check` says, read-only, whether one is out and what changes, and a daily job asks for you | [Getting started › Updating](docs/getting-started.md#updating) |
 | Models and tokens | Your model stays yours; the Lookup scout (Sparks), read-only; Codex profiles, a cap on parallel threads, and routing rules | [Models and tokens](docs/models-and-tokens.md) |
 | Templates | Plans, specs, spikes, bug fixes, ADRs, typed tasks, and a pull request description | [Templates](docs/templates.md) |
+| Visual diagnosis | `dev visual` reviews a screen, a flow, a product, a deck, or a PDF with captures that keep their recipe, checks and passes in a fixed order, and findings verified on the same recipe after the fix; pictures stay on your Mac | [Visual diagnosis](docs/visual-diagnosis.md) |
 | Docs and diagrams | `dev docs check`, plus validated, branded SVG diagrams in a dark and a light version | [Diagrams](docs/diagrams.md) |
 | Docker | Colima with Compose, Buildx, and Testcontainers | [Docker](docs/docker.md) |
 
@@ -215,7 +219,8 @@ devkit is also a plugin for **Claude Code** and **Codex**, installed automatical
   `/devkit:dashboard` · `/devkit:doctor` · `/devkit:reconcile` (skills of the same name in Codex).
 - **Skills:** `using-devkit`, `handoff`, `communicating`, `working-efficiently`, `crew`, `wait-and-wake`, `work-state`,
   `workspace`, `delivery`, `release-policy`, `testing`, `cicd`, `learning-loop`, `root-cause`, `research`,
-  `functional-analysis`, `backend`, `devsecops`, `docs`, and `diagrams`, plus a curated, pinned set for architecture, Angular, React, Spring, testing, security, and
+  `functional-analysis`, `backend`, `mobile`, `devsecops`, `configuration`, `visual-diagnosis`, `docs`, and
+  `diagrams`, plus a curated, pinned set for architecture, Angular, React, Spring, testing, security, and
   observability. Required skills are enforced for each kind of work.
 - **Rules:** one set of global instructions for both agents: the status block on every turn, method, replies in
   your language with code and records in American English, progress and time, learning from mistakes, token use, files and disk, worktrees, branches, commits, delivery, backend practice, required
@@ -254,9 +259,12 @@ follows one change through them.
 | --- | --- |
 | `bin/dev`, `lib/devkit/` | The `dev` CLI (Python 3.9+, standard library only) |
 | `plugin/` | The devkit plugin for Claude Code and Codex: skills, slash commands, the crew's agents (generated from `config/crew.json`), identity |
+| `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json` | The marketplaces Claude Code and Codex install the devkit plugin from |
+| `desktop/` | The Claude Desktop extension: its manifest and launcher, packed by `dev desktop pack` |
 | `agents/AGENTS.md` | The global instructions generated into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
 | `config/` | What devkit manages, such as Claude and Codex settings, hooks, plugins, MCP servers, profiles, pinned skills, skill rules, git, and docs defaults |
 | `templates/` | Plan, spec, spike, bug-fix, and ADR templates; task templates; the pull request template; the handoff repository README; the pinned CI/CD pipelines of `dev ci init` (`templates/ci/`) |
+| `changes/` | CHANGELOG fragments: each branch's lines for the release notes, written into `CHANGELOG.md` on release (see [changes/README.md](changes/README.md)) |
 | `install.sh`, `Brewfile` | Bootstrap and toolchain |
 | `shell/` | zsh integration (`dcd`, `dwt`, the opt-in pickers, Docker environment) and the Tab completion for zsh and bash, generated from the parser (`shell/completions/`) |
 | `tools/brand/` | Renders devkit's icon and banners from the Firefly brand elements |
@@ -269,23 +277,25 @@ follows one change through them.
 | Guide | For |
 | --- | --- |
 | [Getting started](docs/getting-started.md) | Your first install step by step, the setup wizard, the pinned copy, Tab completion and the zsh helpers, onboard a developer, update, uninstall |
-| [Where to use devkit](docs/surfaces.md) | The surfaces compared: what devkit does in Claude Code, Claude Desktop, Codex CLI, and the ChatGPT app |
+| [Where to use devkit](docs/surfaces.md) | The surfaces compared: what devkit does in Claude Code, Claude Desktop, Codex CLI, and the ChatGPT app, and the host versions this release was checked with |
 | Tutorials | A first task with the crew in [Claude Code](docs/tutorials/claude-code.md), [Claude Desktop's Code tab](docs/tutorials/claude-desktop.md), [Codex CLI](docs/tutorials/codex-cli.md), and [Codex in the ChatGPT app](docs/tutorials/chatgpt-codex.md); [Claude Desktop chat and Cowork](docs/tutorials/desktop-chat-and-cowork.md) for status and plans |
 | [Concepts](docs/concepts.md) | Layout, how work is organized, the handoff repository, worktrees, agents' permissions and the pre-tool hook, the status block, the session-start welcome, and the background sync |
 | [Teams and machines](docs/teams.md) | Work items and locks, shipped and stale items, reasons, and history, versioned plans, session logs, presence, merge rules |
 | [Work states](docs/work-states.md) | The states of work items, runs, crew lanes, decisions, waits and CI watches, the install, and branches: what moves each, and how to repair drift |
 | [Initiatives](docs/initiatives.md) | Cross-project initiatives, progress, adopting an older handoff repository |
 | [The crew](docs/crew.md) | The 25 specialist agents and the tech lead (Morpheus): who does what, slots, lanes, scopes, messages, delegation, guided or automatic decisions, moot and withdrawn decisions, how your answers count, and rooms (planned) |
-| [Continuity](docs/continuity.md) | What a session keeps through compaction, resume, and `/clear`, and `dev session` |
+| [Continuity](docs/continuity.md) | What a session keeps through compaction, resume, and `/clear`, and `dev session brief` |
+| [Sessions on one Mac](docs/sessions.md) | Agent sessions on this Mac: see the others, talk, claim a shared resource, escalate to you |
 | [Progress and communication](docs/progress-and-communication.md) | `dev progress`, the time model and ETA, notifications, waiting and waking, `dev time`, message templates, status reports |
 | [Commands](docs/commands.md) | Every `dev` command and option, including git and GitHub, `dev progress`, `dev crew`, `dev test`, `dev stubs`, lessons, jobs, the file commands, and `dev ci` |
 | [Dashboard](docs/dashboard.md) | The live command center: the server, Now, the views, Background work, the crew, drawers, shortcuts, routes |
 | [Configuration](docs/configuration.md) | Every key of `~/.config/devkit/config.json`, personal rules, environment variables |
-| [Agents](docs/agents.md) | What is configured in Claude Code and Codex, hooks, devkit always on |
+| [Agent setup](docs/agent-setup.md) | What is configured in Claude Code and Codex, hooks, devkit always on |
 | [Skills and plugins](docs/skills-and-plugins.md) | The devkit plugin, required skills, the curated catalog, `dev impeccable`, `dev ext` and drift, what was left out |
 | [Models and tokens](docs/models-and-tokens.md) | Models, effort, subagents, the Lookup scout (Sparks), Codex profiles |
 | [Templates](docs/templates.md) | Plans and specs, tasks, the pull request template |
 | [Git and GitHub](docs/git-and-github.md) | Branches, commits, local CI evidence, pushes, pull requests, CI runs, releases, and issues through `dev` |
+| [Run CI on your Mac](docs/local-ci.md) | `dev ci --run`: what runs here and what is skipped, resume after a fix, the evidence, other hosts |
 | [Testing](docs/testing.md) | `dev test`: failures first, then the blast radius; tests that can fail; TDD with devkit |
 | [CI/CD pipelines](docs/ci-cd.md) | `dev ci audit`, `--fix`, `dev ci init`, `dev ci watch`, and the agent's wait, `dev ci watch --wait`, on GitHub, GitLab, Bitbucket, and Azure |
 | [Delivery](docs/delivery.md) | Local-first GitOps: the delivery policy, one integration, one push, one CI run, following CI, releases |
@@ -293,6 +303,7 @@ follows one change through them.
 | [The bug registry](docs/bug-registry.md) | When devkit itself fails: known detours, what is sent and never sent, trust, automatic safe reporting, `dev bug`, hotfix rankings |
 | [Scheduled jobs and the audit trail](docs/jobs-and-audit.md) | The background jobs and their schedules, logs, and journal; the audit trail |
 | [The audit trail](docs/audit.md) | What each record holds, the hash chain and `dev audit verify`, exports, retention, and the GDPR rights of the people recorded |
+| [Visual diagnosis](docs/visual-diagnosis.md) | `dev visual`: screens, flows, products, decks, and PDFs reviewed with captures, checks, and verified findings |
 | [Diagrams](docs/diagrams.md) | `dev diagram` and the diagram design rules |
 | [Disk use](docs/disk.md) | `dev du`, what is safe to delete, Colima's disk, `dev free` |
 | [Disk and cleanup](docs/disk-and-cleanup.md) | `dev gc` safety rules and automatic cleanup |

@@ -277,7 +277,7 @@ def _waiting(root: Path) -> bool:
     return bool(_handoff_changes(root)[0]) or _ahead(root) > 0
 
 
-def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None) -> bool:
+def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: str = "") -> bool:
     """Stage and commit every change but a file over the size limit, which is left out (unstaged when someone staged
     it) and recorded once: a critical, blocked `handoff.push` that names it. A team policy file no Mac could load is
     moved out of the repository first (work.hold_broken_policies): the repository keeps the version it last pulled,
@@ -285,8 +285,9 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None) -> bool:
     written, the disk is full) is left out of the commit and stays on this Mac: it may stop a pull, never reach the
     remote. A record a running devkit command has written and not committed yet (work.writing) is left out too: its
     writer commits it with its own message and audit record. `policies`: what work.hold_broken_policies returned
-    when the caller ran it under the same lock, so a file it could not move is not recorded twice.
-    -> whether it committed."""
+    when the caller ran it under the same lock, so a file it could not move is not recorded twice. `message`: the
+    commit's message (an import's), else a sync's. Every devkit writer that commits the whole handoff commits here,
+    under work._repo_lock. -> whether it committed."""
     from . import audit, identity, work
     paths, held = _handoff_changes(root)
     policies = work.hold_broken_policies(root, paths) if policies is None else policies
@@ -322,7 +323,8 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None) -> bool:
     n = len(core.gitout(root, "diff", "--cached", "--name-only").splitlines())
     # the machine id, as presence and locks name the Mac: the handoff's history is shared, and a hostname often
     # names the person
-    core.git(root, *work.NO_AUTO_GC, "commit", "-q", "-m", f"sync: {n} file(s) from {identity.machine().id}")
+    core.git(root, *work.NO_AUTO_GC, "commit", "-q", "-m",
+             message or f"sync: {n} file(s) from {identity.machine().id}")
     return True
 
 
@@ -710,7 +712,7 @@ def _ls_rows(reg: dict, offline: bool = True) -> list:
 def _short_names(names, widths) -> list:
     """Each of `names` in at most its width of `widths` (one per name, or one for all), no two alike: a name that
     fits stays whole; one that does not keeps its repository name (after the last /) whole and loses the end of its
-    owner ("signature-…/devkit"), or else its own end; where two still read the same, they keep their end and less
+    owner ("acme-…/devkit"), or else its own end; where two still read the same, they keep their end and less
     of their start. Names that read the same however they are cut stay whole."""
     e = ui.glyph("ellipsis")
     widths = list(widths) if isinstance(widths, (list, tuple)) else [widths] * len(names)
@@ -2118,7 +2120,7 @@ def _gc_unattended(a):
         for x in pl["actions"]:
             label = {"remove-worktree": "remove worktree", "prune-artefacts": "prune build output",
                      "purge-temp": "purge temp", "prune-meta": "prune metadata", "purge-record": "remove record",
-                     "prune-picture": "prune picture",
+                     "prune-picture": "prune picture", "purge-session": "remove Codex chat",
                      "prune-branch": f"delete {x.get('where', '')} branch"}[x["kind"]]
             print(f"  {ui.ARROW} {label:<19} {tilde(x['path'])}  {ui.dim(x['reason'] + ' · ' + human_kb(x.get('kb')))}")
     else:
@@ -3083,8 +3085,7 @@ def cmd_progress(a):
                   f"{ui.dim(h.get('by', ''))}  {h.get('why', '')[:80]}")
         return 0
     if act == "time":
-        print(pg.report(a.days, a.project))
-        return 0
+        return cmd_time(a)
     runs = pg.active_runs(first=pg.current_session())
     from . import work
     me = work.actor()  # this Mac's presence, also a file under a hostname it carried then, is not another machine's
@@ -4872,6 +4873,17 @@ def cmd_hook(a):
     return hooks.run(a.event, a.agent)
 
 
+def cmd_time(a):
+    """`dev time` (and `dev progress time`): progress's report, then, for this Mac rather than one project, how long
+    each hook event's runs take against its time limit (bugs.hook_times_report)."""
+    from . import bugs, progress
+    print(progress.report(a.days, a.project))
+    hooks_ = "" if a.project else bugs.hook_times_report(a.days)
+    if hooks_:
+        print(hooks_)
+    return 0
+
+
 def cmd_mcp(a):
     from . import mcp
     return mcp.serve()
@@ -5143,11 +5155,10 @@ def build_parser(only: str = None):
         x.add_argument("--why", required=True, help="the reason (kept in the run's history)")
         x.add_argument("-v", "--verbose", action="store_true", help="print the whole plan, not only the changed steps")
     gsp.add_parser("history", help="every step change: when, from → to, by whom, why")
-    x = gsp.add_parser("time", help="how long things take: turns, slow commands, subagents, estimate accuracy")
+    x = gsp.add_parser("time", help="how long things take: turns, slow commands, subagents, hooks, estimate accuracy")
     x.add_argument("--days", type=int, default=7)
     x.add_argument("-p", "--project")
-    p = add("time", lambda a: (print(__import__("devkit.progress", fromlist=["x"]).report(a.days, a.project)), 0)[1],
-            "How long things take: turns, slow commands, subagents, estimate accuracy")
+    p = add("time", cmd_time, "How long things take: turns, slow commands, subagents, hooks, estimate accuracy")
     p.add_argument("--days", type=int, default=7)
     p.add_argument("-p", "--project")
     p = add("delivery", cmd_delivery, "Versioning, release, test and deploy policy: detect, recommend, record, gaps")

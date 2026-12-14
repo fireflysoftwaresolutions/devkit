@@ -16,7 +16,8 @@ share a handoff repository, and lists every file devkit touches. When devkit is 
   [support tiers](https://docs.brew.sh/Support-Tiers)).
 - A GitHub account. devkit's repository, `fireflysoftwaresolutions/devkit`, is public; your handoff repository stays
   private.
-- A Claude account for Claude Code, a ChatGPT account for Codex, or both.
+- A Claude account for Claude Code, a ChatGPT account for Codex, or both. The versions of Claude Code, Claude
+  Desktop, and Codex this release was checked with are in [Where to use devkit › Host versions](surfaces.md#host-versions).
 
 ## Your first install, step by step
 
@@ -376,7 +377,7 @@ with `dev install --only <step>`, which re-applies it from the copy that is inst
 | `prompt` | Keeps the [prompt helper](#the-prompt-helper) as you chose it: refreshes devkit's Starship block, or asks once when you have not answered yet (`dev setup prompt`) |
 | `shell` | Keeps the [zsh helpers](#tab-completion-and-the-zsh-helpers) as you chose them, or asks once when you have not answered yet (`dev setup shell`) |
 
-Details are in [Agents](agents.md) and [Configuration](configuration.md).
+Details are in [Agent setup](agent-setup.md) and [Configuration](configuration.md).
 
 ### The pinned copy
 

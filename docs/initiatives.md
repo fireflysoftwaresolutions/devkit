@@ -158,8 +158,16 @@ initiative's own items. Checked tasks are imported as done.
 - a session-log line for the initiative and an entry in the operations log;
 - one commit in the handoff repository, which the next sync pushes.
 
+The import commits through the same guards as `dev sync`, under the handoff repository's lock: a file over the size a
+handoff file may have, and a team policy file that no Mac could load, are left out of the commit and stay on this Mac. When
+another devkit process holds the repository, the import commits nothing and says so; the next `dev sync` commits its
+files with every guard.
+
 The import refuses to run when the staging `README.md` is missing, is not an initiative note, or when the initiative
-already exists.
+already exists. It skips a line of `docs.txt` whose path could leave the initiative's `docs/` folder or mean more
+than a path to git or to the GitHub API: an empty, `.` or `..` part, a leading `/`, a backslash, `?`, `#`, `%`, or a
+control character. It names each line it skipped and imports the rest. `--dry-run` counts the lines without checking
+them.
 
 See also [Teams and machines](teams.md), [Concepts › How work is organized](concepts.md#how-work-is-organized) and
 [Commands › dev initiative](commands.md#dev-initiative-new--add--rm--ls--show).

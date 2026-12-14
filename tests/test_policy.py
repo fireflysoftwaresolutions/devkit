@@ -72,5 +72,23 @@ class CodexHookTrustDriftTests(unittest.TestCase):
         self.assertEqual(self.hook_drift(listed), {"hooks.Stop": (policy.MISSING, "trusted")})
 
 
+class CodexImpeccableSettingsTests(unittest.TestCase):
+    # Codex's sessions run the impeccable plugin's engine through its own launcher, so the environment devkit writes
+    # for Codex turns off its telemetry, its update check and its switch sync, as Claude's environment does.
+    def test_the_codex_environment_turns_off_impeccables_telemetry_update_check_and_switch_sync(self):
+        desired = policy.codex_desired()
+        keys = ("IMPECCABLE_NO_TELEMETRY", "IMPECCABLE_NO_UPDATE_CHECK", "IMPECCABLE_NO_SWITCH_SYNC")
+        self.assertEqual({k: desired.get(("shell_environment_policy", "set", k)) for k in keys},
+                         {k: "1" for k in keys})
+
+    def test_claude_and_codex_sessions_get_the_same_impeccable_settings(self):
+        claude, _ = policy.claude_desired()
+        codex = policy.codex_desired()
+        mine = {p[-1]: v for p, v in claude.items() if p[0] == "env" and p[-1].startswith("IMPECCABLE_")}
+        theirs = {p[-1]: v for p, v in codex.items() if p[:2] == ("shell_environment_policy", "set")
+                  and p[-1].startswith("IMPECCABLE_")}
+        self.assertEqual(mine, theirs)
+
+
 if __name__ == "__main__":
     unittest.main()

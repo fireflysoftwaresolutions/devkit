@@ -18,8 +18,9 @@ Interface:
 
   run(args, stdin="", *, timeout, cwd=None, env=None, tmpdir=None, prefix="devkit-node-", within=None)
       -> subprocess.CompletedProcess (text); raises subprocess.TimeoutExpired once the driver is stopped, OSError
-      when it does not start, and ValueError, before it starts, when `tmpdir` is not an absolute folder below the
-      root. `cwd` defaults to the folder; `env` to this process's environment, with TMPDIR set.
+      when it does not start, and ValueError, before it starts, when `tmpdir` is not a new, empty folder of this
+      user's below the temporary folder, devkit's scratch folder, or its state folder. `cwd` defaults to the folder;
+      `env` to this process's environment, with TMPDIR set.
   stop(proc, folder)     SIGKILL to each process group that names `folder` as a path, in a command line or an
                          environment, and, while `proc` is not reaped, to its group and its children's; ValueError,
                          before it stops anything, when `folder` is not absolute or is the root
@@ -30,10 +31,11 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 
-from .. import identity
+from .. import core, identity
 
 STOP_WAIT = 10  # seconds for a stopped driver to end and close its output
 
@@ -47,6 +49,33 @@ def _as_path(folder) -> re.Pattern:
         raise ValueError(f"A node run's folder must be an absolute folder below the root, not {folder!r}.")
     # Playwright joins the profile's path to TMPDIR, which normalizes it as normpath does
     return re.compile(r"(?:^|[\s=])" + re.escape(path) + r"(?=/|\s|$)")
+
+
+def _for_this_run(tmpdir) -> None:
+    """Refuse (ValueError) a folder a caller gives as the run's unless devkit made it for this run: an absolute
+    folder strictly below the temporary folder, devkit's scratch folder, or its state folder, a real folder and no
+    link to one, owned by this user, and empty. stop() kills every process group whose command line or environment
+    names the run's folder, so a shared folder such as $HOME would name processes this run never started."""
+    _as_path(str(tmpdir))
+    path = os.path.normpath(str(tmpdir))
+    try:
+        st = os.lstat(path)
+    except OSError:
+        raise ValueError(f"A node run's folder must exist, made for this run: {path} does not.") from None
+    real = os.path.realpath(path)
+    roots = {os.path.realpath(str(r)) for r in (tempfile.gettempdir(), core.TMP_ROOT, core.STATE)}
+    if not stat.S_ISDIR(st.st_mode):
+        why = "is a link or not a folder"
+    elif st.st_uid != os.getuid():
+        why = "belongs to another user"
+    elif not any(real.startswith(root + os.sep) for root in roots):
+        why = "is not below the temporary folder or devkit's scratch or state folder"
+    elif os.listdir(path):
+        why = "is not empty"
+    else:
+        return
+    raise ValueError(f"A node run's folder must be a new, empty folder devkit made for this run, and {path} {why}. "
+                     "Make one with tempfile.mkdtemp, or pass no folder and let the run make its own.")
 
 
 def _processes() -> str:
@@ -94,11 +123,12 @@ def run(args, stdin: str = "", *, timeout, cwd=None, env=None, tmpdir=None, pref
         within=None) -> subprocess.CompletedProcess:
     """`args` run with `stdin` as input, in a session of their own, with TMPDIR set to `tmpdir` (kept) or to a new
     0700 folder under `within` (deleted when the run ends). A run that does not end in `timeout` seconds, that
-    fails, or that is interrupted stops with every process it started, the browser included. A `tmpdir` that is not
-    absolute is refused (ValueError) before the driver starts, since stop() finds the browser by it."""
+    fails, or that is interrupted stops with every process it started, the browser included. A `tmpdir` devkit did
+    not make for this run (_for_this_run: new, empty, this user's, below a temporary folder) is refused (ValueError)
+    before the driver starts, since stop() finds what the run started by it."""
     own = tmpdir is None
     if not own:
-        _as_path(str(tmpdir))
+        _for_this_run(tmpdir)
     # mkdtemp makes the folder 0700, readable by this user alone; under a relative `within` it names it relatively
     folder = os.path.abspath(tempfile.mkdtemp(prefix=prefix, dir=None if within is None else str(within))) if own \
         else str(tmpdir)

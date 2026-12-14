@@ -383,8 +383,8 @@ falls under `dev` (change, info), `dev.release` is release and notice, `crew.gat
 Severities run `info`, `notice`, `warning`, `critical`. An outcome of `failed` or `blocked` raises a record to at
 least `warning`, and a tampered result raises it to `critical`.
 
-Agent sessions on this Mac that talk to each other (see [Teams and machines › Sessions on one
-Mac](teams.md#sessions-on-one-mac)) write `peer.*` records. Each keeps the kind of message (`ref.kind`), the sessions
+Agent sessions on this Mac that talk to each other (see [Sessions on one
+Mac](sessions.md)) write `peer.*` records. Each keeps the kind of message (`ref.kind`), the sessions
 it went to (`ref.recipients`), and the claimed resource (`ref.resource`), never the text:
 
 | Action | Category and severity | Records |
@@ -586,6 +586,8 @@ To send every new record to another system as it is written, set `audit.forward`
 | `syslog` | The Mac's local syslog, as a CEF line (facility 13, log audit) |
 | `syslog://host:port` | A syslog server over UDP, as a CEF line |
 
+### Redaction and the team policy
+
 `audit.redact.extra` adds your own regular expressions to the redactor, for secrets that only your team uses. A team
 policy can add patterns, never remove them. Every place devkit screens text for secrets uses the same patterns, the
 built-in rules plus `audit.redact.extra` of this Mac and of the team: the redactor, bug reports before they leave this
@@ -641,6 +643,9 @@ Audit records go on being written, with lengths instead of text. Fix the file th
 names, and redaction with every pattern starts again at the next command.
 
 `dev sync` never publishes a team policy file (`policy/<name>.json`) that no Mac could load, and never stops for one.
+It checks the file under any letter case: macOS opens `policy/audit.json` from `Policy/audit.json` or
+`policy/AUDIT.json` too, while git tracks each spelling as a path of its own, so devkit checks each one as the name a
+Mac loads it as. The first push of a new handoff repository, from `dev install`, gets the same check.
 When this Mac's copy cannot be loaded, the sync moves its text out of the handoff repository to a private file under
 devkit's state (`policy-held/`, named with the time, a `.why` file beside it with the reason), and the repository keeps
 the version it last pulled, so the pull and the push go on. devkit records the hold as a critical, blocked

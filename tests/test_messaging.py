@@ -790,3 +790,26 @@ class PeerIntegrityTests(PeerCase):
         if legacy.exists():
             legacy.unlink()
         self.assertEqual("Keep me", peers.inbox("claude", CLAUDE_B, all_=True)[0]["text"])
+
+
+class UpgradedRecordTests(unittest.TestCase):
+    # a run whose messages need no upgrade is checked as any other run, every body against its digest, without
+    # the deep copy of the whole store a large run paid for on every read
+    def upgraded(self):
+        from devkit import messaging
+        return messaging.migrate({"agent": "claude", "session": "s1", "started": 1.0, "decisions": [],
+                                  "messages": [{"id": "M1", "ts": 2.0, "from": "a1", "to": "main", "text": "done"},
+                                               {"id": "M2", "ts": 3.0, "from": "main", "to": "a1", "text": "next"}]})
+
+    def test_an_upgraded_record_is_checked_but_not_copied_again(self):
+        import copy
+        from devkit import messaging
+        doc = self.upgraded()
+        again = messaging.migrate(doc)
+        self.assertEqual(again, doc)
+        self.assertIs(again["messages"][0], doc["messages"][0])  # nothing to upgrade: no deep copy of the store
+        tampered = copy.deepcopy(doc)
+        tampered["messages"][1]["text"] = "changed on disk"
+        with self.assertRaises(messaging.MessageError) as e:  # every body is still checked against its digest
+            messaging.migrate(tampered)
+        self.assertEqual(e.exception.code, "corrupt_state")

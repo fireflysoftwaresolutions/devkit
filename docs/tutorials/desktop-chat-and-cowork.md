@@ -14,6 +14,8 @@ Mac:
 | Every project and initiative, one project's state, its tasks, a standup, a status report | `devkit_overview`, `devkit_project_status`, `devkit_tasks`, `devkit_standup`, `devkit_report` |
 | CI runs, the delivery policy, unfinished work, which tests a change can break, a pipeline audit | `devkit_ci_status`, `devkit_delivery_policy`, `devkit_stubs`, `devkit_test_plan`, `devkit_ci_audit` |
 | The crew: who does and approves each kind of work, who works now, and the decisions waiting for you | `devkit_crew` |
+| One crew message, page by page, without acknowledging it | `devkit_message_read` |
+| What devkit kept of a project's latest agent session, to pick it up in a new chat: the run, the crew working now, what waits for you | `devkit_resume` |
 | devkit's rules for agents, whole or one section (for example the status block, or how the tech lead routes work) | `devkit_rules` |
 | Who works on what, the setup's health, the audit trail, the scheduled jobs, lessons learned | `devkit_team`, `devkit_doctor`, `devkit_audit`, `devkit_jobs`, `devkit_lessons` |
 | Add a task, or start, finish, block, unblock, or release one | `devkit_task_add`, `devkit_task_update` |
@@ -79,5 +81,6 @@ Follow [Your first task in Claude Desktop's Code tab](claude-desktop.md) to make
 | The only devkit tool is `devkit_status`, and it says devkit is not found | Install devkit ([Getting started](../getting-started.md)). If devkit lives in another folder, set it in the extension's settings |
 | A new devkit tool is missing after `dev update` | Quit Claude Desktop (Command-Q) and open it again; the extension starts the updated devkit |
 | `dev desktop status` shows an older version | Run `dev install --only desktop` and choose **Install** to replace it |
+| `dev desktop status` shows the right version, then "a different build than" a `.mcpb` file | The extension came from another build of the same version. Run `dev install --only desktop` and choose **Install** to replace it with this version's bundle |
 
-See also [Where to use devkit](../surfaces.md) and [Agents › The devkit extension](../agents.md#the-devkit-extension).
+See also [Where to use devkit](../surfaces.md) and [Agent setup › The devkit extension](../agent-setup.md#the-devkit-extension).

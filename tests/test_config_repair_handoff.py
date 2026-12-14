@@ -60,6 +60,38 @@ class NewHandoffRepositoryTests(unittest.TestCase):
         self.assertNotIn("notes.bin", pushed)
         self.assertTrue((root / "notes.bin").is_file())  # held: it stays on this Mac
 
+    def test_the_first_push_holds_a_commit_that_publishes_a_broken_policy(self):
+        # a commit made outside the one committer (an older devkit, a raw git commit) holds a policy file no Mac could
+        # load: the first push refuses it, as every dev sync push does, and says which file
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
+        root = base / ".handoff"
+        (root / "policy").mkdir(parents=True)
+        (root / "policy" / "team.json").write_text("{not json")
+        remote = base / "remote.git"
+        _git(base, "init", "-q", "--bare", "-b", "main", str(remote))
+        gitconfig = base / "gitconfig"
+        gitconfig.write_text(f'[user]\n\tname = Ana Dev\n\temail = ana@example.com\n'
+                             f'[url "{remote.as_uri()}"]\n\tinsteadOf = https://github.com/ana/handoff.git\n')
+
+        def raw_commit(repo, st, quiet=True):
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-q", "-m", "raw commit")
+
+        out = io.StringIO()
+        with mock.patch.object(setup, "HANDOFF", root), mock.patch.object(work, "HANDOFF", root), \
+                mock.patch.object(core, "HANDOFF", root), mock.patch.object(core, "STATE", base / "state"), \
+                mock.patch.object(audit, "AUDIT", base / "audit"), \
+                mock.patch.object(audit, "policy_file", lambda: base / "no-policy.json"), \
+                mock.patch.object(core, "handoff_repo", lambda: "ana/handoff"), \
+                mock.patch.dict(core.GIT_ENV, {"GIT_CONFIG_GLOBAL": str(gitconfig)}), \
+                mock.patch("devkit.cli._commit_handoff", raw_commit), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            setup.setup_handoff()
+        rc, _, _ = core.sh(["git", "-C", str(remote), "rev-parse", "-q", "--verify", "main"])
+        self.assertNotEqual(rc, 0, "the commit holding the broken policy was pushed")
+        self.assertIn("policy/team.json", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
