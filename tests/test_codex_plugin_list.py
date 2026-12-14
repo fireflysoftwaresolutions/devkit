@@ -480,7 +480,7 @@ class OutdatedTests(RemoteAnswerCase):
             row = rows[f"plugin:codex:{pid}"]
             self.assertEqual(row["status"], "withdrawn")
             self.assertIn(f"dev ext remove plugin:codex:{pid}", row["reason"])
-        self.assertEqual(rows["plugin:codex:sites-preview@openai-curated-remote"]["status"], "unchecked")
+        self.assertEqual(rows["plugin:codex:sites-preview@openai-curated-remote"]["status"], "not-comparable")
         lines = ext.outdated_lines(list(rows.values()))
         self.assertIn("finances (codex plugin) is withdrawn from OpenAI's catalog: dev ext remove "
                       "plugin:codex:finances@openai-curated-remote --why \"withdrawn from OpenAI's catalog\"", lines)
@@ -489,6 +489,35 @@ class OutdatedTests(RemoteAnswerCase):
     def test_offline_remote_plugins_are_not_checked(self):
         row = self.outdated(full=OFFLINE)[REMOTE]
         self.assertEqual((row["status"], row["reason"]), ("unchecked", "remote catalog unreachable"))
+
+    def exit_code(self, rows: dict) -> tuple:
+        with mock.patch.object(ext, "catalog"), mock.patch.object(ext, "outdated", return_value=list(rows.values())), \
+                mock.patch.object(ext, "upstream"), contextlib.redirect_stdout(io.StringIO()) as out:
+            return ext.cmd_outdated(types.SimpleNamespace(name=None, agent=None, json=False)), out.getvalue()
+
+    def test_what_has_no_version_to_compare_by_design_is_no_failure(self):
+        market = self.h.claude / "plugins" / "marketplaces" / "claude-plugins-official"
+        (market / ".claude-plugin").mkdir(parents=True)
+        (market / ".claude-plugin" / "marketplace.json").write_text(json.dumps(
+            {"plugins": [{"name": "frontend-design", "source": "./plugins/frontend-design"}]}))  # no plugin.json
+        pid = "frontend-design@claude-plugins-official"
+        team = codex_team("sites-preview@openai-curated-remote")  # not installed in Codex: doctor's business
+        team["claude"] = {"plugins": [pid], "meta": {pid: {"why": "w", "license": "Apache-2.0"}}}
+        self.cache("impeccable@openai-curated-remote", "4.13.8")
+        up = ext.Upstream(run=FakeCodex(), h=self.h)
+        rows = {r["id"]: r for r in ext.outdated(ext.catalog(team, {}, set()), up, observed=ext.observe(self.h))}
+        self.assertEqual({rid: r["status"] for rid, r in rows.items()},
+                         {REMOTE: "current", f"plugin:claude:{pid}": "not-comparable",
+                          "plugin:codex:sites-preview@openai-curated-remote": "not-comparable"})
+        rc, out = self.exit_code(rows)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("2 not comparable: frontend-design (claude): the claude-plugins-official marketplace copy "
+                      "gives no version for frontend-design", out)
+        ext.forget_codex_plugin_reads()  # Codex cannot answer now: that upstream could not be checked
+        rows = {r["id"]: r for r in ext.outdated(ext.catalog(team, {}, set()), ext.Upstream(
+            run=FakeCodex(full=TIMEOUT), h=self.h), observed=ext.observe(self.h))}
+        self.assertEqual(rows[REMOTE]["status"], "unchecked")
+        self.assertEqual(self.exit_code(rows)[0], 1)
 
     def test_a_withdrawn_plugin_makes_the_command_exit_1(self):
         rows = self.outdated()

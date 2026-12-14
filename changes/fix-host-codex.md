@@ -29,5 +29,8 @@
 - `dev doctor` checks the devkit plugin folder Claude Code really reads (`Read from:`), not an unused cache copy.
 - `dev ext outdated` reads the version of the plugins that live inside `claude-plugins-official` (frontend-design,
   commit-commands, claude-md-management, claude-security) from their own `plugin.json`.
+- `dev ext outdated` exits with `1` only when an upstream could not be reached, a pin is off its default branch, or
+  a plugin was withdrawn from its catalog. Entries with nothing to compare by design, such as a marketplace entry
+  without a version, are listed as not comparable and no longer make every run fail.
 - `dev doctor` and `dev install` show the Claude Desktop extension with the text Desktop's status gives, so a
   different build of the same version reads as a different build, no longer as `26.12.0 (this checkout is 26.12.0)`.

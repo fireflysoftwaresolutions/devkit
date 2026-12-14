@@ -1692,6 +1692,12 @@ class Withdrawn(UpstreamError):
     """The catalog no longer has the plugin: nothing to update to; the message says how to take it out."""
 
 
+class NotComparable(UpstreamError):
+    """Nothing to compare, by design: the source gives no version (a marketplace entry without one, a registry
+    devkit does not check yet, a local plugin), or the agent has not installed it (dev doctor reports that). No
+    failure of `dev ext outdated`, unlike an upstream that could not be reached."""
+
+
 def _sh(argv, timeout=15):
     return core.sh(argv, timeout=timeout)
 
@@ -1736,7 +1742,7 @@ class Upstream:
         if e.pin_kind == "version":
             reg, _, pkg = e.upstream.partition(":")
             if reg != "npm":
-                raise UpstreamError(f"no upstream check for {reg or 'this registry'} packages yet")
+                raise NotComparable(f"no upstream check for {reg or 'this registry'} packages yet")
             doc = self._json(["npm", "view", pkg, "version", "time", "repository", "--json"])
             repo = str((doc.get("repository") or {}).get("url") or "")
             m = re.search(r"github\.com[/:]([\w.\-]+/[\w.\-]+?)(?:\.git)?$", repo)
@@ -1758,7 +1764,7 @@ class Upstream:
             if not ref and isinstance(p.get("source"), str):  # a plugin that lives in the marketplace itself
                 ref = _in_repo_version(f.parent.parent, p["source"])
             if not ref:
-                raise UpstreamError(f"the {e.source} marketplace copy gives no version for {e.name}")
+                raise NotComparable(f"the {e.source} marketplace copy gives no version for {e.name}")
             return {"ref": ref, "sha": str(src.get("sha") or ""), "label": "marketplace copy",
                     "link": f"https://github.com/{up}/releases" if up else ""}
         if e.pin_kind == "observed" and e.agent == "codex":
@@ -1777,13 +1783,15 @@ class Upstream:
         got = listed.plugins.get(pid)
         if got and got["remote"]:
             return {"ref": got["version"], "label": KEPT_CURRENT, "link": ""}
-        if got:
-            raise UpstreamError("the remote catalog reports only the installed version")
+        if got:  # a local marketplace's plugin: no catalog to compare with
+            raise NotComparable(f"{_market(pid)} is a local marketplace: nothing upstream to compare")
         state, why = codex_plugin_states([pid], listed, None,
                                          lambda: codex_plugin_list(available=True, run=self.run))[pid]
         if state == "withdrawn":
             raise Withdrawn(f'{WITHDRAWN}: dev ext remove {e.id} --why "{WITHDRAWN}"')
-        raise UpstreamError(why if state == "unchecked" else "not installed in Codex: dev install --only codex")
+        if state == "unchecked":
+            raise UpstreamError(why)
+        raise NotComparable("not installed in Codex: dev install --only codex")
 
     def on_default_branch(self, e: Ext, sha: str) -> str:
         """GitHub's compare status of the default branch against `sha`: behind or identical when the default
@@ -1817,7 +1825,9 @@ def _base_license(text: str) -> str:
 def outdated(cat: list, upstream, name: str = None, agent: str = None, observed: dict = None) -> list:
     """One row per checked entry: {"id", "name", "kind", "agent", "current", "latest", "link", "status", "reason"};
     status is outdated, current, off-branch (a commit pin its repository's default branch does not contain, such as a
-    fork's commit GitHub serves under the parent's name), unchecked (with the reason) or unpinned. Every commit pin
+    fork's commit GitHub serves under the parent's name), unchecked (its upstream could not be reached; with the
+    reason), not-comparable (nothing to compare by design; with the reason), withdrawn (gone from its catalog) or
+    unpinned; a plugin its host keeps current is current at the host's version. Every commit pin
     is checked against its default branch, once per repository and commit, whether or not upstream moved. With
     `name`: also `detail` (commits, files, license change, host)."""
     picked = select(cat, name, agent) if name else [e for e in cat if not agent or e.agent == agent]
@@ -1843,7 +1853,8 @@ def outdated(cat: list, upstream, name: str = None, agent: str = None, observed:
                 seen[key] = err
         up = seen[key]
         if isinstance(up, UpstreamError):  # the same upstream failed for an entry before: the same reason
-            r.update(status="withdrawn" if isinstance(up, Withdrawn) else "unchecked", reason=str(up))
+            r.update(status="withdrawn" if isinstance(up, Withdrawn) else "not-comparable"
+                     if isinstance(up, NotComparable) else "unchecked", reason=str(up))
             rows.append(r)
             continue
         latest = up["ref"]
@@ -2027,6 +2038,10 @@ def outdated_lines(rows: list) -> list:
         if r["status"] == "off-branch":
             lines.append(f"{r['name']} ({r['agent']} {r['kind']}) pins a commit that is not on its default branch: "
                          f"{r['reason']}")
+    plain = [r for r in rows if r["status"] == "not-comparable"]
+    if plain:
+        lines.append(f"{len(plain)} not comparable: " +
+                     "; ".join(f"{r['name']} ({r['agent']}): {r['reason']}" for r in plain))
     unchecked = [r for r in rows if r["status"] == "unchecked"]
     if unchecked:
         lines.append(f"{len(unchecked)} could not be checked: " +
