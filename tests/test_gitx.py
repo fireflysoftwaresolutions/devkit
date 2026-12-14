@@ -1982,11 +1982,12 @@ class PrTests(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         return out
 
-    def auto_merge(self, s, after, repo=None, pr=None, code=0):
+    def auto_merge(self, s, after, repo=None, pr=None, code=0, deletes=False):
         """`dev pr merge 7 --auto` on a PR whose checks still run and that the base branch's protection holds (merge
-        state BLOCKED); `after`: what GitHub says of the PR once gh returned. -> (stdout, stderr)"""
+        state BLOCKED); `after`: what GitHub says of the PR once gh returned; `deletes`: the repository deletes a
+        merged PR's branch. -> (stdout, stderr)"""
         s.gh.on(["repo", "view"], {"squashMergeAllowed": True, "viewerDefaultMergeMethod": "SQUASH",
-                                   "deleteBranchOnMerge": False})
+                                   "deleteBranchOnMerge": deletes})
         s.gh.on(["api", "repos/acme/widget"], dict({"allow_auto_merge": True}, **(repo or {})))
         s.gh.on(["pr", "merge"], "")
         s.gh.on(["pr", "view"], dict(_pr(statusCheckRollup=[{"status": "IN_PROGRESS"}], mergeStateStatus="BLOCKED",
@@ -2223,6 +2224,39 @@ class PrTests(unittest.TestCase):
                 self.assertIn("--delete-branch", s.gh.called("pr", "merge")[0])
                 self.assertIn(said, out)
                 self.assertEqual(gitx._ref_sha(s.repo, "refs/heads/feat/invoice"), "")  # merged: the local one goes
+
+    # --keep-branch keeps the branch on both sides and says nothing of the remote one, yet the merge still asked origin
+    # about it (git ls-remote, up to 60 s) and threw the answer away
+    def test_keep_branch_does_not_ask_origin_about_the_branch(self):
+        with Sandbox() as s:
+            s.branch("feat/invoice")
+            self.merged_on_github(s, "feat/invoice")
+            with mock.patch.object(gitx.core, "git", wraps=core.git) as calls:
+                rc, out, err = dev("pr", "merge", "7", "--keep-branch")
+            self.assertEqual(rc, 0, out + err)
+            self.assertEqual([c.args for c in calls.call_args_list if "ls-remote" in c.args], [])
+            self.assertNotIn("--delete-branch", s.gh.called("pr", "merge")[0])
+
+    # GitHub deletes the branch of a PR an auto-merge merged a moment after the merge: right after gh returned, origin
+    # still showed it, and the merge blamed a branch protection rule. devkit looks once more after a short wait, and
+    # says the branch is not deleted yet when it is still there.
+    def test_an_auto_merge_github_did_at_once_gives_github_a_moment_to_delete_the_branch(self):
+        for deleted, said in ((True, "remote branch deleted"), (False, "remote branch not deleted yet")):
+            with self.subTest(deleted=deleted), Sandbox() as s:
+                s.branch("feat/invoice")
+                s.commit("feat(invoice): add csv export")
+                git(s.repo, "push", "-q", "-u", "origin", "feat/invoice")
+                waits = []
+
+                def wait(seconds, deleted=deleted, s=s):  # GitHub deletes the branch while devkit waits
+                    waits.append(seconds)
+                    if deleted:
+                        git(s.repo, "push", "-q", "origin", "--delete", "feat/invoice")
+                gitx.SLEEP = wait
+                out, _ = self.auto_merge(s, after={"state": "MERGED", "autoMergeRequest": None}, deletes=True)
+                self.assertIn(said, out)
+                self.assertNotIn("protection", out)
+                self.assertTrue(waits and all(0 < w <= 10 for w in waits), waits)
 
     def test_merge_closes_the_open_items_linked_to_the_merged_branch(self):
         with Sandbox() as s:
