@@ -1438,6 +1438,21 @@ def impeccable_checks() -> list:
     return rows
 
 
+def impeccable_account_check() -> tuple:
+    """`dev doctor`'s row for an Impeccable sign-in on this Mac, whichever agent runs impeccable. A signed-in engine
+    starts background workers that write the agents' settings and upload DESIGN.md, and ~/.impeccable/account/ holds
+    the sign-in: red while that folder is there, unless its state.json says the account signed out (the folder stays
+    after `logout`). A state that cannot be read counts as signed in."""
+    folder, fix = HOME / ".impeccable" / "account", "dev impeccable logout"
+    if not (folder.exists() or folder.is_symlink()):
+        return "Agents", "impeccable sign-in", True, "not signed in (no ~/.impeccable/account/)", fix
+    state = read_json(folder / "state.json", None)
+    if isinstance(state, dict) and (state.get("signed_in") is False or state.get("signed_out_at")):
+        return "Agents", "impeccable sign-in", True, "signed out (~/.impeccable/account/ keeps the record)", fix
+    return ("Agents", "impeccable sign-in", False, "~/.impeccable/account/ holds a sign-in: a signed-in engine starts "
+            "background workers that write your agents' settings and upload DESIGN.md", fix)
+
+
 def claude_plugin_check(listed: str) -> tuple:
     """The `dev doctor` row for Claude Code's plugins: each plugin of the effective set (the team's, then the dev ext
     overlay) enabled in `claude plugin list`."""
@@ -3824,6 +3839,7 @@ def doctor() -> int:
     if CFG.get("agents", {}).get("claude", True):
         for row in impeccable_checks():
             check(*row)
+    check(*impeccable_account_check())  # Codex runs impeccable from its plugin too
 
     for name, ok, detail, fix in pin_checks():
         check("Pinned install", name, ok, detail, fix)

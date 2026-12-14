@@ -21,9 +21,9 @@
     },
     {
       "repo": "pbakaus/impeccable",
-      "ref": "414603bf14c7a344edb466bb1f85690c77ce8b7d",
+      "ref": "f62fb69834780a3794a15656a1121ed51e915c05",
       "license": "Apache-2.0",
-      "why": "Codex gets impeccable from its plugin; Claude gets the same skill (tag skill-v4.8.0) here",
+      "why": "Codex gets impeccable from its plugin; Claude gets the same skill here (commit f62fb698 of 2026-12-14, engine 0.1.42: its engine-checksums.txt and the engine-v0.1.42 release both give impeccable-darwin-arm64 the SHA-256 c040e2a2f1d766e37c0e94c46d64a6ef779bc083c2eb200cdefea4d567d0e4da)",
       "agents": [
         "claude"
       ],
