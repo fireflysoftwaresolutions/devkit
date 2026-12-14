@@ -454,9 +454,10 @@ SCHEMA.update({
     "claude": obj({"default_mode": enum("bypassPermissions", "acceptEdits", "default"),
                    "subagent_model": TEXT, "subagent_effort": EFFORT,
                    "fast_mode_per_session": BOOL, "statusline": BOOL}),
+    # session_days: the cleanup removes Codex sessions untouched this many days; unset or 0 keeps them all (gc.py)
     "codex": obj({"mode": enum("full", "workspace"), "approval_policy": APPROVAL, "sandbox_mode": SANDBOX,
                   "max_subagent_threads": POSINT, "subagent_model": TEXT, "subagent_effort": EFFORT,
-                  "profiles": PROFILES}),
+                  "profiles": PROFILES, "session_days": number(0, 36500, whole=True)}),
     "skills": obj({"groups": array(enum("all", *GROUPS)), "optional": mapping(lambda k: k in GROUPS,
                    array(enum(*CLOUDS))), "enforce": BOOL, "rules": array(SKILL_RULE)}),
     "ext": obj({"add": array(Rule()), "remove": array(EXT_ID), "disable": array(EXT_ID),

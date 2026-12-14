@@ -1,7 +1,7 @@
 ### Added
 
 - `dev time` shows how long devkit's hooks take on this Mac: for each hook event, its runs over the period, the
-  median (p50), the 95th percentile (p95) and the longest run, beside the time limit the agent gives that hook.
+  median (p50), the time 95 percent of runs stay under (p95) and the longest run, beside the time limit the agent gives that hook.
   Each run is recorded in `~/.local/state/devkit/timing/hooks/`, one file per day, kept 92 days.
 
 ### Fixed

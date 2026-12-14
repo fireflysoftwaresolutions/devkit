@@ -303,16 +303,19 @@ def _parents_of(pid: int):
 def nested(sess: dict) -> bool:
     """Does this session's agent process run below another agent session's process? Then another session started it
     (`claude -p`, `codex exec`, or any entrypoint set on a command line), whatever surface it recorded, and its
-    prompts are that session's text. A parent counts when another session's record holds its pid and it is an agent
-    process (core.is_agent_process), or devkit could not read its command line: a pid an ended session left behind
-    that now names a shell or a terminal is no session. Codex threads of one process share its pid, never a parent.
+    prompts are that session's text. A parent counts when another session's record holds its pid, the record's
+    process start time is that parent's (or either cannot be read), and it is an agent process or devkit cannot tell
+    (core.agent_process, read from the kernel: a file planted where a path's first word would be changes nothing),
+    or devkit could not read its command line: a pid an ended session left behind that now names a shell or a
+    terminal is no session, and neither is a process that took an ended session's pid. Codex threads of one process
+    share its pid, never a parent.
     The application the session runs in never counts (_host_app): Claude Desktop starts each Code-tab conversation
     itself, and a Code-tab session recorded before devkit read the tab's agent path whole holds Claude.app's pid."""
     pid = (sess or {}).get("pid")
     if not isinstance(pid, int) or pid <= 1:
         return False
     above, args = _parents_of(pid)
-    cands = {p for p in above if p > 1 and (p not in args or core.is_agent_process(args[p]))}
+    cands = {p for p in above if p > 1 and (p not in args or core.agent_process(args[p], p) is not False)}
     if cands:
         cands.discard(_host_app(above, args))
     if not cands:
@@ -321,6 +324,11 @@ def nested(sess: dict) -> bool:
     for f in SESSIONS.glob("*.json") if SESSIONS.exists() else []:
         s = core.read_json(f, {}) or {}
         if isinstance(s, dict) and s.get("pid") in cands and (s.get("agent"), s.get("session")) != me:
+            if s.get("pid_start"):  # a parent is a running process: only its start time can say it is another one
+                from . import approvals
+                now = approvals.pid_start(s["pid"])
+                if now and now != " ".join(str(s["pid_start"]).split()):
+                    continue
             return True
     return False
 
@@ -359,16 +367,9 @@ def _terminal_of(pid):
 
 
 def _exe_path(pid) -> str:
-    """The real executable of process `pid`, from the kernel (libproc's proc_pidpath), never its command line, which
-    the process sets itself (`exec -a`). "" when it cannot be read."""
-    try:
-        import ctypes
-        lib = ctypes.CDLL("/usr/lib/libproc.dylib")
-        buf = ctypes.create_string_buffer(4096)
-        n = lib.proc_pidpath(int(pid), buf, ctypes.c_uint32(4096))
-    except (OSError, AttributeError, TypeError, ValueError):
-        return ""
-    return buf.value.decode("utf-8", "replace") if n > 0 else ""
+    """The real executable of process `pid`, from the kernel (core.exe_path), never its command line, which the
+    process sets itself (`exec -a`). "" when it cannot be read."""
+    return core.exe_path(pid)
 
 
 # An application's own executable: <Name>.app/Contents/MacOS/<exe>, in no other bundle (a helper app inside
@@ -414,13 +415,13 @@ def detached(sess: dict) -> bool:
 
 
 def agent_pid(procs: dict | None = None):
-    """The agent process (Claude Code, Codex) this process runs below: its nearest parent whose command line is an
-    agent's. None outside an agent."""
+    """The agent process (Claude Code, Codex) this process runs below: its nearest parent that is an agent, read from
+    the kernel (core.is_agent_process with its pid). None outside an agent."""
     procs = _ps() if procs is None else procs
     pid, seen = os.getpid(), 0
     while pid in procs and seen < 64:
         pid, seen = procs[pid][0], seen + 1
-        if pid in procs and core.is_agent_process(procs[pid][1]):
+        if pid in procs and core.is_agent_process(procs[pid][1], pid):
             return pid
     return None
 
@@ -608,7 +609,7 @@ def _call_agent_pid():
     few ms each, never the whole process table on every shell call)."""
     known = _ANCESTRY.get(os.getpid())
     if known:
-        return next((p for p in known["chain"] if core.is_agent_process(known["args"].get(p, ""))), None)
+        return next((p for p in known["chain"] if core.is_agent_process(known["args"].get(p, ""), p)), None)
     pid = os.getppid()
     for _ in range(4):  # the hook's shell, then the agent: an agent further up is not this hook's
         if pid <= 1:
@@ -620,7 +621,7 @@ def _call_agent_pid():
             return None
         if not out or not out[0].isdigit():
             return None
-        if core.is_agent_process(out[1] if len(out) > 1 else ""):
+        if core.is_agent_process(out[1] if len(out) > 1 else "", pid):
             return pid
         pid = int(out[0])
     return None

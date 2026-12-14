@@ -1145,46 +1145,11 @@ def _proc(pid):
 
 
 def _argv(pid):
-    """The argument list of process `pid` as the kernel keeps it (sysctl KERN_PROCARGS2 on macOS, /proc/<pid>/cmdline
-    on Linux): each argument whole, never `ps`'s joined and escaped line. None when it cannot be read."""
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return None
-    if sys.platform == "darwin":
-        import ctypes
-        import struct
-        try:
-            libc = _argv.libc = getattr(_argv, "libc", None) or ctypes.CDLL("/usr/lib/libc.dylib", use_errno=True)
-            mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
-            size = ctypes.c_size_t(0)
-            if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0 or not size.value:
-                return None
-            buf = ctypes.create_string_buffer(size.value)
-            if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
-                return None
-        except (OSError, AttributeError):
-            return None
-        raw = buf.raw[:size.value]
-        if len(raw) < 4:
-            return None
-        argc = struct.unpack_from("i", raw, 0)[0]
-        rest = raw[4:]
-        at = rest.find(b"\0")  # the executable's path, then NUL padding, then argc arguments
-        if at < 0:
-            return None
-        while at < len(rest) and rest[at:at + 1] == b"\0":
-            at += 1
-        parts = rest[at:].split(b"\0")
-        if argc < 0 or len(parts) < argc:
-            return None
-        return [p.decode("utf-8", "surrogateescape") for p in parts[:argc]]
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as fh:
-            raw = fh.read()
-    except OSError:
-        return None
-    return [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0")[:-1]] if raw else None
+    """The argument list of process `pid` as the kernel keeps it (core.proc_args): each argument whole, never `ps`'s
+    joined and escaped line. None when it cannot be read."""
+    from . import core
+    got = core.proc_args(pid)
+    return got[1] if got else None
 
 
 def _children(parents) -> list:
@@ -1400,7 +1365,7 @@ def _verify(agent: str, sid: str, value: str, now, args=()) -> _Verdict:
     caller = str(entry.get("caller") or "main")[:80]
     chain = _chain()
     pids = [p for p, _ in chain]
-    agents = [p for p, line in chain if core.is_agent_process(line)]
+    agents = [p for p, line in chain if core.is_agent_process(line, p)]
     owner = entry.get("agent_pid")
     above = tuple(pids[:pids.index(owner) + 1] if owner in pids else pids)
     if not isinstance(owner, int):  # the hook could not tell which agent runs the call: no binding to a process
@@ -1892,7 +1857,7 @@ def _text_verdict(agent: str, sid: str, args: list, changes: bool, now, strict: 
     above = tuple(pids[:pids.index(owner) + 1] if owner in pids else pids)
     if not isinstance(owner, int):
         return no("caller.token-unpinned", "its call's agent process is not known", UNPINNED, above)
-    agents = [p for p, line in chain if core.is_agent_process(line)]
+    agents = [p for p, line in chain if core.is_agent_process(line, p)]
     if not agents:
         return no("caller.stale-token", "no agent process runs it (detached)", STALE, above)
     if agents[0] != owner:

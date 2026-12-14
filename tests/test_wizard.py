@@ -578,7 +578,9 @@ class LineModeTests(unittest.TestCase):
     def test_the_developers_yes_with_no_terminal_and_no_agent_runs_the_line_prompts(self):
         bare = {k: v for k, v in os.environ.items() if k not in core.AGENT_MARKERS}
         with mock.patch.object(core, "_has_terminal", lambda: False), \
-                mock.patch.object(core, "_ancestry", lambda: ["/bin/bash -s -- --yes", "/sbin/launchd"]), \
+                mock.patch.object(core, "_ancestry", lambda pids=False: (
+                    [(101, "/bin/bash -s -- --yes"), (1, "/sbin/launchd")] if pids
+                    else ["/bin/bash -s -- --yes", "/sbin/launchd"])), \
                 mock.patch.dict(os.environ, bare, clear=True), \
                 mock.patch.object(tui, "available", lambda: False), \
                 mock.patch.object(wizard, "_run_lines", return_value=7) as lines, \
@@ -1419,8 +1421,9 @@ class PseudoTerminalTests(unittest.TestCase):
         ran = [c["argv"][0] if c["argv"][0] in ("brew", "npm") else dev_args(c["argv"])[0] for c in t.calls()]
         self.assertEqual(ran, ["brew", "npm", "npm", "install", "doctor"])  # the pinned packages in their own call
         pinned = [c["argv"] for c in t.calls() if c["argv"][0] == "npm"][1]
-        self.assertEqual(pinned[pinned.index("--ignore-scripts"):],
-                         ["--ignore-scripts", "@playwright/cli@0.1.24", "axe-core@4.14.0"])
+        shipped = [line.strip() for line in (Path(LIB).parent / "config" / "npm-globals.txt").read_text().splitlines()
+                   if line.strip() and not line.startswith("#") and "@" in line.strip()[1:]]  # its name@version lines
+        self.assertEqual(pinned[pinned.index("--ignore-scripts"):], ["--ignore-scripts"] + shipped)
         self.assertIn(["install", "--commit-template", "yes"], [dev_args(c["argv"]) for c in t.calls()])
         log = self.home / ".local" / "state" / "devkit" / "logs" / "setup.log"
         self.assertEqual(log.stat().st_mode & 0o777, 0o600)

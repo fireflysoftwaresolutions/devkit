@@ -279,5 +279,39 @@ class DoctorTests(EngineCase):
         self.assertEqual(fix, "dev install --only codex")
 
 
+class AccountRowTests(EngineCase):
+    # `dev doctor`'s impeccable sign-in row: a signed-in engine starts background workers that write the agents'
+    # settings and upload DESIGN.md, so a sign-in kept in ~/.impeccable/account/ turns the row red with the way out.
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(setup, "HOME", self.home)
+        p.start()
+        self.addCleanup(p.stop)
+        self.account = self.home / ".impeccable" / "account"
+
+    def test_no_account_folder_passes(self):
+        _, name, ok, detail, _ = setup.impeccable_account_check()
+        self.assertEqual((name, ok), ("impeccable sign-in", True), detail)
+
+    def test_an_account_folder_turns_the_row_red_with_the_sign_out_fix(self):
+        self.account.mkdir(parents=True)
+        (self.account / "state.json").write_text(json.dumps({"signed_in": True}))
+        _, _, ok, detail, fix = setup.impeccable_account_check()
+        self.assertFalse(ok)
+        self.assertIn("~/.impeccable/account", detail)
+        self.assertEqual(fix, "dev impeccable logout")
+
+    def test_an_account_folder_whose_state_cannot_be_read_stays_red(self):
+        self.account.mkdir(parents=True)
+        (self.account / "state.json").write_text("{not json")
+        self.assertFalse(setup.impeccable_account_check()[2])
+
+    def test_an_account_that_signed_out_passes(self):
+        self.account.mkdir(parents=True)
+        (self.account / "state.json").write_text(json.dumps({"signed_in": False, "signed_out_at": 1797000000}))
+        _, _, ok, detail, _ = setup.impeccable_account_check()
+        self.assertTrue(ok, detail)
+
+
 if __name__ == "__main__":
     unittest.main()

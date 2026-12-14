@@ -8,7 +8,8 @@ as devkit grows.
   D3  every public function of the crew's modules has a caller outside its own definition and the tests
   D4  every command and option of `dev` is in docs/commands.md (and every command in the using-devkit table), and
       every `dev …` command the instructions, skills, docs and the roster name resolves in the parser
-  D5  the hook events the agents register match the hooks table of docs/agents.md and the counts of docs/surfaces.md
+  D5  the hook events the agents register match the hooks table of docs/agent-setup.md and the counts of
+      docs/surfaces.md
   D6  every configuration key the code reads is in docs/configuration.md
   D7  RACI hygiene per kind of work: A not in C or I, nobody in both C and I, A in R only with a recorded reason
       (`self_approval`), knowledge docs that exist and at least one knowledge skill; the same RACI rules on the
@@ -483,11 +484,11 @@ def registered_events(home=None) -> dict:
 
 def d5_hook_events(home=None) -> list:
     """D5: the events in config/claude/settings.json and config/codex/hooks.json against the hooks table of
-    docs/agents.md and the counts in docs/surfaces.md."""
+    docs/agent-setup.md and the counts in docs/surfaces.md."""
     home = _home(home)
     reg = registered_events(home)
     documented = {"claude": set(), "codex": set()}
-    for row in _table(_read(home / "docs" / "agents.md"), "## Hooks"):
+    for row in _table(_read(home / "docs" / "agent-setup.md"), "## Hooks"):
         if len(row) < 3:
             continue
         for ev in (e.strip() for e in row[0].split("·")):
@@ -497,11 +498,12 @@ def d5_hook_events(home=None) -> list:
     out = []
     for agent, name in (("claude", "Claude Code"), ("codex", "Codex")):
         for ev in sorted(reg[agent] - documented[agent]):
-            out.append(Finding("D5", f"agents.md: {ev} ({agent})", f"{name} registers {ev}; the hooks table has no "
-                               f"{name} entry for it", "add the event to the hooks table of docs/agents.md"))
+            out.append(Finding("D5", f"agent-setup.md: {ev} ({agent})",
+                               f"{name} registers {ev}; the hooks table has no {name} entry for it",
+                               "add the event to the hooks table of docs/agent-setup.md"))
         for ev in sorted(documented[agent] - reg[agent]):
-            out.append(Finding("D5", f"agents.md: {ev} ({agent})", f"the hooks table lists {ev} for {name}, which "
-                               "does not register it", "fix the hooks table of docs/agents.md"))
+            out.append(Finding("D5", f"agent-setup.md: {ev} ({agent})", f"the hooks table lists {ev} for {name}, which "
+                               "does not register it", "fix the hooks table of docs/agent-setup.md"))
     surfaces = _read(home / "docs" / "surfaces.md")
     hooks_row = next((r for r in _table(surfaces, "## What each surface can do") if r and r[0] == "Hooks"), None)
     if hooks_row:

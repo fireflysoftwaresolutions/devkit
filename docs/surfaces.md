@@ -40,7 +40,7 @@ the Code tab.
 The fourteen hook events of Claude Code are SessionStart, UserPromptSubmit, PreToolUse, PostToolUse,
 PostToolUseFailure, PermissionDenied, SubagentStart, SubagentStop, Stop, SessionEnd, ConfigChange, InstructionsLoaded,
 PreCompact, and PostCompact. Codex has no PostToolUseFailure, PermissionDenied, ConfigChange, or InstructionsLoaded
-event. [Agents › Hooks](agents.md#hooks) says what each one does.
+event. [Agent setup › Hooks](agent-setup.md#hooks) says what each one does.
 
 ### What was verified on Codex
 
@@ -213,4 +213,4 @@ check. It does not prove that hooks or gates ran. A missing block can mean a loa
 loaded instructions. Compare `dev doctor`, `dev canary`, the session record, and relevant audit events. See
 [Concepts › The status block](concepts.md#the-status-block).
 
-See also [Agents](agents.md), [The crew](crew.md), and the [security policy](../SECURITY.md).
+See also [Agent setup](agent-setup.md), [The crew](crew.md), and the [security policy](../SECURITY.md).
