@@ -499,7 +499,7 @@ These files apply to everyone who installs devkit. Change them in a branch of th
 | `agents/AGENTS.md` | The global instructions for both agents |
 | `config/claude/settings.json` | The settings merged into `~/.claude/settings.json`: permission mode, attribution, `env`, hooks, `fastModePerSessionOptIn` |
 | `config/claude/plugins.json` | Claude Code marketplaces, plugins (`plugins`, `disabled`) and user-scope MCP servers |
-| `config/codex/config.json` | Codex settings written through Codex's config API (`settings` replaced, `upsert` merged), the `profiles` and the agent roles (`agents`) |
+| `config/codex/config.json` | Codex settings written through Codex's config API (`settings` replaced, `upsert` merged), the `profiles`, the agent roles (`agents`), and `model_fallbacks`: for each model devkit prefers, the models to write instead, in order, when an account does not list it |
 | `config/codex/hooks.json` | Codex hooks |
 | `config/codex/plugins.json` | Codex marketplaces, plugins, and MCP servers |
 | `config/skills.json` | Third-party skills: repository, pinned commit (`ref`), license, folders, optional `group`, optional `agents` (`["codex"]` links a skill for one agent only, for example one the other agent's plugin already brings), and optional `pin_npx` (the exact version of each npm package the skill runs as `<package>@latest`) |

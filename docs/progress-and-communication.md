@@ -119,7 +119,7 @@ The status, the dashboard, the handoff and the next session all read the plan, s
 `--force` skips the checks when the description really does mean that step.
 
 Add a step when the work **starts**, not when it ends: `dev progress add "<step>=30m"`, then `dev progress begin
-<step>`. Separate several steps with `;` (`dev progress add "a=5h; b=2h"`), or quote each spec that has a space
+<step>`. Separate two or more steps with `;` (`dev progress add "a=5h; b=2h"`), or quote each spec that has a space
 in it (`dev progress add "lane lessons=5h" "test env=2h"`). Words without quotes make one spec, so a name that still
 holds an estimate, such as `a=5h b` from `dev progress add a=5h b=2h`, is refused. Time is measured per step from its
 start, so a step added after the fact gets no time of its own, and its minutes count for the step that was running.
@@ -216,7 +216,7 @@ the agent.
 Before it ends a turn while events can still arrive: a crew member works, a launch is pending, a step waits for a
 crew slot, or a CI run the session sent has not finished. Other agent sessions on this Mac add three more: the
 session's question to another session waits for an answer, it queues for a claim another session holds, or an
-escalation it is party to waits for you (see [Teams and machines › Sessions on one Mac](teams.md#sessions-on-one-mac)).
+escalation it is party to waits for you (see [Sessions on one Mac](sessions.md)).
 When none of these holds, nothing can arrive, and `dev watch --wait` says so at once (exit 2), so the agent ends its
 turn without one.
 

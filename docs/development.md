@@ -22,9 +22,18 @@ lib/devkit/
   work.py               work items, locks, versions, changelog, session logs, presence, the queued near-real-time sync
   plans.py              versioned plans and specs
   progress.py           dev progress runs, ETA, calibration, timing, notifications, progress hooks
+  approvals.py          step endings, approvals, and the reconciler
+  coord.py              the crew's coordination rules, as pure functions over a run record
   report.py             dev report and its health rules
   migrate.py            dev handoff-import
   hooks.py              hook entry points for every event
+  watch.py              dev watch --wait: one wait for every devkit event, and the mail the hooks deliver
+  continuity.py         what a session keeps through compaction, resume, and /clear; dev session brief
+  peers.py · peerscli.py   sessions on one Mac: directory, mailboxes, claims, escalations; dev session
+  messaging.py          message values and bounded display
+  notifications.py      branded macOS alerts
+  language.py           the developer's language: what the agents reply in, and how devkit tells
+  welcome.py            the welcome a session reads at start: dev status in at most five lines
   shellparse.py         reads shell command text as a POSIX shell splits it; decides nothing
   readonly.py           whether a command can write files, for the crew gates' write attribution
   laneroute.py          routes a crew member's dev calls to its lane
@@ -39,6 +48,8 @@ lib/devkit/
   ciwatch.py            dev ci watch: follow a run to its end and say why it failed and what to do
   pipelines.py          dev ci audit and dev ci init on the four CI/CD hosts
   crew.py               dev crew: the roster from config/crew.json, briefs, the session graph, team changes
+  codexlaunch.py        Codex crew launches: the launch record, slots, depth, step binding, skills
+  identity.py           who is speaking: the main session or one crew member's lane
   raci.py               the crew's RACI: who does, approves, is consulted on, and is informed about each kind of work
   dispatch.py           routing work to a crew member, delegation between members, dispatch of ready work
   gates.py              what a crew member owes before it stops (SubagentStop)
@@ -51,29 +62,49 @@ lib/devkit/
   delivery.py           dev delivery: detect, recommend, and record a delivery policy; the tag check
   fs.py                 dev files, find, grep, diff, rm, mv, and cp: token-light and recoverable
   gitx.py               dev branch, commit, rebase, push, pr, run, release, issue, git, gh; local CI evidence
+  backup.py             dev backup: copy commits only this Mac has to the remote when no CI run starts
+  branches.py           the branch map: where each local branch of a repository lives
+  changes.py            change fragments: each branch's CHANGELOG lines, written in on release
   lessons.py            dev lesson: record, recall, recur, prevent, signals, usage, strength, consolidation
+  lessonevents.py       local lesson observations and deferred recurrence evidence
+  lessonlint.py         what a lesson must look like, what holds it from recall, if its prevention exists
+  lessonrules.py        lesson rules: warnings made from a lesson that keeps repeating
+  bugs.py               dev bug: devkit's own failures, the public registry, and safe reports
   sleep.py              dev sleep: consolidate and forget lessons, trim devkit's own old records
   jobs.py               dev jobs: the scheduled launchd jobs, their journal, and notifications
   audit.py              dev audit: the audit trail, redaction, publishing to the handoff repository
   art/                  the Firefly logo, embedded in the dashboard
   gc.py                 safe disk reclamation
+  disk.py               dev du and dev free: disk use on this Mac and the plan to free it
   docs.py               dev docs check
+  visual/               dev visual: captures, records and the local store, product maps, checks, reports
   diagram.py            dev diagram: layout, routing, rendering and validation
   dashboard.py          the HTML command center
+  dashnow.py            the data of the dashboard's Now view
   web/                  the dashboard page: brand themes, styles, markup, script, and one file per rebuilt section
   dashserver.py         the dashboard as a local, live, read-only server
   desktop.py · mcp.py   the Claude Desktop extension and the MCP server (dev mcp) it runs
   providers.py          Claude Code and Codex status, quota and self-tests
   setup.py              dev install (the pinned copy, then the steps) and dev doctor
+  ext.py                dev ext: the third-party plugins, skills, and MCP servers devkit installs
+  impeccable.py         dev impeccable: run the installed impeccable engine without a shell
+  profiles.py           saved language and framework choices for setup, extensions, and diagnostics
+  updatecheck.py        dev update --check: is a newer release out, and what changes in it
+  ai.py                 opt-in background AI: jobs ask the installed agent, headless
+  prompt.py             the devkit segment in the shell prompt
   wizard.py             dev setup
   toolchain.py          git hosts and clouds: their CLIs, sign-in checks and Homebrew groups
   codexrpc.py           JSON-RPC client for codex app-server
 agents/AGENTS.md        global instructions rendered for Claude Code and Codex
 plugin/                 the devkit plugin: skills, slash commands, the crew's agents (generated), icon
 desktop/                the Claude Desktop extension: manifest and launcher
+changes/                change fragments: each unreleased branch's CHANGELOG lines (see changes/README.md)
 config/                 Claude Code, Codex, git, docs, skill and skill-rule configuration applied by dev install
 templates/              plan, task, pull request and handoff templates
 shell/                  zsh integration and completion
+scripts/                security_corpus.py: qualifies the generated security corpus
+.claude-plugin/         marketplace.json: the marketplace Claude Code installs the devkit plugin from
+.agents/plugins/        marketplace.json: the marketplace Codex installs the devkit plugin from
 tools/brand/            renders the icon, the plugin logo and the hero banners
 tools/dashboard_shots.py  dashboard screenshots from neutral fixtures at a true viewport (--live, --page, --help)
 tools/bug_registry_action.py  the bug registry's GitHub workflow: folds payloads, writes each issue's text
@@ -233,7 +264,9 @@ feature changes what agents should do, change them in the same branch, or agents
 devkit follows its own delivery method: integrate locally, run the full suite, push once.
 
 1. Follow devkit's recorded delivery policy (`dev delivery`): update `VERSION` with the next CalVer version
-   (`dev calver --next`) and add a `CHANGELOG.md` entry.
+   (`dev calver --next`). Do not edit `CHANGELOG.md`: each branch adds its lines as a fragment in `changes/` (see
+   [changes/README.md](../changes/README.md)), and `dev release` on the release branch writes them into the new
+   version's section and removes them. On the default branch, `dev release` refuses while a fragment is left.
 2. Run the tests on both Pythons (see [Running the tests](#running-the-tests)), `dev docs check` and
    `dev diagram check docs/diagrams`.
 3. Commit, then run what CI runs (`bin/dev ci --run`). It records the evidence that `dev install` and `dev push`
