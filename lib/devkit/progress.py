@@ -2523,8 +2523,10 @@ def _launch_names(run: dict, aid: str, lane: dict) -> list:
     of them, or two equally but not fully. Steps it names fully (every word of the name, or the whole name) are each
     named, so one launch for `review-api and review-ui` takes both as its own. The steps the lane took as named count
     too: a launch that names one of them better, or as well but not fully, names no step still waiting (one word left
-    in common, such as "review" once "review-ui" is taken, names no "review-api"); a step that only joined the lane
-    never counts."""
+    in common, such as "review" once "review-ui" is taken, names no "review-api"). Once the lane closed a step it
+    took as named (`assigned_steps`), its launch names a waiting step only fully: "Tank: build the api" names no
+    "api-orders" once "api" is done, while one launch for two steps still names the second once the first closes. A
+    step that only joined the lane never counts."""
     task = _task_text(lane.get("label") or "")
     scored = [(_name_score(task, x["name"]), x["name"]) for x in _queued_for(run, aid)]
     if not scored:
@@ -2534,6 +2536,10 @@ def _launch_names(run: dict, aid: str, lane: dict) -> list:
     fully = best[0] or (best[1] and best[2] == 1.0)
     took = [_name_score(task, x["name"]) for x in coord.held(run, aid) if x.get("joined") != aid]
     if any(sc > best or (sc == best and not fully) for sc in took):
+        return []
+    taken = set(lane.get("assigned_steps") or [])
+    if not fully and any(x.get("owner") == aid and x["name"] in taken and x.get("joined") != aid
+                         and x.get("state") in DONE for x in run.get("plan") or []):
         return []
     return top if best[1] and (len(top) == 1 or fully) else []
 

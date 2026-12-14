@@ -169,6 +169,20 @@ class BeginTests(Lanes):
                          (("a_tank", "blocked"), ["pending"]))
 
 
+class LaunchNameTests(Lanes):
+    def test_a_launch_named_for_a_closed_step_takes_a_step_sharing_its_word_only_as_joined(self):
+        # "Tank: build the api" took api-orders as its own once api closed, by the one word they share
+        pg.start("Export", plan=["api=30m", "api-orders=30m"], now=self.m(0))
+        pg.assign("api", "Tank", scope="api/**", why="test", now=self.m(0))
+        pg.assign("api-orders", "Tank", scope="orders/**", why="test", now=self.m(0))
+        launch("a_tank", "devkit:tank", "Tank: build the api", at=self.m(1))
+        self.assertEqual(self.held("api"), ("a_tank", "running"))
+        pg.step("api done", which="api", check="✓ 12 tests pass", from_agent="a_tank", now=self.m(10))
+        orders = self.step_("api-orders")
+        self.assertEqual((orders.get("owner"), orders.get("joined")), ("a_tank", "a_tank"))
+        self.assertTrue(any("“api-orders” is your step now" in t for t in self.told("a_tank")), self.told("a_tank"))
+
+
 class FollowUpTests(Lanes):
     def test_a_step_given_to_its_member_after_a_follow_up_launch_goes_to_that_free_lane(self):
         # the follow-up of a done step took no step given to its member afterwards, which waited for another launch
