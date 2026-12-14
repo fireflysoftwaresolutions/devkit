@@ -1985,6 +1985,7 @@ class LedgerFolderTests(TextPinCase):
         pin = identity.pin_path("s-link", "toolu_k")
         pin.parent.mkdir(parents=True, exist_ok=True)
         pin.write_text("123")
+        self.starts[123] = None  # the call's shell has exited (a pin whose shell runs stays: identity._drop_marks)
         identity.note_closed("claude", "s-link", "toolu_k")
         self.assertFalse(os.path.lexists(pin))
         self.assertEqual((identity._read_used("s-link", "toolu_k"), identity.read_uses("s-link", "toolu_k"),
