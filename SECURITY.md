@@ -196,6 +196,9 @@ Out of scope:
 - attacks that need an already compromised machine or account;
 - a crew member, or another process of your user, that edits devkit's state files (the call ledger, the session
   records, the audit log) to act as another caller;
+- a crew member that runs one of devkit's hooks by hand (`dev hook prompt`, `dev hook session-start`) with a payload
+  it wrote, to register or claim a session: the hooks read what the agent sends them, and a process of your user can
+  always send them something else;
 - what an agent runs with the permissions you gave it: devkit does not limit agents (see
   [devkit is not a security boundary](#devkit-is-not-a-security-boundary)).
 
