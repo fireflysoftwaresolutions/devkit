@@ -260,5 +260,71 @@ class ProjectOverrideTests(unittest.TestCase):
         self.assertIn("disableAllHooks is 1", got["acme/one/.claude/settings.json"])
 
 
+class SettingsNotAnObjectHintTests(unittest.TestCase):
+    # B-igu1dtdthzvg: neither repair nor dev config edit can fix user settings that are JSON but no object
+    def test_dev_config_names_the_fix_for_user_settings_that_are_no_object(self):
+        drifts = policy.diff_claude(settings=[1])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.config_report(drifts, {}, {}, cols=120)
+        text = out.getvalue()
+        self.assertIn("Make it a settings object", text)
+        self.assertIn("dev install --only claude", text)
+        self.assertNotIn("dev config repair", text)
+        self.assertNotIn("dev config edit", text)
+
+
+class UnlockTests(_Home):
+    """`dev config unlock`: devkit's hooks go back into the user settings, then the managed-settings drop-in goes
+    (`sudo rm`, faked here: the test removes the temporary file it names)."""
+
+    def setUp(self):
+        super().setUp()
+        self.managed = self.home / "managed" / "50-devkit.json"
+        self.managed.parent.mkdir()
+        self.managed.write_text('{"_devkit": {}}')
+        with contextlib.redirect_stdout(io.StringIO()):
+            setup.write_claude_settings(include_hooks=False)  # as `dev config lock` leaves them
+        p = mock.patch.object(policy, "MANAGED_FILE", self.managed)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def unlock(self, sudo):
+        calls, err = [], io.StringIO()
+
+        def call(argv, *a, **k):
+            calls.append(argv)
+            return sudo(argv)
+        with mock.patch.object(policy.subprocess, "call", call), contextlib.redirect_stderr(err):
+            rc = policy.unlock()
+        return rc, calls, err.getvalue()
+
+    def hooks_in_user_settings(self) -> set:
+        s = json.loads(self.settings.read_text())
+        return {h["command"] for groups in (s.get("hooks") or {}).values() for g in groups for h in g["hooks"]}
+
+    def test_a_successful_unlock_puts_devkits_hooks_in_the_user_settings_and_removes_the_drop_in(self):
+        def rm(argv):
+            os.remove(argv[-1])
+            return 0
+        rc, calls, err = self.unlock(rm)
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(calls, [["sudo", "rm", "-f", str(self.managed)]])
+        self.assertFalse(self.managed.exists())
+        want = {c for cmds in policy.claude_hooks().values() for c in cmds}
+        self.assertEqual(self.hooks_in_user_settings() & want, want)
+        self.assertIn("lock off: managed-settings drop-in removed", self.log())
+
+    def test_an_unlock_whose_removal_fails_says_the_hooks_are_in_both_tiers(self):
+        rc, _, err = self.unlock(lambda argv: 1)  # the password was refused, or sudo was stopped
+        self.assertEqual(rc, 1)
+        self.assertTrue(self.managed.exists())
+        self.assertTrue(self.hooks_in_user_settings())
+        self.assertIn("both", err)
+        self.assertIn(f"sudo rm -f {shlex.quote(str(self.managed))}", err)
+        self.assertIn("unlock left the managed-settings drop-in", self.log())
+        self.assertNotIn("lock off", self.log())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -34,15 +34,20 @@ MISSING = object()
 
 
 class Drift:
-    __slots__ = ("target", "key", "current", "desired")
+    """One devkit-managed setting that differs. `fix`: (what to do, the command after it) for a difference neither
+    `dev config repair` nor `dev config edit` can settle, which `dev config` names instead of those two."""
+    __slots__ = ("target", "key", "current", "desired", "fix")
 
-    def __init__(self, target, key, current, desired):
-        self.target, self.key, self.current, self.desired = target, key, current, desired
+    def __init__(self, target, key, current, desired, fix=None):
+        self.target, self.key, self.current, self.desired, self.fix = target, key, current, desired, fix
 
     def as_dict(self):
-        return {"target": self.target, "key": self.key,
-                "current": None if self.current is MISSING else self.current, "desired": self.desired,
-                "missing": self.current is MISSING}
+        out = {"target": self.target, "key": self.key,
+               "current": None if self.current is MISSING else self.current, "desired": self.desired,
+               "missing": self.current is MISSING}
+        if self.fix:
+            out["fix"] = list(self.fix)
+        return out
 
 
 def _flatten(d: dict, prefix=()):
@@ -131,7 +136,9 @@ def diff_claude(settings=None):
     So is any disableAllHooks but false (hooks_off), which turns every hook off."""
     s = settings if settings is not None else (read_json(CLAUDE_HOME / "settings.json", {}) or {})
     if not isinstance(s, dict):  # JSON but no object (a list, a number): write_claude_settings leaves such a file as
-        return [Drift("claude", "settings.json", type(s).__name__, "a settings object")]  # it is, and repair names it
+        # it is, and repair names it; only the developer can make it an object
+        return [Drift("claude", "settings.json", type(s).__name__, "a settings object",
+                      fix=("Make it a settings object (a JSON object), then run:", "dev install --only claude"))]
     flat, hooks = claude_desired()
     out = [Drift("claude", _key(p), _get(s, p), v) for p, v in flat.items() if _get(s, p) != v]
     off = s.get("disableAllHooks", False)
@@ -568,4 +575,11 @@ def unlock() -> int:
     rc = subprocess.call(["sudo", "rm", "-f", str(MANAGED_FILE)])
     if rc == 0:
         _log("lock off: managed-settings drop-in removed")
+    else:  # the password refused, sudo stopped: the hooks are in both tiers, as a lock that fails leaves them
+        import sys
+        rm = f"sudo rm -f {shlex.quote(str(MANAGED_FILE))}"
+        print(f"devkit's hooks are back in the user settings, but the managed-settings drop-in {MANAGED_FILE} is still "
+              f"installed: the lock is still on, and devkit's hooks are in both the user settings and the managed "
+              f"tier. Remove the drop-in: {rm}", file=sys.stderr)
+        _log(f"unlock left the managed-settings drop-in: devkit's hooks are in both tiers until {rm}")
     return rc
