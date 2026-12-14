@@ -35,6 +35,15 @@ def _fetch(repo: str, sha: str, path: str):
         return None
 
 
+def _inside_docs(path: str) -> bool:
+    """May docs.txt's `path` be imported under initiatives/<slug>/docs/<repo>/? A relative path that never leaves it:
+    no empty, "." or ".." part, no leading /, no backslash, no character git or the API would read as more than a
+    path (?, #, %, a control character)."""
+    parts = path.split("/")
+    return bool(path) and not any(p in ("", ".", "..") for p in parts) and \
+        not re.search(r"[\\?#%\x00-\x1f\x7f]", path)
+
+
 def _sources(meta: dict) -> dict:
     """source: [owner/repo@sha12, …] -> {repo short name: (owner/repo, sha)}; resolves short SHAs via gh."""
     out = {}
@@ -88,6 +97,9 @@ def run(staging: Path, slug: str, dry_run: bool = False) -> int:
         repo_short, _, path = d.partition("/")
         if repo_short not in srcs:  # lines without a repo prefix: the only source
             repo_short, path = next(iter(srcs)), d
+        if not _inside_docs(path):
+            ui.warn(f"skipped {d}: a document's path stays inside its repository (no .., no leading /)")
+            continue
         repo, sha = srcs[repo_short]
         data = _fetch(repo, sha, path)
         if data is None:

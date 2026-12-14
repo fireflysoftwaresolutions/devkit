@@ -7,3 +7,5 @@
 - `dev handoff-import` commits through the same guards as `dev sync`: a file over the size a handoff file may have
   stays on this Mac, and an import that finds the handoff repository busy leaves its files for `dev sync` instead of
   committing without the lock.
+- `dev handoff-import` skips a document whose path in `docs.txt` would leave the initiative's `docs/` folder (a `..`
+  part, a leading `/`, a backslash, `?`, `#`, `%` or a control character), and says which line it skipped.

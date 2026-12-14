@@ -157,6 +157,24 @@ class ImportCommitTests(unittest.TestCase):
             self.assertTrue((m.here / "initiatives" / "payments" / "README.md").exists())
             self.assertIn("dev sync", err.getvalue())
 
+    def test_an_imported_document_never_lands_outside_the_initiatives_docs_folder(self):
+        # docs.txt names each document as <repo>/<path>, and the path was joined as it was given: four ../ reached
+        # the team policy, and more ../ wrote anywhere this Mac's user can
+        with TwoMacs() as m, tempfile.TemporaryDirectory() as staging, self.importing(m, staging):
+            Path(staging, "README.md").write_text(README.replace("title: Payments\n",
+                                                                 "title: Payments\nsource: [acme/legacy@" + "a" * 40
+                                                                 + "]\n"))
+            Path(staging, "docs.txt").write_text("legacy/../../../../policy/audit.json\nlegacy/../../../../../outside.md\n"
+                                                 "legacy/docs/guide.md\n")
+            fetched = mock.patch.object(migrate, "_fetch", lambda repo, sha, path: b'{"redact": ')
+            err = io.StringIO()
+            with fetched, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                self.assertEqual(migrate.run(Path(staging), "payments"), 0)
+            self.assertFalse((m.here / "policy" / "audit.json").exists())
+            self.assertFalse((m.here.parent / "outside.md").exists())
+            self.assertTrue((m.here / "initiatives" / "payments" / "docs" / "legacy" / "docs" / "guide.md").exists())
+            self.assertIn("../../../../policy/audit.json", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
