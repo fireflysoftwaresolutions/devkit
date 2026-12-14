@@ -18,8 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from devkit import cli, core, registry, ui, work  # noqa: E402
 
-NAMESAKES = ("fireflysoftwaresolutions/devkit", "fireflysoftwaresolutions/kit-consulting",
-             "signature-organization/devkit", "signature-organization/kit-consulting")
+NAMESAKES = ("acme-industries-europe/devkit", "acme-industries-europe/kit-consulting",
+             "fireflysoftwaresolutions/devkit", "fireflysoftwaresolutions/kit-consulting")
 
 
 class LsNamesTests(unittest.TestCase):
@@ -72,7 +72,7 @@ class LsNamesTests(unittest.TestCase):
         self.assertEqual(len(set(cells)), 4, cells)
         self.assertEqual(sorted(c.rsplit("/", 1)[-1] for c in cells),
                          ["devkit", "devkit", "kit-consulting", "kit-consulting"])
-        self.assertEqual(sorted(c[:3] for c in cells), ["fir", "fir", "sig", "sig"])
+        self.assertEqual(sorted(c[:3] for c in cells), ["acm", "acm", "fir", "fir"])
 
     def test_a_wide_terminal_shows_an_owner_and_name_alias_whole_without_repeating_the_name(self):
         cells = self.name_cells(120, [self.project(p) for p in NAMESAKES])
@@ -88,19 +88,19 @@ class LsNamesTests(unittest.TestCase):
 
     def test_the_portfolio_list_shortens_names_by_their_owner_so_each_reads_differently(self):
         here = [self.project(p) for p in NAMESAKES + ("fireflysoftwaresolutions/kit-consulting-archive",)]
-        away = [self.project(p, here=False) for p in ("signature-organization/kit-consulting-archive",
-                                                      "signature-organization/keynoter")]
+        away = [self.project(p, here=False) for p in ("acme-industries-europe/kit-consulting-archive",
+                                                      "acme-industries-europe/planner")]
         lines = self.ls(80, here + away, all_=True)
-        group = next(i for i, ln in enumerate(lines) if ln.strip().startswith("signature-organization ·"))
+        group = next(i for i, ln in enumerate(lines) if ln.strip().startswith("acme-industries-europe ·"))
         cells = []
         for ln in lines[group + 1:]:
             if not ln.startswith("    ") or ln.startswith("     "):
                 break
             cells += [c.strip() for c in ln.split("  ") if c.strip()]
         self.assertEqual(len(cells), 2, cells)
-        self.assertIn("keynoter", cells)
-        archive = next(c for c in cells if c != "keynoter")
-        self.assertTrue(archive.startswith("sig") and archive.endswith("/kit-consulting-archive"), cells)
+        self.assertIn("planner", cells)
+        archive = next(c for c in cells if c != "planner")
+        self.assertTrue(archive.startswith("acm") and archive.endswith("/kit-consulting-archive"), cells)
 
 
 if __name__ == "__main__":

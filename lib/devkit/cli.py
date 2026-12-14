@@ -710,7 +710,7 @@ def _ls_rows(reg: dict, offline: bool = True) -> list:
 def _short_names(names, widths) -> list:
     """Each of `names` in at most its width of `widths` (one per name, or one for all), no two alike: a name that
     fits stays whole; one that does not keeps its repository name (after the last /) whole and loses the end of its
-    owner ("signature-…/devkit"), or else its own end; where two still read the same, they keep their end and less
+    owner ("acme-…/devkit"), or else its own end; where two still read the same, they keep their end and less
     of their start. Names that read the same however they are cut stay whole."""
     e = ui.glyph("ellipsis")
     widths = list(widths) if isinstance(widths, (list, tuple)) else [widths] * len(names)
