@@ -1684,8 +1684,10 @@ def _settle(project: str, f: dict, v: dict, result: str, what: str, note: str = 
         message = (f"{fid} came from judgment. Before and after are in the report; accept with dev visual verify "
                    f"{fid} --accept --why \"…\"")
     elif only and _waits_for_review(doc) and doc.get("status") == "fixed":
-        message = (f"{fid}: {note}, so its status stays {doc['status']} until a reviewer compares the before and after "
-                   f"and accepts it: dev visual verify {fid} --accept --why \"…\"")
+        # with no picture before here, the reviewer has the new capture alone to look at
+        look = f"looks at {what}" if away else "compares the before and after"
+        message = (f"{fid}: {note}, so its status stays {doc['status']} until a reviewer {look} and accepts it: dev "
+                   f"visual verify {fid} --accept --why \"…\"")
     else:
         message = f"{fid}: {note}, so its status stays {doc['status']}."
     return _outcome(doc, result, message)
