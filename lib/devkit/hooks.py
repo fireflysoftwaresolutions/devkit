@@ -5115,6 +5115,12 @@ BIND_RETRY_S = 86400  # a dropped binding older than this is let go: its launch 
 BIND_RETRY_WAIT = 0.5  # seconds a retry waits for the session's record: a backstop takes no hook's budget
 
 
+def _linked(d: Path) -> bool:
+    """Is the session's binds folder, or the binds folder above it, a link? devkit then neither reads, writes nor
+    removes anything there: a link could point its writes and removals anywhere."""
+    return d.is_symlink() or d.parent.is_symlink()
+
+
 def _binds_dir(agent: str, sid: str) -> Path:
     """STATE/binds/<agent>-<session>/: one <agent id>.json per member binding a busy lock dropped, done again later.
     Beside the session records (progress.SESSIONS), so whatever moves those moves it too; a hook that has not loaded
@@ -5141,6 +5147,8 @@ def _bind_dropped(event: str, agent: str, data: dict, exc: BaseException):
         entry = {k: data[k] for k in BIND_FIELDS if isinstance(data.get(k), str)}
         entry.update(ts=round(time.time(), 3), event=event)
         d = _binds_dir(agent, sid)
+        if _linked(d):
+            raise OSError(f"{d} is a link: devkit writes no binding there")
         d.mkdir(mode=0o700, parents=True, exist_ok=True)  # owner-only, as the session records are
         tmp = d / f".{aid}.{os.getpid()}.tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -5161,11 +5169,16 @@ def _retry_binds(agent: str):
     each as the member's stop binds, never resuming a lane that finished meanwhile. A backstop, never this hook's own
     must-run work: one hook of the session retries at a time (the others go on at once), and each retry waits at most
     BIND_RETRY_WAIT for the record. One that binds, or that its member's own hook bound since, leaves the record; one
-    the lock still keeps out stays for the next hook; one older than BIND_RETRY_S is let go."""
+    the lock still keeps out stays for the next hook; one older than BIND_RETRY_S is let go. A record that does not
+    parse, or a link, is set aside (<name>.unreadable), never removed; a binds folder that is a link is left alone
+    (_linked)."""
     sess = os.environ.get("DEVKIT_SESSION", "")
     if budget.current() is None or not sess.startswith(f"{agent}:"):
         return
     d = _binds_dir(agent, sess.split(":", 1)[1])
+    if _linked(d):
+        _log(f"bind retry {agent}: {d} is a link; devkit leaves it alone")
+        return
     if not d.is_dir():
         return
     from . import progress
@@ -5180,8 +5193,13 @@ def _retry_binds(agent: str):
                     entry = None if f.is_symlink() else core.load_json(f.read_text())
                 except (OSError, ValueError):
                     entry = None
-                if isinstance(entry, dict) and isinstance(entry.get("ts"), (int, float)) and \
-                        time.time() - entry["ts"] < BIND_RETRY_S:
+                if not (isinstance(entry, dict) and isinstance(entry.get("ts"), (int, float))):
+                    try:  # not devkit's record: kept for a look, and never read again
+                        f.rename(f.with_name(f.name + ".unreadable"))
+                    except OSError:
+                        pass
+                    continue
+                if time.time() - entry["ts"] < BIND_RETRY_S:
                     try:
                         if progress.bind(agent, entry, now=entry["ts"], resume=False):
                             _log(f"bind retry {agent}: {str(entry.get('agent_id'))[:16]}, dropped at "

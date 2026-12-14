@@ -10,6 +10,7 @@
 import contextlib
 import io
 import json
+import os
 import sys
 import time
 import unittest
@@ -225,6 +226,43 @@ class DroppedBindTests(unittest.TestCase):
                                             tool_response={}))
         self.assertEqual(self.bound(), "toolu_a_tank")
         self.assertFalse(hooks._binds_dir("claude", "s1").exists())  # done: nothing left to bind again
+
+
+class BindRecordSafetyTests(unittest.TestCase):
+    # the session's dropped-binding records: only devkit's own, read whole in a real folder, are acted on
+    def setUp(self):
+        from devkit import budget
+        self.state = TempState().__enter__()
+        self.addCleanup(self.state.__exit__, None, None, None)
+        self.addCleanup(budget.stop)
+        self.root = Path(self.state.tmp.name)
+        budget.start(8.0)
+        self.bound = []
+        p = mock.patch.object(pg, "bind", lambda *a, **k: self.bound.append(a) or False)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_record_that_does_not_parse_is_set_aside_never_deleted(self):
+        d = hooks._binds_dir("claude", "s1")
+        d.mkdir(parents=True, mode=0o700)
+        (d / "a_tank.json").write_text("{not json")
+        hooks._retry_binds("claude")
+        hooks._retry_binds("claude")  # and the next hook does not read it again
+        self.assertEqual([(f.name, f.read_text()) for f in d.iterdir()], [("a_tank.json.unreadable", "{not json")])
+        self.assertEqual(self.bound, [])
+
+    def test_a_binds_folder_that_is_a_link_is_neither_read_written_nor_emptied(self):
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        record = elsewhere / "a_tank.json"
+        record.write_text(json.dumps({"session_id": "s1", "agent_id": "a_tank", "ts": time.time()}))
+        d = hooks._binds_dir("claude", "s1")
+        d.parent.mkdir(parents=True, exist_ok=True)
+        d.symlink_to(elsewhere)
+        hooks._retry_binds("claude")
+        hooks._bind_dropped("pre-tool", "claude", {"session_id": "s1", "agent_id": "a_neo"}, state.StateHeld("busy"))
+        self.assertEqual(sorted(f.name for f in elsewhere.iterdir()), ["a_tank.json"])
+        self.assertEqual(self.bound, [])
 
 
 class HookRunTimeTests(BugState, HookCase):
