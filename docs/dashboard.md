@@ -595,4 +595,4 @@ logs, crew messages, and step evidence come from agents and third parties, so th
 The tests
 render hostile content (`<img onerror>`, a `</script>` breakout) through every surface to keep it that way.
 
-See also [Concepts](concepts.md), [Commands](commands.md), [Teams and machines](teams.md), and [Agents](agents.md).
+See also [Concepts](concepts.md), [Commands](commands.md), [Teams and machines](teams.md), and [Agent setup](agent-setup.md).

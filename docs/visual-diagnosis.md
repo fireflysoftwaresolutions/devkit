@@ -534,20 +534,23 @@ dev visual scrub --apply --all      # write them
 ```
 
 ```text
-▸ fireflysoftwaresolutions/devkit: 88 records name a Mac by its hostname → this Mac (m-0000beef): 38 · the Mac of its session: 50 · no Mac: 0
-Nothing was written. Write it: dev visual scrub --apply -p fireflysoftwaresolutions/devkit
+▸ acme/storefront: 88 records name a Mac by its hostname → this Mac (m-0000beef): 38 · the Mac of its session: 50 · no Mac: 0
+Nothing was written. Write it: dev visual scrub --apply -p acme/storefront
 ```
 
 Each record then names a Mac by the first evidence that holds, in this order:
 
-1. **This Mac**, when the record is yours and this Mac carried that hostname when the record was written, or the
-   capture's picture is in this Mac's store.
-2. **The Mac of its session**, when the other records of the same agent session name one machine id. A shell's
-   session does not count, because process ids repeat across Macs.
-3. **No Mac**, otherwise: the hostname goes, and the record names no Mac.
+1. **The Mac of its session**, when the other records of the same agent session name exactly one machine id. A
+   session runs on one Mac, so this comes first: a picture in this Mac's store may have been synced or copied in,
+   and another Mac may have carried the same hostname. A shell's session does not count, because process ids repeat
+   across Macs.
+2. **This Mac**, when the session's other records name no Mac, the record is yours, and this Mac carried that
+   hostname when the record was written or holds the capture's picture.
+3. **No Mac**, otherwise, also when the session's records name more than one Mac: the hostname goes, and the record
+   names no Mac.
 
-Only the Mac that took a record can name it by the first rule, and once `--apply` has written a record, no later
-scrub changes it. When more than one of your Macs took captures of a project, run the dry run on each and apply on the Mac
+Only the Mac that took a record can name it as `this Mac`, and once `--apply` has written a record, no later scrub
+changes it. When more than one of your Macs took captures of a project, run the dry run on each and apply on the Mac
 that counts the most records under `this Mac`; records the others took then name their session's Mac or no Mac. A
 second run changes nothing. A record that another devkit command changes during the scrub keeps its hostname, and
 the command says to run it again; it exits with `1` then. The handoff repository syncs the records, and their
@@ -588,7 +591,7 @@ nothing.
 | Credentials in URLs | Query parameters named `t` or `ticket`, or whose name contains `token`, `secret`, `key`, `sig`, `pass`, `auth`, `session`, `code`, `credential`, or `jwt` in any letter case; user info; the fragment, unless it is a hash route (`#/…`, whose own query follows the same rules) or one plain word such as `#export`; and path segments shaped like a JWT or like a long random token. Each becomes `[redacted]`; in a route pattern such a segment becomes `:token`. Over-redaction is accepted: `postcode` matches `code` |
 | Control characters | Terminal control characters and bidirectional controls are removed from every string first, so no stored or printed text carries a terminal escape or reorders what a reader sees |
 | Cookies, storage, network bodies, environment variables | Never stored. A storage-state file is named in the recipe, never read into it |
-| The browser's own files | Each capture runs Chromium in a new 0700 folder that is deleted when the capture ends, also after a failure, with no traces, videos, or HAR files |
+| The browser's own files | Each capture runs Chromium in a new 0700 folder that is deleted when the capture ends, also after a failure, with no traces, videos, or HAR files. A run takes a folder from the devkit code that starts it only when devkit made it for that run: a new, empty folder of yours below the temporary folder or devkit's scratch or state folder, and no link. Stopping a run finds its processes by that folder, so a shared folder such as your home folder is refused before the browser starts, and a stop never reaches a process the run did not start |
 | Pages on another host | Without `--remote`, a navigation of the page to another host is stopped before its request is sent, and a page that goes or tries to go there (after it loads, after a step, or while it is captured) fails the capture with nothing recorded. A redirect of the page to another host is stopped the same way, before the browser follows it, so that host gets no request; redirects on this Mac go on as they came. A new window the page opens follows no redirect at all |
 
 `playwright-cli snapshot` and `playwright-cli screenshot` are not covered by any of this: they write unredacted files

@@ -196,7 +196,7 @@ of the candidate release must verify both. See the [macOS helper reference](../t
 
 The same UserPromptSubmit hook is also a safety net: a session that never ran SessionStart (a hook failure, an
 untrusted Codex hook, an old client) is registered at its first prompt and receives the full devkit context then.
-See [Agents › Hooks](agents.md#hooks).
+See [Agent setup › Hooks](agent-setup.md#hooks).
 
 ## Waiting and waking
 
@@ -331,6 +331,13 @@ It reports turn length (median, p90, longest), how accurate past estimates were 
 subagent durations, the ten slowest commands by total time (with runs and median), and the runs in progress. The
 records are in `~/.local/state/devkit/timing/YYYY-MM.jsonl`, one line per slow tool call, turn, subagent, and finished
 run.
+
+Without `-p`, it also shows how long devkit's hooks take on this Mac. For each hook event: its runs, the median (P50),
+the time 95 percent of runs stay under (P95), the longest run, the time limit the agent gives that hook, and how many runs skipped
+bookkeeping to stay inside it. A P95 or a longest run close to the limit is the hook to look at before the agent
+stops one. Each run is recorded in `~/.local/state/devkit/timing/hooks/YYYY-MM-DD.jsonl`, one file per day, kept 92
+days. [Agent setup › The hook time budget](agent-setup.md#the-hook-time-budget) explains what a hook does first and
+what it leaves to the next one.
 
 ## How agents write to you
 

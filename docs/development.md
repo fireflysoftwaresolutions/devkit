@@ -17,7 +17,8 @@ lib/devkit/
   refusal.py            Refusal and Busy: what a command refuses on purpose (exit 2 or 75); core re-exports both
   ui.py                 terminal colors, the wordmark banner and tagline, headings, tables, status pills, status block
   tui.py                the terminal UI of the setup wizard: select, multiselect, confirm, text, spinner
-  registry.py           project discovery and inspection, PROJECTS.md, TASKS.md, ACTIVITY.md, registry.json, notes
+  registry.py           project discovery and inspection (at once, with the ref-only git reads cached in
+                        ~/.local/state/devkit/cache/git/), PROJECTS.md, TASKS.md, ACTIVITY.md, registry.json, notes
   notes.py              handoff and initiative notes: structure, frontmatter, sections, summaries
   work.py               work items, locks, versions, changelog, session logs, presence, the queued near-real-time sync
   plans.py              versioned plans and specs
@@ -27,6 +28,7 @@ lib/devkit/
   report.py             dev report and its health rules
   migrate.py            dev handoff-import
   hooks.py              hook entry points for every event
+  budget.py             a hook run's time budget: lock waits end by its deadline, bookkeeping gives way to it
   watch.py              dev watch --wait: one wait for every devkit event, and the mail the hooks deliver
   continuity.py         what a session keeps through compaction, resume, and /clear; dev session brief
   peers.py · peerscli.py   sessions on one Mac: directory, mailboxes, claims, escalations; dev session
@@ -119,7 +121,9 @@ install.sh · Brewfile   bootstrap and toolchain
 - **Standard library only, Python 3.9 compatible.** `dev` runs with Homebrew Python or the macOS system
   `/usr/bin/python3`, with no virtualenv, or dependencies.
 - **Hooks fail open and return fast.** Every hook handler catches all errors, logs them and exits 0; slow work is
-  spawned detached. A devkit bug must never block or break an agent session.
+  spawned detached. A devkit bug must never block or break an agent session. Each hook run keeps to a time budget
+  (`budget.py`): what keeps devkit correct runs first and never asks `budget.allows()`, every lock wait ends by the
+  deadline (`budget.wait()`), and only bookkeeping the next hook does again asks `allows()` before it starts.
 - **Start in a tenth of a second.** Every tool call runs a hook, so a session pays a command's start-up hundreds of
   times. `dev` builds only the parser of the command it runs (`build_parser(only=…)`), a command finds its project
   in the projects map the last `dev sync` cached (`registry.lookup`) instead of inspecting every project again, and
@@ -157,7 +161,7 @@ locally first.
 ### Consistency checks
 
 Parts of devkit describe each other: the crew's rules and the functions that enforce them, the parser and
-[Commands](commands.md), the registered hooks and [Agents › Hooks](agents.md#hooks), the configuration the code reads
+[Commands](commands.md), the registered hooks and [Agent setup › Hooks](agent-setup.md#hooks), the configuration the code reads
 and [Configuration](configuration.md), and the roster and its RACI. `lib/devkit/selfcheck.py` compares them, from
 file reads and imports only, in about a second:
 
@@ -237,7 +241,7 @@ feature changes what agents should do, change them in the same branch, or agents
 
    | When the feature changes | Change |
    | --- | --- |
-   | A working rule every session follows | `agents/AGENTS.md`, keeping its sections and their numbers, and its row in [Agents › Global instructions](agents.md#global-instructions) |
+   | A working rule every session follows | `agents/AGENTS.md`, keeping its sections and their numbers, and its row in [Agent setup › Global instructions](agent-setup.md#global-instructions) |
    | How a job is done | The skill in `plugin/skills/<name>/SKILL.md` that teaches the job (the `using-devkit` table names it), and the guide in `docs/` |
    | A `dev` command | [Commands](commands.md), the `using-devkit` table for a top-level command, and every skill or doc that shows its old form |
    | A crew member, procedure, or kind of work | `config/crew.json`, then `bin/dev crew sync`, which writes `plugin/agents/*.md` (`dev install` writes the Codex roles from the same roster); never edit a generated agent file. Then [The crew](crew.md) |
@@ -293,7 +297,7 @@ devkit follows its own delivery method: integrate locally, run the full suite, p
 - Module docstrings explain purpose and safety rules; user-facing messages are short and actionable.
 - Commit messages explain why, in the imperative; no AI attribution.
 
-See also [Agents](agents.md), [the security policy](../SECURITY.md), and [the CHANGELOG](../CHANGELOG.md).
+See also [Agent setup](agent-setup.md), [the security policy](../SECURITY.md), and [the CHANGELOG](../CHANGELOG.md).
 
 ## Qualify the generated security corpus
 

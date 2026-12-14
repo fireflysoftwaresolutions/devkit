@@ -208,4 +208,4 @@ Out of scope:
 - devkit bundles no third-party code.
 
 See also [Concepts › Agents act with your permissions](docs/concepts.md#agents-act-with-your-permissions),
-[Agents](docs/agents.md), and the [contributing guide](CONTRIBUTING.md).
+[Agent setup](docs/agent-setup.md), and the [contributing guide](CONTRIBUTING.md).

@@ -133,5 +133,5 @@ with their paths, ids and versions, the run and the crew, the decisions waiting,
   requests.
 - **Seven days.** After that, your requests are gone from the record, and a resumed session gets the run only.
 
-See also [The crew](crew.md), [Agents › Hooks](agents.md#hooks), [Commands](commands.md), and
+See also [The crew](crew.md), [Agent setup › Hooks](agent-setup.md#hooks), [Commands](commands.md), and
 [The audit trail](audit.md).

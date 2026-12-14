@@ -28,7 +28,7 @@ The registry carries devkit facts only, never anything about your projects (see
 | Kind | When | What you see |
 | --- | --- | --- |
 | `crash` | A `dev` command raises an error it does not handle | A short notice on stderr instead of a traceback, and exit code 70 |
-| `hook` | A hook raises an error, swallows one, or runs out of time | Nothing changes in the session: the hook still fails safe, as before (see [Agents › devkit always on](agents.md#devkit-always-on)); devkit now records it. Repeated identical swallowed errors coalesce by fingerprint, and a hook that ran out of time is recorded by a later hook run |
+| `hook` | A hook raises an error, swallows one, or runs out of time | Nothing changes in the session: the hook still fails safe, as before (see [Agent setup › devkit always on](agent-setup.md#devkit-always-on)); devkit now records it. Repeated identical swallowed errors coalesce by fingerprint, and a hook that ran out of time is recorded by a later hook run |
 | `guard` | Only in reports from devkit 26.11.18 and earlier, when the command guard refused something it should have allowed | Nothing: devkit no longer refuses tool calls, so no new report has this kind. The registry keeps the old ones, and they still show with their titles. A report's refusal id must be one the command guard had when it was removed; devkit and the registry's workflow reject any other |
 | `command` | A `dev` command misbehaves without raising an error | Nothing automatic: you or the agent file it with `dev bug report --title "…"` |
 
@@ -694,7 +694,7 @@ ledgers, and the crash files every night; the other files keep themselves small.
 | `crashes/<timestamp>-<fingerprint>.txt` | The full traceback of a crash; never sent | 30 days |
 | `bugs/occurrences.jsonl` | Every recorded failure, with its one-time code | 90 days |
 | `bugs/ledger/<session>.jsonl` | The session ledger; never sent | 7 days |
-| `bugs/hooks-running/` | One start mark per hook run, removed when the run ends; a mark older than its event's time limit is a run the agent stopped, recorded once as a `hook` failure | Until its run ends, or a later hook run records it |
+| `bugs/hooks-running/` | One start mark per hook run, removed when the run ends. The mark names the session once the hook has read it from its payload, so a mark older than its event's time limit is a run the agent stopped, recorded once as a `hook` failure of that session | Until its run ends, or a later hook run records it |
 | `bugs/swallowed.json` | Fingerprints of swallowed errors, so distinct failures remain distinct | Bounded local deduplication state |
 | `bugs/release-functions.json` | The function names of each devkit file at the latest release tag, read once per tag, which decide the frames a source checkout sends as `<local>` | Until the next release tag |
 | `bugs/cache.json` | The local copy of the registry | Until the next sync |
