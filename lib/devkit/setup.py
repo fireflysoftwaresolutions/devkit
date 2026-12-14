@@ -1052,6 +1052,15 @@ def _surface_sessions(agent: str, name: str, days: int = 30) -> list:
     return sorted(out, key=lambda r: -(r.get("started") or 0))
 
 
+def desktop_version_text(st: dict) -> str:
+    """The installed devkit extension as doctor and `dev install` show it: desktop.status()'s `version_text` (which
+    tells a different build of the same version from another version), else, from a desktop.py without that key,
+    the installed version and this checkout's when they differ."""
+    if isinstance(st.get("version_text"), str) and st["version_text"]:
+        return st["version_text"]
+    return f"{st.get('installed_version')}" + ("" if st.get("current") else f" (this checkout is {st.get('version')})")
+
+
 def app_checks(codex_plugins=None) -> list:
     """The desktop apps run their own copies of the agents on the same configuration as the terminal:
     Claude Desktop's Code tab reads ~/.claude, the ChatGPT app's Codex reads ~/.codex. Proof, not assumption."""
@@ -1077,8 +1086,7 @@ def app_checks(codex_plugins=None) -> list:
             if not st.get("installed"):
                 detail = "not installed: devkit's tools for Desktop chat and Cowork"
             else:
-                detail = f"{st.get('installed_version')}" + ("" if st.get("current") else f" (this checkout is "
-                                                                                          f"{st.get('version')})")
+                detail = desktop_version_text(st)
                 detail += "; turned off in Settings → Extensions" if st.get("enabled") is False else ", enabled"
                 lc = st.get("launcher") or {}
                 rt = core.runtime_home()
@@ -1096,15 +1104,14 @@ def app_checks(codex_plugins=None) -> list:
             pass
     if agent_on("codex") and CHATGPT_APP.exists() and CHATGPT_CODEX.exists():
         _, v, _ = sh([str(CHATGPT_CODEX), "--version"], timeout=30)
-        _, listed, _ = sh([str(CHATGPT_CODEX), "plugin", "list"], timeout=120)
         want = codex_plugins or []
-        bad = [p for p in want if not any(ln.startswith(p + " ") and "installed, enabled" in ln
-                                          for ln in listed.splitlines())]
+        # after the PATH binary's reads in doctor: both share ~/.codex, so this one finds the remote catalog warm
+        ok, plugins, fix = codex_plugins_verdict(want, _codex_states(want, codex_plugins_read(CHATGPT_CODEX)),
+                                                 "plugins enabled")
         recs = _surface_sessions("codex", "ChatGPT app")
-        res.append(("ChatGPT app", "Codex", not bad,
-                    f"{v.strip() or 'codex'}, same ~/.codex configuration; {len(want) - len(bad)}/{len(want)} plugins "
-                    f"enabled" + (f"; missing {', '.join(bad)}" if bad else "") +
-                    (f"; {len(recs)} session(s) with devkit in 30 days" if recs else ""), "dev install --only codex"))
+        res.append(("ChatGPT app", "Codex", ok,
+                    f"{v.strip() or 'codex'}, same ~/.codex configuration; {plugins}" +
+                    (f"; {len(recs)} session(s) with devkit in 30 days" if recs else ""), fix))
     return res
 
 
@@ -1412,14 +1419,63 @@ def chrome_mcp_check(servers: dict):
     return ("Agents", "Google Chrome for the Chrome DevTools MCP", not missing, detail, fix)
 
 
-def codex_plugin_check(listed: str) -> tuple:
-    """The `dev doctor` row for Codex's plugins: each plugin of the effective set enabled in `codex plugin list`."""
+CODEX_DEVKIT_MARKET = "firefly-devkit"
+CODEX_LIST_RETRY = "run `codex plugin list --json` to see why, then dev doctor"
+
+
+def codex_plugins_read(binary="codex") -> dict:
+    """What the Codex `binary` says about its plugins, each part read once per process: devkit's own marketplace
+    alone first (it never waits for the remote catalog), then the whole list (up to ext.CODEX_LIST_TIMEOUT when the
+    catalog is cold), and the catalog with --available only when a wanted remote plugin is absent."""
+    from . import ext
+    return {"binary": str(binary),
+            "own": ext.codex_plugin_list(binary, marketplace=CODEX_DEVKIT_MARKET, run=sh),
+            "full": ext.codex_plugin_list(binary, run=sh),
+            "available": lambda: ext.codex_plugin_list(binary, available=True, run=sh)}
+
+
+def _codex_states(want, listed) -> dict:
+    """ext.codex_plugin_states() of a codex_plugins_read() answer, or of one whole list (ext.CodexPlugins)."""
+    from . import ext
+    if isinstance(listed, ext.CodexPlugins):
+        listed = {"full": listed}
+    return ext.codex_plugin_states(want, listed["full"], listed.get("own"), listed.get("available"))
+
+
+def codex_plugins_verdict(want, states, label: str = "enabled") -> tuple:
+    """(ok, detail, fix) of a Codex plugin row: a plugin Codex lacks fails; one that could not be checked or that
+    OpenAI withdrew from its catalog is a warning; the count covers only what was read, so an unread list never
+    reads as 0 of N."""
+    from . import ext
+    on = [p for p in want if states[p][0] == "enabled"]
+    missing = [p for p in want if states[p][0] in ("missing", "disabled")]
+    withdrawn = [p for p in want if states[p][0] == "withdrawn"]
+    unchecked = {}
+    for p in want:
+        if states[p][0] == "unchecked":
+            unchecked.setdefault(states[p][1], []).append(p)
+    checked = len(on) + len(missing)
+    parts = [f"{len(on)}/{checked} {label}"] if checked else []
+    parts += [f"missing: {', '.join(missing)}"] if missing else []
+    parts += [f"{ext.WITHDRAWN}: {', '.join(withdrawn)}"] if withdrawn else []
+    parts += [f"not checked: {why}: {', '.join(ids)}" if why == ext.UNREACHABLE else
+              f"{len(ids)} not checked: {why}" for why, ids in unchecked.items()]
+    if missing:
+        return False, "; ".join(parts), "dev install --only codex"
+    if withdrawn:
+        return DOCTOR_WARN, "; ".join(parts), " && ".join(
+            f'dev ext remove plugin:codex:{p} --why "{ext.WITHDRAWN}"' for p in withdrawn)
+    if unchecked:
+        return DOCTOR_WARN, "; ".join(parts), CODEX_LIST_RETRY
+    return True, "; ".join(parts) or "none in your set", "dev install --only codex"
+
+
+def codex_plugin_check(listed) -> tuple:
+    """The `dev doctor` row for Codex's plugins: each plugin of the effective set enabled, by Codex's own answer
+    (codex_plugins_read)."""
     from . import ext
     want = ext.effective_plugin_ids("codex")
-    lines = (listed or "").splitlines()
-    bad = [p for p in want if not any(ln.startswith(p + " ") and "installed, enabled" in ln for ln in lines)]
-    return ("Codex", "plugins", not bad, f"{len(want) - len(bad)}/{len(want)} enabled"
-            + (f"; missing: {', '.join(bad)}" if bad else ""), "dev install --only codex")
+    return ("Codex", "plugins", *codex_plugins_verdict(want, _codex_states(want, listed)))
 
 
 def codex_mcp_check(configured: set) -> tuple:
@@ -1430,17 +1486,23 @@ def codex_mcp_check(configured: set) -> tuple:
             (f"; missing {sorted(want - configured)}" if want - configured else ""), "dev install --only codex")
 
 
-def impeccable_codex_check(listed: str) -> tuple:
-    """The `dev doctor` row for impeccable on Codex, which gets it from its plugin: enabled in `codex plugin list`,
-    when the effective set (the team's, then the dev ext overlay) has it."""
+def impeccable_codex_check(listed) -> tuple:
+    """The `dev doctor` row for impeccable on Codex, which gets it from its plugin: enabled by Codex's own answer
+    (codex_plugins_read), when the effective set (the team's, then the dev ext overlay) has it."""
     from . import ext
     plugin = next((p for p in ext.effective_plugin_ids("codex") if p.split("@")[0] == "impeccable"), None)
     if plugin is None:
         return ("Codex", "impeccable plugin", True, "not in your set: removed or disabled with dev ext",
                 "dev ext ls impeccable")
-    ok = any(ln.startswith(plugin + " ") and "installed, enabled" in ln for ln in (listed or "").splitlines())
-    return ("Codex", "impeccable plugin", ok, f"{plugin} enabled" if ok else f"{plugin} not enabled in `codex plugin "
-            f"list`", "dev install --only codex")
+    state, why = _codex_states([plugin], listed)[plugin]
+    if state == "enabled":
+        return ("Codex", "impeccable plugin", True, f"{plugin} enabled", "dev install --only codex")
+    if state in ("unchecked", "withdrawn"):
+        return ("Codex", "impeccable plugin", DOCTOR_WARN, f"{plugin} not checked: {why}" if state == "unchecked"
+                else f"{plugin} {why}", CODEX_LIST_RETRY if state == "unchecked" else
+                f'dev ext remove plugin:codex:{plugin} --why "{ext.WITHDRAWN}"')
+    return ("Codex", "impeccable plugin", False, f"{plugin} not enabled in `codex plugin list`",
+            "dev install --only codex")
 
 
 def local_skills(home: Path) -> dict:
@@ -1942,7 +2004,6 @@ def plugin_copy_stale(cache_root: Path, src: Path = None) -> bool:
     """True when the agent's installed copy of the devkit plugin differs from its source: this checkout's plugin/
     folder for Claude Code, the generated Codex copy (build_codex_plugin) for Codex. Both agents install a
     snapshot, and devkit's version does not change between commits."""
-    import filecmp
     src = src or DEVKIT_HOME / "plugin"
 
     def version_key(p: Path):  # 26.11.10 is newer than 26.11.2: compare numbers, not text
@@ -1950,7 +2011,13 @@ def plugin_copy_stale(cache_root: Path, src: Path = None) -> bool:
     copies = sorted((c for c in cache_root.glob("*") if c.is_dir()), key=version_key) if cache_root.exists() else []
     if not copies:
         return True
-    dst = copies[-1]
+    return plugin_folder_stale(copies[-1], src)
+
+
+def plugin_folder_stale(folder: Path, src: Path = None) -> bool:
+    """True when the plugin folder an agent loads lacks or differs from a file of `src` (this checkout's plugin/)."""
+    import filecmp
+    src = src or DEVKIT_HOME / "plugin"
 
     def differs(a: Path, b: Path) -> bool:
         cmp = filecmp.dircmp(a, b, ignore=[".git", ".DS_Store", "__pycache__"])
@@ -1959,7 +2026,60 @@ def plugin_copy_stale(cache_root: Path, src: Path = None) -> bool:
         _, mismatch, errors = filecmp.cmpfiles(a, b, cmp.common_files, shallow=False)
         return bool(mismatch or errors) or any(differs(a / d, b / d) for d in cmp.common_dirs)
 
-    return differs(src, dst)
+    return not Path(folder).is_dir() or differs(src, Path(folder))
+
+
+def codex_plugin_copy_stale(cache_root: Path) -> bool:
+    """`dev doctor`: whether Codex's installed copy differs from the copy this checkout builds. The copy is built in
+    a temporary folder under devkit's tmp, compared and deleted: the live marketplace copy (CODEX_MARKET), which
+    Codex and other processes read, is never touched; only `dev install` replaces it."""
+    import shutil as _sh
+    import tempfile
+    core.TMP_ROOT.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(dir=core.TMP_ROOT, prefix="codex-plugin-check-"))
+    try:
+        (tmp / "plugin").mkdir()
+        _build_codex_plugin(DEVKIT_HOME / "plugin", tmp / "plugin")
+        return plugin_copy_stale(cache_root, tmp / "plugin")
+    finally:
+        _sh.rmtree(tmp, ignore_errors=True)
+
+
+def claude_plugin_folder():
+    """The folder Claude Code loads devkit's plugin from: `claude plugin list --json` gives `readFromFolder` for a
+    directory marketplace it reads in place, else `installPath`; a Claude Code without --json gives a `Read from:`
+    line in its text list. None when neither says."""
+    rc, out, _ = sh(["claude", "plugin", "list", "--json"], timeout=60)
+    try:
+        doc = json.loads(out) if rc == 0 else None
+    except ValueError:
+        doc = None
+    if isinstance(doc, list):
+        entry = next((e for e in doc if isinstance(e, dict) and e.get("id") == "devkit@firefly-devkit"), {})
+        where = entry.get("readFromFolder") or entry.get("installPath")
+        return Path(where) if isinstance(where, str) and where else None
+    rc, text, _ = sh(["claude", "plugin", "list"], timeout=60)
+    block = next((b for b in re.split(r"\n\s*(?=❯ )", text or "") if b.strip().strip("❯ ").startswith(
+        "devkit@firefly-devkit")), "") if rc == 0 else ""
+    m = re.search(r"^\s*Read from:\s*(\S.*?)\s*$", block, re.M)
+    return Path(os.path.expanduser(m.group(1))) if m else None
+
+
+def devkit_plugin_copy_check(agent_name: str) -> tuple:
+    """`dev doctor`'s row for one agent's copy of the devkit plugin against this checkout's: for Claude Code, the
+    folder it reads (claude_plugin_folder, else its cache); for Codex, its cache against a copy built aside."""
+    fix = f"dev install --only {agent_name.lower()}"
+    if agent_name == "Codex":
+        stale = codex_plugin_copy_stale(CODEX_HOME / "plugins" / "cache" / "firefly-devkit" / "devkit")
+        where = ""
+    else:
+        folder = claude_plugin_folder()
+        stale = plugin_folder_stale(folder) if folder else \
+            plugin_copy_stale(CLAUDE_HOME / "plugins" / "cache" / "firefly-devkit" / "devkit")
+        where = f" ({tilde(folder)}, the folder Claude Code reads)" if folder else ""
+    return (agent_name, "devkit plugin copy is current", not stale,
+            f"matches plugin/ in this checkout{where}" if not stale else
+            f"older than this checkout (skills or agents missing){where}", fix)
 
 
 def setup_codex():
@@ -1986,14 +2106,25 @@ def setup_codex():
         if not row:
             rc, out, err = sh(["codex", "plugin", "marketplace", "add", src], timeout=180)
             done(f"marketplace {name} added") if rc == 0 else fail(f"marketplace {name}: {(err or out)[-200:]}")
-    _, listed, _ = sh(["codex", "plugin", "list"], timeout=120)
+    ext.forget_codex_plugin_reads()  # the marketplaces above may have changed what Codex lists
+    read = codex_plugins_read("codex")
+    states = _codex_states(plugins["plugins"], read)
+    skipped = {}
     for p in plugins["plugins"]:
-        line = next((ln for ln in listed.splitlines() if ln.startswith(p + " ")), "")
-        current = p.endswith("@firefly-devkit") and core.VERSION in line
-        if "installed, enabled" in line and (current or not p.endswith("@firefly-devkit")):
+        state, why = states[p]
+        own = read["own"] if not read["own"].problem else read["full"]
+        current = (own.plugins.get(p) or {}).get("version") == core.VERSION  # this exact version, not a part of one
+        if state == "enabled" and (current or not p.endswith("@" + CODEX_DEVKIT_MARKET)):
+            continue
+        if state in ("unchecked", "withdrawn"):  # nothing to add, or no answer to add it by: say so
+            skipped.setdefault(why, []).append(p)
             continue
         rc, out, err = sh(["codex", "plugin", "add", p], timeout=300)
         done(f"installed {p}") if rc == 0 else fail(f"{p}: {(err or out)[-200:]}")
+        ext.forget_codex_plugin_reads()
+    for why, ids in skipped.items():
+        note(f"not added ({why}): {', '.join(ids)}" + (" — dev ext remove takes each out of your set"
+                                                          if why == ext.WITHDRAWN else ""))
     cache = CODEX_HOME / "plugins" / "cache" / "firefly-devkit" / "devkit"
     if "devkit@firefly-devkit" in plugins["plugins"] and plugin_copy_stale(cache, codex_root / "plugin"):
         sh(["codex", "plugin", "marketplace", "upgrade", "firefly-devkit"], timeout=180)
@@ -2004,7 +2135,7 @@ def setup_codex():
         else:
             n = len(list((DEVKIT_HOME / "plugin" / "commands").glob("*.md")))
             done(f"devkit plugin reinstalled from this checkout (skills, and {n} commands as skills)")
-    done(f"{len(plugins['plugins'])} plugins installed and enabled")
+    done(f"{len(plugins['plugins']) - sum(map(len, skipped.values()))} plugins installed and enabled")
     _extensions("codex")
 
 
@@ -2529,8 +2660,8 @@ def setup_desktop():
     from . import desktop
     st = desktop.status()
     if st.get("installed") and st.get("current"):
-        done(f"devkit {st.get('installed_version')} installed" + ("" if st.get("enabled") is not False else
-                                                                  " but turned off: Settings → Extensions → devkit"))
+        done(f"devkit {desktop_version_text(st)} installed" + ("" if st.get("enabled") is not False else
+                                                               " but turned off: Settings → Extensions → devkit"))
         return
     try:
         rep = desktop.pack(validate=False, say=lambda *_: None)
@@ -2545,7 +2676,7 @@ def setup_desktop():
         return
     sh(["open", "-a", "Claude", bundle], timeout=30)
     done(f"opened {tilde(bundle)} in Claude Desktop: click Install"
-         + (f" (replaces {st.get('installed_version')})" if st.get("installed") else ""))
+         + (f" (replaces {desktop_version_text(st)})" if st.get("installed") else ""))
 
 
 # --------------------------------------------------------------------------- the prompt segment
@@ -3406,7 +3537,7 @@ def doctor() -> int:
                 check(*codex_mcp_check(set((cfg.get("mcp_servers") or {}).keys())))
         except CodexError as e:
             check("Codex", "app-server", False, str(e), "codex doctor")
-        _, listed, _ = sh(["codex", "plugin", "list"], timeout=120)
+        listed = codex_plugins_read("codex")  # the PATH binary first: the app's binary then reads a warm catalog
         check(*codex_plugin_check(listed))
         check(*impeccable_codex_check(listed))
 
@@ -3484,14 +3615,9 @@ def doctor() -> int:
           canary.summary_line(7), "`dev canary` lists deviations; check ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md")
     st = os.statvfs(str(HOME))
     free_gb = st.f_bavail * st.f_frsize / 1024 ** 3
-    for agent_name, home in (("Claude", CLAUDE_HOME), ("Codex", CODEX_HOME)):
-        if not agent_on(agent_name.lower()):
-            continue
-        src_ = (build_codex_plugin() / "plugin") if agent_name == "Codex" else None
-        stale = plugin_copy_stale(home / "plugins" / "cache" / "firefly-devkit" / "devkit", src_)
-        check(agent_name, "devkit plugin copy is current", not stale,
-              "matches plugin/ in this checkout" if not stale else "older than this checkout (skills or agents missing)",
-              f"dev install --only {agent_name.lower()}")
+    for agent_name in ("Claude", "Codex"):
+        if agent_on(agent_name.lower()):
+            check(*devkit_plugin_copy_check(agent_name))
     from . import toolchain
     for key in toolchain.selected():
         if key not in toolchain.ALL:
