@@ -1456,11 +1456,77 @@ class AgentOffTests(unittest.TestCase):
                     mock.patch.object(wizard, "missing_packages", lambda groups: seen.update(groups=set(groups)) or
                                       ["x"]), \
                     mock.patch.object(wizard, "install_packages", lambda *a, **k: seen.update(k) or 0), \
+                    mock.patch.object(setup, "ensure_pinned_chromium", lambda groups: None), \
                     mock.patch("devkit.toolchain.postinstall", lambda keys: []), \
                     mock.patch("devkit.toolchain.groups", lambda *a: []), mock.patch("sys.stdout", io.StringIO()):
                 setup.setup_tools()
             self.assertEqual("codex" in seen["groups"], on)
             self.assertEqual(seen["with_codex"], on)
+
+
+class PinnedChromiumTests(unittest.TestCase):
+    """The Chromium the installed @playwright/cli starts for `dev visual`: npm installs the pinned CLI with
+    --ignore-scripts, so no Chromium comes with it, and a pin that moves to a new Playwright needs a new revision. The
+    tools step downloads it when its folder is missing. A stand-in plays playwright-cli: nothing is downloaded."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.root, self.browsers = base / "node_modules", base / "ms-playwright"
+        pw = self.root / "@playwright" / "cli" / "node_modules" / "playwright-core"
+        pw.mkdir(parents=True)
+        (pw / "browsers.json").write_text(json.dumps({"browsers": [
+            {"name": "chromium", "revision": "1255", "installByDefault": True},
+            {"name": "chromium-headless-shell", "revision": "1255", "installByDefault": True},
+            {"name": "firefox", "revision": "1578", "installByDefault": True}]}))
+        self.calls = []
+
+    def tools_step(self, download_rc=0, downloads=True, auto=True, stacks=("node",), cli_installed=True):
+        def sh(argv, timeout=None, **kw):
+            self.calls.append(list(argv))
+            if downloads and list(argv) == ["playwright-cli", "install-browser", "chromium"]:
+                (self.browsers / "chromium-1255").mkdir(parents=True)
+            return (download_rc, "", "" if download_rc == 0 else "Error: download failed: ECONNRESET")
+        out = io.StringIO()
+        cfg = core.deep_merge(core.DEFAULTS, {"stacks": list(stacks), "frameworks": [], "hosts": [], "clouds": [],
+                                              "agents": {"claude": False, "codex": False}, "packages": {"auto": auto}})
+        with mock.patch.dict(core.CFG, cfg, clear=True), \
+                mock.patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": str(self.browsers)}), \
+                mock.patch.object(setup, "sh", sh), \
+                mock.patch.object(core, "have", lambda t: t != "playwright-cli" or cli_installed), \
+                mock.patch.object(wizard, "missing_packages", lambda groups: []), \
+                mock.patch.object(wizard, "missing_npm_packages", lambda groups: []), \
+                mock.patch.object(wizard, "_npm_folder", lambda: self.root), \
+                mock.patch("devkit.toolchain.postinstall", lambda keys: []), contextlib.redirect_stdout(out):
+            setup.setup_tools()
+        return out.getvalue()
+
+    def test_the_tools_step_downloads_the_chromium_of_the_installed_cli_only_for_stacks_that_have_it(self):
+        out = self.tools_step(stacks=("python",))  # no @playwright/cli in its groups: left alone
+        self.assertEqual((self.calls, "Chromium" in out), ([], False))
+        out = self.tools_step()
+        self.assertEqual(self.calls, [["playwright-cli", "install-browser", "chromium"]])
+        self.assertTrue((self.browsers / "chromium-1255").is_dir())
+        self.assertIn("Chromium 1255 for @playwright/cli downloaded", out)
+
+    def test_a_chromium_already_in_place_downloads_nothing(self):
+        (self.browsers / "chromium-1255").mkdir(parents=True)
+        out = self.tools_step()
+        self.assertEqual(self.calls, [])
+        self.assertIn("Chromium 1255 for @playwright/cli is in place", out)
+
+    def test_a_failed_download_says_why_and_the_command_that_gets_it(self):
+        out = self.tools_step(download_rc=1, downloads=False)
+        self.assertIn("Chromium 1255 for @playwright/cli did not download: Error: download failed: ECONNRESET", out)
+        self.assertIn("playwright-cli install-browser chromium", out)
+        self.assertFalse((self.browsers / "chromium-1255").exists())
+
+    def test_with_packages_auto_off_it_names_the_command_and_downloads_nothing(self):
+        out = self.tools_step(auto=False)
+        self.assertEqual(self.calls, [])
+        self.assertIn("Chromium 1255 for @playwright/cli is missing (packages.auto is off): "
+                      "playwright-cli install-browser chromium", out)
 
 
 # --------------------------------------------------------------------------- without a terminal, and --yes

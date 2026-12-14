@@ -2874,6 +2874,66 @@ def setup_tools():
     if (CFG.get("packages") or {}).get("auto", True):
         for line in toolchain.postinstall(toolchain.selected()):
             done(line)
+    ensure_pinned_chromium(groups)
+
+
+CHROMIUM_FIX = "playwright-cli install-browser chromium"
+CHROMIUM_TIMEOUT = 900  # seconds the download of Chromium (about 180 MB, with its headless shell) may take
+
+
+def pinned_chromium(root: Path):
+    """(revision, folder) of the Chromium that the @playwright/cli in npm's global folder `root` starts: the revision
+    its playwright-core names in browsers.json (Node finds playwright-core inside the CLI first, then beside it), and
+    the folder Playwright keeps that revision in, chromium-<revision> under PLAYWRIGHT_BROWSERS_PATH (0: inside
+    playwright-core), else ~/Library/Caches/ms-playwright. None when the CLI or its Chromium is not there."""
+    for pw in (root / "@playwright" / "cli" / "node_modules" / "playwright-core", root / "playwright-core"):
+        data = read_json(pw / "browsers.json", None)
+        if isinstance(data, dict):
+            break
+    else:
+        return None
+    rev = next((str(b.get("revision") or "") for b in data.get("browsers") or []
+                if isinstance(b, dict) and b.get("name") == "chromium"), "")
+    if not re.fullmatch(r"\d+", rev):
+        return None
+    where = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or ""
+    cache = pw / ".local-browsers" if where == "0" else Path(where) if where else \
+        HOME / "Library" / "Caches" / "ms-playwright"
+    return rev, cache / f"chromium-{rev}"
+
+
+def ensure_pinned_chromium(groups) -> None:
+    """The tools step's Chromium for `dev visual`: the pinned @playwright/cli installs with --ignore-scripts, so npm
+    downloads no browser, and a pin that moves to a new Playwright needs a new Chromium revision. When the groups have
+    the CLI and its revision's folder is missing, `playwright-cli install-browser chromium` downloads it (with
+    packages.auto off, the step names that command instead). Nothing happens for groups without the CLI, or when it is
+    not installed: the packages step reports that."""
+    from . import wizard
+    if "@playwright/cli" not in wizard._npm_names(wizard._npm_globals(groups)):
+        return
+    root = wizard._npm_folder()
+    found = pinned_chromium(root) if root else None
+    if not found:
+        return
+    rev, folder = found
+    what = f"Chromium {rev} for @playwright/cli"
+    if folder.is_dir():
+        done(f"{what} is in place ({tilde(folder)})")
+        return
+    if not (CFG.get("packages") or {}).get("auto", True):
+        note(f"{what} is missing (packages.auto is off): {CHROMIUM_FIX}")
+        return
+    if not core.have("playwright-cli"):
+        fail(f"{what} is missing and playwright-cli is not on PATH: dev install --only tools, then {CHROMIUM_FIX}")
+        return
+    print(f"  {ui.ARROW} {what}: downloading (about 180 MB)")
+    rc, out, err = sh(["playwright-cli", "install-browser", "chromium"], timeout=CHROMIUM_TIMEOUT)
+    if rc == 0 and folder.is_dir():
+        done(f"{what} downloaded to {tilde(folder)}")
+        return
+    why = next((ln.strip() for ln in reversed((err or out or "").splitlines()) if ln.strip()),
+               f"exit code {rc}, and {tilde(folder)} is still missing")
+    fail(f"{what} did not download: {why[:160]}; run {CHROMIUM_FIX}")
 
 
 def setup_docker():
