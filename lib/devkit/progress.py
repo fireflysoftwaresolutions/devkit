@@ -5014,8 +5014,9 @@ def begin(which, cwd: str | None = None, now: float | None = None, from_agent: s
     """Mark a step as started now (parallel work the main agent does itself). The run remembers it (`begun`), so the
     tech lead's next `dev progress step` without --step closes that step or nothing (_refuse_other_than_begun).
     Refused for a step already done or skipped: there is nothing to begin, and the refusal says how to add evidence
-    to it or reopen it. A member's blocked step goes back as an answer returns it (coord.unblock): to its lane when
-    that lane is free, else first in that lane's or its member's queue, so a lane never runs it beside another."""
+    to it or reopen it; refused for a step blocked on a decision that still waits for the developer, with the commands
+    that answer or withdraw it. A member's blocked step goes back as an answer returns it (coord.unblock): to its lane
+    when that lane is free, else first in that lane's or its member's queue, so a lane never runs it beside another."""
     _main_only(from_agent, "starts the plan's steps", cwd)
     now = now or time.time()
     agent, sid = current_session(cwd)
@@ -5034,6 +5035,12 @@ def begin(which, cwd: str | None = None, now: float | None = None, from_agent: s
                             f"{'that is' if len(waiting) == 1 else 'they are'} done. If the order really changed, "
                             f"skip what it waits for: dev progress skip \"{waiting[0]}\" --why \"…\"")
         old, owner = s.get("state"), s.get("owner") or "main"
+        asked = next((d for d in pending_decisions(run) if old == "blocked" and d.get("id") == s.get("waiting")), None)
+        if asked:  # begun, it would run while the developer is still asked, and their answer would come too late
+            raise StepError(f"step “{s['name']}” waits for decision {asked['id']} ({asked['question'][:80]}), "
+                            f"which still waits for the developer, so devkit began nothing. Record their answer, which "
+                            f"gives the step back to its lane: dev crew decide {asked['id']} \"<answer>\"; or close "
+                            f"the decision if it no longer matters: dev crew withdraw {asked['id']} --why \"…\"")
         if old == "blocked" and owner != "main":
             lane = (run.get("agents") or {}).get(owner)
             live = isinstance(lane, dict) and lane.get("state") == "running"

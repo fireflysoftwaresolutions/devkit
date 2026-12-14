@@ -152,6 +152,23 @@ class EndedLaneTests(Lanes):
         self.sound()
 
 
+class BeginTests(Lanes):
+    def test_begin_refuses_a_step_that_waits_for_a_pending_decision_and_names_decide_and_withdraw(self):
+        # begin ran the step while its decision stayed pending: the developer was still asked
+        pg.start("Export", plan=["api=30m"], now=self.m(0), mode="guided")
+        pg.assign("api", "Tank", scope="api/**", why="test", now=self.m(0))
+        launch("a_tank", "devkit:tank", "Tank: api", at=self.m(1))
+        d = pg.crew_decision("CSV or JSON?", options="A: csv | B: json", recommend="A", from_agent="a_tank",
+                             now=self.m(5))
+        self.assertEqual(self.held("api"), ("a_tank", "blocked"))
+        rc, out, err = progress_cli_out("begin", "api")
+        self.assertEqual(rc, 2, out)
+        self.assertIn(f"dev crew decide {d['id']}", err)
+        self.assertIn(f"dev crew withdraw {d['id']} --why", err)
+        self.assertEqual((self.held("api"), [x["state"] for x in self.run_()["decisions"]]),
+                         (("a_tank", "blocked"), ["pending"]))
+
+
 class FollowUpTests(Lanes):
     def test_a_step_given_to_its_member_after_a_follow_up_launch_goes_to_that_free_lane(self):
         # the follow-up of a done step took no step given to its member afterwards, which waited for another launch
