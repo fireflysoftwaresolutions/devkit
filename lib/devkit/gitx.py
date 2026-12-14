@@ -1065,7 +1065,7 @@ def branch_rows(c, offline=False, prs=None) -> list:
     return rows
 
 
-def _clean_reason(c, r, default, prs=None, named=()):
+def _clean_reason(c, r, default, prs=None, named=None):
     """(why branch `r` may be deleted, None, True) or (None, why it is kept, merged). Merged is the merge test of
     `dev branch prune` (branches.merge_test): its tip is in the base, its merged pull request from this repository had
     its tip, or every commit has an equivalent in the base. prs: the repository's pull requests (None: no PR test).
@@ -1076,8 +1076,8 @@ def _clean_reason(c, r, default, prs=None, named=()):
         return None, "current branch", m["merged"]
     if r["name"] in (default,) or r["name"] in gitrules.PERMANENT_BRANCHES:
         return None, "permanent branch", m["merged"]
-    if r["name"] in named:
-        return None, "a long-lived branch of the delivery policy", m["merged"]
+    if r["name"] in (named or {}):
+        return None, branches.policy_reason(named[r["name"]]), m["merged"]
     if r["worktree"]:
         return None, f"checked out in {core.tilde(r['worktree'])}", m["merged"]
     if m["merged"]:
@@ -4795,14 +4795,17 @@ def _pr_merge(c, a) -> int:
     done, out, err = gh_do(args, c, timeout=180)
     if not done:
         return fail(f"gh pr merge failed: {err}")
-    if not auto:
-        return _merged(c, a, p, method, lasting or _remote_after_merge(c, p.get("headRefName")), lasting=bool(lasting))
+    if not auto:  # with --keep-branch, nothing is said of the remote branch: origin is not asked
+        return _merged(c, a, p, method, lasting or ("" if a.keep_branch else
+                                                    _remote_after_merge(c, p.get("headRefName"))),
+                       lasting=bool(lasting))
     # gh merges at once a PR that nothing holds any more (the required checks passed meanwhile): what GitHub did
     now, err = gh_json(["pr", "view", str(n), "-R", c.slug, "--json", "state,autoMergeRequest"], c)
     state = (now or {}).get("state") if isinstance(now, dict) else None
     if state == "MERGED":
         return _merged(c, a, p, method, lasting or (
-            _remote_after_merge(c, p.get("headRefName")) if repo.get("deleteBranchOnMerge") else
+            "" if a.keep_branch else
+            _remote_after_merge(c, p.get("headRefName"), settle=True) if repo.get("deleteBranchOnMerge") else
             "remote branch kept (the repository does not delete merged branches: dev branch prune --apply)"),
             lasting=bool(lasting))
     if state == "OPEN" and now.get("autoMergeRequest"):
@@ -4816,13 +4819,26 @@ def _pr_merge(c, a) -> int:
                 f"it merged or waits")
 
 
-def _remote_after_merge(c, head: str) -> str:
+REMOTE_SETTLE = 3  # seconds GitHub gets to delete the branch of a PR an auto-merge merged, before devkit looks again
+
+
+def _remote_after_merge(c, head: str, settle: bool = False) -> str:
     """What happened to a merged PR's branch on origin, as origin shows it now: deleted only once it is gone (branch
-    protection keeps a branch that gh was asked to delete)."""
-    rc, out, _ = core.git(c.top, "ls-remote", "--heads", "origin", f"refs/heads/{head}", timeout=60)
-    if rc != 0:
+    protection keeps a branch that gh was asked to delete). `settle`: GitHub deleted it itself after an auto-merge, a
+    moment after the merge, so a branch still there is looked up once more after REMOTE_SETTLE seconds, and one that
+    is still there then is not deleted yet."""
+    def there():
+        rc, out, _ = core.git(c.top, "ls-remote", "--heads", "origin", f"refs/heads/{head}", timeout=60)
+        return None if rc != 0 else bool(out.strip())
+    found = there()
+    if found and settle:
+        SLEEP(REMOTE_SETTLE)
+        found = there()
+        if found:
+            return "remote branch not deleted yet (GitHub deletes it soon after the merge: dev branch prune lists it)"
+    if found is None:
         return "remote branch not checked (origin could not be read: dev branch prune lists it)"
-    if out.strip():
+    if found:
         return "remote branch kept on GitHub (a branch protection rule can keep it: dev branch prune lists it)"
     return "remote branch deleted"
 

@@ -1437,19 +1437,31 @@ def _permanent() -> set:
     return set(gitrules.PERMANENT_BRANCHES)
 
 
-_BRANCH_WORD = re.compile(r"[A-Za-z0-9][\w./-]*")
+_FLOW_STEP = re.compile(r"\s*(?:→|->|,|;)\s*")  # what separates the steps of a branch model or a release flow
+_STEP_NAME = re.compile(r"`?([A-Za-z0-9][\w./-]*)`?")  # a step that is one name and nothing else
+_BACKTICKED = re.compile(r"`([A-Za-z0-9][\w./-]*)`")
 
 
-def policy_branches(top) -> set:
-    """The branch names the project's recorded delivery policy names in its branch model and release flow (a staging
-    branch in `feat/* → staging → main`); a name is any word there, so only an exact branch name ever matches."""
+def policy_branches(top) -> dict:
+    """branch -> the field of the project's delivery policy that names it as a long-lived branch: its branch model or
+    release flow names it as a whole step (between arrows, commas and semicolons: staging in `feat/* → staging →
+    main`) or in backticks, and a branch of that name exists here or on origin. A flow is prose, so its other words
+    name no branch: devkit's own `… → tag on main → GitHub release (dev release)` names none."""
     from . import gitx
     policy = gitx.delivery_policy(top)
-    words = set()
+    named = {}
     for key in ("branch_model", "release_flow"):
-        if isinstance(policy.get(key), str):
-            words |= {w.rstrip("./-") for w in _BRANCH_WORD.findall(policy[key])}
-    return words
+        text = policy.get(key)
+        if not isinstance(text, str):
+            continue
+        steps = [m.group(1) for m in (_STEP_NAME.fullmatch(s) for s in _FLOW_STEP.split(text.strip())) if m]
+        for name in steps + _BACKTICKED.findall(text):
+            named.setdefault(name.rstrip("./-"), key)
+    if not named:
+        return {}
+    refs = core.gitout(top, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads", "refs/remotes/origin")
+    have = {r[len("origin/"):] if r.startswith("origin/") else r for r in refs.splitlines()}
+    return {name: key for name, key in named.items() if name in have}
 
 
 def long_lived(top, name: str, default: str, named=None) -> str:
@@ -1462,9 +1474,13 @@ def long_lived(top, name: str, default: str, named=None) -> str:
         return "the default branch"
     if name in _permanent():
         return "a permanent branch"
-    if name in (policy_branches(top) if named is None else named):
-        return "a long-lived branch of the delivery policy"
-    return ""
+    field = (policy_branches(top) if named is None else named).get(name)
+    return policy_reason(field) if field else ""
+
+
+def policy_reason(field: str) -> str:
+    """Why a branch the delivery policy names stays: the field to read, or change, in `dev delivery`."""
+    return f"a long-lived branch the delivery policy's {field} names"
 
 
 def _record(plan: dict, r: dict, what: str, outcome: str = "ok", error: str = "") -> None:
