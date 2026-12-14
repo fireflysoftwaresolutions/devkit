@@ -4576,15 +4576,58 @@ def _config_validate() -> int:
     return 1 if errors else 0
 
 
+def _validator_findings(report: dict, plugin: Path) -> tuple:
+    """The errors and warnings of `claude plugin validate --json` -> (errors, warnings), each "<file> <field>: <message>"
+    with the file relative to the plugin."""
+    found = {"errors": [], "warnings": []}
+    for part in [report.get("manifest")] + list(report.get("contents") or []):
+        if not isinstance(part, dict):
+            continue
+        where = str(part.get("file") or "")
+        with contextlib.suppress(ValueError, OSError):
+            where = Path(where).resolve().relative_to(plugin.resolve()).as_posix()
+        for kind, items in found.items():
+            for f in part.get(kind) or []:
+                if isinstance(f, dict):
+                    label = " ".join(str(x) for x in (where, f.get("path")) if x)
+                    items.append(f"{label}: {f.get('message') or ''}" if label else str(f.get("message") or ""))
+    return found["errors"], found["warnings"]
+
+
+def claude_validate(plugin: Path) -> tuple:
+    """Claude Code's validator on `plugin` -> (ok, detail). --strict fails on the warnings the runtime tolerates (an
+    unknown field, missing metadata) and --json lists them; the detail names the first three. A Claude Code older
+    than --strict refuses it as an unknown option: the plain validation runs then, and the detail says that warnings
+    were not checked."""
+    rc, o, e = core.sh(["claude", "plugin", "validate", "--strict", "--json", str(plugin)], timeout=120)
+    try:
+        report = json.loads(o)
+    except ValueError:
+        report = None
+    if isinstance(report, dict):
+        errors, warnings = _validator_findings(report, plugin)
+        if rc == 0 and report.get("success") is True:
+            return True, "validation passed with --strict"
+        counts = [f"{len(x)} {word}{'s' if len(x) != 1 else ''}" for x, word in ((errors, "error"),
+                                                                                  (warnings, "warning")) if x]
+        shown = errors + warnings
+        more = f" (+{len(shown) - 3} more: claude plugin validate --strict {tilde(plugin)})" if len(shown) > 3 else ""
+        return False, (", ".join(counts) + ": " + "; ".join(shown[:3]) + more if shown
+                       else f"validation failed (exit {rc}): claude plugin validate --strict {tilde(plugin)}")
+    if rc != 0 and re.search(r"unknown option", o + e, re.I):
+        rc, o, e = core.sh(["claude", "plugin", "validate", str(plugin)], timeout=120)
+        if rc == 0 and "Validation passed" in o + e:
+            return True, "validation passed; this Claude Code has no --strict, so warnings were not checked"
+    return False, ((o + "\n" + e).strip().splitlines() or [f"failed (exit {rc})"])[-1]
+
+
 def plugin_checks(agents=None):
     """Validate the devkit plugin with Claude Code's validator and Codex's own manifest parser. -> [(name, ok, detail)]"""
     root = core.DEVKIT_HOME
     out = []
     agents = ("claude", "codex") if agents is None else agents
     if "claude" in agents and core.have("claude"):
-        rc, o, e = core.sh(["claude", "plugin", "validate", str(root / "plugin")], timeout=120)
-        out.append(("Claude Code validator", rc == 0 and "Validation passed" in o + e,
-                    "validation passed" if rc == 0 else (o + e).strip().splitlines()[-1:] or ["failed"]))
+        out.append(("Claude Code validator", *claude_validate(root / "plugin")))
     if "codex" in agents and core.have("codex"):
         from .codexrpc import CodexError, CodexRPC
         try:
