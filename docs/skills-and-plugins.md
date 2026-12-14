@@ -330,7 +330,9 @@ fix that path's owner or permissions, or move away a folder that sits where the 
 
 Claude Code and Codex sessions set `IMPECCABLE_NO_UPDATE_CHECK=1`, so the engine does not check the network for a
 newer version (devkit moves impeccable by its pinned commit instead, below), `IMPECCABLE_NO_TELEMETRY=1`, so it sends
-no telemetry, and `IMPECCABLE_NO_SWITCH_SYNC=1`, so it does not sync its switches with its account service.
+no telemetry, and `IMPECCABLE_NO_SWITCH_SYNC=1`, so it does not sync its switches with its account service. They leave
+`IMPECCABLE_HOOK_DISABLED` out: the engine's `hook` verb reads it as an order to skip the hooks already wired, so it
+would silence hooks you wired yourself. `dev impeccable` sets it for its own runs (below).
 
 #### How `dev impeccable` runs the engine
 

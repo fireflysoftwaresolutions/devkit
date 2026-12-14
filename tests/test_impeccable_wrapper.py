@@ -272,5 +272,18 @@ class AnyCallerTests(WrapperCase):
         self.assertEqual((rc, argv), (0, ["surface-brief", "read", away]), err)
 
 
+
+class SessionEnvironmentTests(unittest.TestCase):
+    # Claude Code and Codex sessions run the skill's launcher outside dev impeccable. Their environment turns switch
+    # sync off, and leaves IMPECCABLE_HOOK_DISABLED out: the engine's `hook` verb reads it as "skip the hooks already
+    # wired", so it would silence the hooks a developer wired on purpose.
+    def test_both_agents_sessions_turn_switch_sync_off_and_keep_wired_hooks_running(self):
+        claude = setup.load_conf("claude/settings.json")["env"]
+        codex = setup.load_conf("codex/config.json")["upsert"]["shell_environment_policy"]["set"]
+        for name, env in (("claude", claude), ("codex", codex)):
+            with self.subTest(name):
+                self.assertEqual(env.get("IMPECCABLE_NO_SWITCH_SYNC"), "1")
+                self.assertNotIn("IMPECCABLE_HOOK_DISABLED", env)
+
 if __name__ == "__main__":
     unittest.main()
