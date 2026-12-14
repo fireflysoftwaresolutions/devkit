@@ -63,5 +63,37 @@ class IdleRunTests(unittest.TestCase):
         self.assertEqual(seen, [])  # its modification time already says it is not live
 
 
+class _Counted(list):
+    # a plan that counts the passes over it
+    passes = 0
+
+    def __iter__(self):
+        type(self).passes += 1
+        return super().__iter__()
+
+
+class MootIndexTests(unittest.TestCase):
+    # a long run: 40 ended lanes, each with 15 questions to the tech lead, and 60 steps, a few of them still open
+    def run_(self):
+        agents = {f"a{i}": {"state": "done" if i % 4 else "running"} for i in range(40)}
+        plan = [{"name": f"s{j}", "owner": f"a{j % 40}", "state": "running" if j % 9 == 0 else "done"}
+                for j in range(60)]
+        msgs = [{"id": f"M{n}", "to": "main", "from": f"a{n % 40}", "kind": "question", "text": "?"}
+                for n in range(600)]
+        return {"agent": "claude", "agents": agents, "plan": plan, "messages": msgs}
+
+    def test_open_questions_read_the_plan_once_with_the_same_answer(self):
+        run = self.run_()
+        # by hand: a question waits while its lane runs, or its lane has ended but owns a running step
+        owners = {s["owner"] for s in run["plan"] if s["state"] == "running"}
+        expected = [m["id"] for m in run["messages"]
+                    if run["agents"][m["from"]]["state"] == "running" or m["from"] in owners]
+        _Counted.passes = 0
+        run["plan"] = _Counted(run["plan"])
+        got = [m["id"] for m in pg._open_questions(run)]
+        self.assertEqual(got, expected)
+        self.assertLessEqual(_Counted.passes, 2)  # one pass to index the steps, not one per question
+
+
 if __name__ == "__main__":
     unittest.main()

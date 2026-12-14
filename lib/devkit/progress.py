@@ -3605,7 +3605,23 @@ def _unanswered(run) -> list:
 
 def _open_questions(run) -> list:
     """The unanswered questions of `run` that someone still waits on: never a moot one (is_moot_message)."""
-    return [m for m in _unanswered(run) if not is_moot_message(run, m)]
+    index = _moot_index(run)
+    return [m for m in _unanswered(run) if not _moot(run, m, index)]
+
+
+def _moot_index(run) -> tuple:
+    """What the moot check needs of the plan, read in one pass for all the questions of a run: (the owners of a step
+    still open, the names of the steps still open). Open is running or blocked; on Codex, any step not done, as its
+    pending and unverified work stays actionable."""
+    codex = (run or {}).get("agent") == "codex"
+    owners, names = set(), set()
+    for s in (run or {}).get("plan") or []:
+        if isinstance(s, dict) and (s.get("state") not in DONE if codex else s.get("state") in ("running", "blocked")):
+            if isinstance(s.get("owner"), str):
+                owners.add(s["owner"])
+            if isinstance(s.get("name"), str):
+                names.add(s["name"])
+    return owners, names
 
 
 def is_moot_message(run, m: dict) -> bool:
@@ -3613,22 +3629,27 @@ def is_moot_message(run, m: dict) -> bool:
     lost, or closed unverified) and owns no running or blocked step. Codex also keeps questions for pending or
     unverified work actionable, including its recorded originating steps after reassignment. A moot question
     never waits or wakes and is shown as moot. A question of the tech lead's, or of an unknown lane, never is."""
+    return _moot(run, m, _moot_index(run))
+
+
+def _moot(run, m: dict, index: tuple) -> bool:
+    """is_moot_message with the plan already read (_moot_index): a loop over a run's questions reads it once."""
     if not isinstance(m, dict) or m.get("to") != "main" or not _asks(m) or m.get("answered") or m.get("closed"):
         return False
     lane = ((run or {}).get("agents") or {}).get(m.get("from") or "")
     if m.get("from") in (None, "", "main") or not isinstance(lane, dict) or \
             lane.get("state") not in ENDED_LANE + ("unverified",):
         return False
+    owners, names = index
     codex = (run or {}).get("agent") == "codex"
     steps = m.get("steps") if codex and isinstance(m.get("steps"), list) else []
-    return not any(isinstance(s, dict) and (s.get("owner") == m.get("from") or s.get("name") in steps)
-                   and (s.get("state") not in DONE if codex else s.get("state") in ("running", "blocked"))
-                   for s in (run or {}).get("plan") or [])
+    return m.get("from") not in owners and not any(isinstance(n, str) and n in names for n in steps)
 
 
 def moot_messages(run) -> list:
     """The unanswered questions to the tech lead nobody waits on any more (is_moot_message)."""
-    return [m for m in _unanswered(run) if is_moot_message(run, m)]
+    index = _moot_index(run)
+    return [m for m in _unanswered(run) if _moot(run, m, index)]
 
 
 def moot_message_reason(run, m: dict) -> str:
