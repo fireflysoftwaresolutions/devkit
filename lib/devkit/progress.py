@@ -1146,15 +1146,64 @@ def session_path(agent: str, sid: str) -> Path:
     return SESSIONS / f"{agent}-{sid}.json"
 
 
+_READ = {}  # run file -> (its signature, the message store's path and signature, the run load_run made of them)
+_READ_MAX = 8  # runs kept: a process works on its own session's run, now and then on another's
+
+
+def _signature(path):
+    """What tells one version of a file from the next: devkit replaces a record whole (a new inode), and its size
+    and modification time change with it. None when the file is missing."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def _cached(p):
+    """The run load_run made of `p` and its message store, while neither file changed since; else None."""
+    hit = _READ.get(str(p))
+    if hit is None or _signature(p) != hit[0] or (hit[1] is not None and _signature(hit[1]) != hit[2]):
+        return None
+    return hit[3]
+
+
 def load_run(agent: str, sid: str):
     """The session's run, or None. Inside the record's lock (a writer that will save it), a run that does not parse
-    raises state.StateBusy instead of reading as missing, so it is never written over."""
+    raises state.StateBusy instead of reading as missing, so it is never written over. A process parses an
+    unchanged run once (_READ, keyed on both files' signatures) and each call gets its own copy to change."""
     p = run_path(agent, sid)
+    kept = _cached(p)
+    if kept is not None:
+        return copy.deepcopy(kept)
+    run = _load_run(p)
+    return copy.deepcopy(run) if isinstance(run, dict) else run
+
+
+def peek_run(agent: str, sid: str):
+    """The session's run for a reader that never changes it (audit._context): the run load_run keeps, shared, with no
+    copy; None when it is missing or cannot be read."""
+    p = run_path(agent, sid)
+    kept = _cached(p)
+    if kept is not None:
+        return kept
+    try:
+        run = _load_run(p)
+    except (ValueError, OSError):
+        return None
+    return run if isinstance(run, dict) else None
+
+
+def _load_run(p):
     from . import messaging
+    sig = _signature(p)  # before the read: a file replaced meanwhile only makes the next call read again
     run = state.load_bounded(p, messaging.STORE_MAX)
     if not isinstance(run, dict):
+        _READ.pop(str(p), None)
         return run
-    canonical = state.load_bounded(_message_path(messaging.run_id(run)), messaging.STORE_MAX)
+    mpath = _message_path(messaging.run_id(run))
+    msig = _signature(mpath)
+    canonical = state.load_bounded(mpath, messaging.STORE_MAX)
     if canonical:
         if canonical.get("messaging_schema") != 2:
             raise messaging.MessageError("corrupt_state", "upgrade and restart for this messaging schema")
@@ -1163,6 +1212,9 @@ def load_run(agent: str, sid: str):
             run[field] = _merged(canonical.get(field) or [], run.get(field), field)
         for field in ("run_id", "messaging_schema"):
             run[field] = canonical.get(field)
+    if len(_READ) >= _READ_MAX:
+        _READ.clear()
+    _READ[str(p)] = (sig, mpath, msig, run)
     return run
 
 
@@ -1250,6 +1302,7 @@ def _save(run: dict, touch_session: bool = True):
     _coord_shape(run)
     _settle(run)
     p = run_path(run["agent"], run["session"])
+    _READ.pop(str(p), None)
     with state.hold(p):
         from . import messaging
         canonical = messaging.migrate(run)

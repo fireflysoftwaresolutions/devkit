@@ -174,5 +174,40 @@ class DeliveryBudgetTests(unittest.TestCase):
         self.assertEqual(self.due(), ["M1"])  # shown once more later, never lost
 
 
+class LoadOnceTests(unittest.TestCase):
+    # a run with a message in the canonical store
+    def setUp(self):
+        from test_progress import launch
+        self.state = TempState().__enter__()
+        self.addCleanup(self.state.__exit__, None, None, None)
+        pg.start("Export", plan=["api=30m"])
+        pg.assign("api", "Tank", why="the api")
+        launch("a_tank", "devkit:tank", "Tank: api")
+        pg.crew_ask("The export endpoint is done.", from_agent="a_tank", kind="notice")
+
+    def test_a_process_reads_an_unchanged_run_once_and_each_caller_gets_its_own_copy(self):
+        from devkit import audit, state
+        reads, real = [], state.load_bounded
+
+        def load_bounded(path, *a, **k):
+            reads.append(Path(path).name)
+            return real(path, *a, **k)
+        pg._READ.clear()  # a new process: nothing read yet
+        with mock.patch.object(state, "load_bounded", load_bounded):
+            first = pg.load_run("claude", "s1")
+            first["goal"] = "changed by its caller"  # a writer changes what it loaded
+            for _ in range(5):
+                again = pg.load_run("claude", "s1")
+                self.assertEqual(again["goal"], "Export")
+                audit._context()
+            self.assertEqual(len(reads), 2)  # the run file and its message store, once each
+            with pg._tx("claude", "s1"):
+                run = pg.load_run("claude", "s1")
+                run["goal"] = "Export v2"
+                pg._save(run)
+            self.assertEqual(pg.load_run("claude", "s1")["goal"], "Export v2")  # a saved run is read again
+        self.assertEqual(len(reads), 4)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2553,7 +2553,7 @@ def _context(agent_id: str = "", *, native: bool = False) -> dict:
         if codex and (not isinstance(s, dict) or s.get("agent") != agent or s.get("session") != sid):
             s = {}
         out.update(project=str(s.get("project") or ""), branch=str(s.get("branch") or ""))
-        run = _read_unchanged(progress.run_path(agent, sid), None)
+        run = progress.peek_run(agent, sid)  # the run this process already read, if unchanged
         if codex and (not isinstance(run, dict) or run.get("agent") != agent or run.get("session") != sid):
             run = None
         if isinstance(run, dict) and run.get("goal"):
