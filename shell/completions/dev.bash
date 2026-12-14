@@ -451,7 +451,7 @@ _dev_spec() {
     'ext disable') o='-h --help --agent --why --project' v='--agent=c:claude,codex --why=n' p='n' ;;
     'ext ack') o='-h --help' ;;
     'impeccable') o='-h --help' p='*n' ;;
-    'visual') c='start screen component journey section product map capture check signal pass describe marks judge finding verify compare report share ls' o='-h --help -p --project' v='-p=l:projects:-:: --project=l:projects:-::' ;;
+    'visual') c='start screen component journey section product map capture check signal pass describe marks judge finding verify compare report share scrub ls' o='-h --help -p --project' v='-p=l:projects:-:: --project=l:projects:-::' ;;
     'visual start') o='-h --help -p --project --scope --task --mode --viewport --theme --state --include' v='-p=l:projects:-:: --project=l:projects:-:: --scope=c:screen,component,journey,section,product --task=n --mode=c:operate,read,persuade,experience --viewport=n --theme=c:light,dark --state=n --include=n' p='n' ;;
     'visual screen') o='-h --help -p --project --page --state --node --viewport --theme --dpr --do --storage-state --data --clock --locale --timezone --forced-colors --contrast --vision --pages --mask --css --remote --no-check --audit' v='-p=l:projects:-:: --project=l:projects:-:: --page=n --state=n --node=n --viewport=n --theme=c:light,dark --dpr=c:1,2 --do=n --storage-state=n --data=n --clock=n --locale=n --timezone=n --contrast=c:more,no-preference --vision=c:deuteranopia,protanopia,tritanopia,achromatopsia,blurred --pages=n --mask=n --css=n --audit=n' p='n' ;;
     'visual component') o='-h --help -p --project --element --states --state-do --state --node --viewport --theme --dpr --do --storage-state --data --clock --locale --timezone --forced-colors --contrast --vision --mask --css --remote --no-check --audit' v='-p=l:projects:-:: --project=l:projects:-:: --element=n --states=n --state-do=n --state=n --node=n --viewport=n --theme=c:light,dark --dpr=c:1,2 --do=n --storage-state=n --data=n --clock=n --locale=n --timezone=n --contrast=c:more,no-preference --vision=c:deuteranopia,protanopia,tritanopia,achromatopsia,blurred --mask=n --css=n --audit=n' p='n' ;;
@@ -499,6 +499,7 @@ _dev_spec() {
     'visual compare') o='-h --help -p --project' v='-p=l:projects:-:: --project=l:projects:-::' p='n n' ;;
     'visual report') o='-h --help -p --project --md --open' v='-p=l:projects:-:: --project=l:projects:-::' p='n' ;;
     'visual share') o='-h --help -p --project' v='-p=l:projects:-:: --project=l:projects:-::' p='n' ;;
+    'visual scrub') o='-h --help -p --project --apply --all' v='-p=l:projects:-:: --project=l:projects:-::' ;;
     'visual ls') o='-h --help -p --project --json' v='-p=l:projects:-:: --project=l:projects:-::' ;;
     'doctor') o='-h --help' ;;
     'install') o='-h --help --only --version --unverified --why --skip-packages --yes -y --commit-template' v='--only=m:config,tools,cli,git,handoff,instructions,skills,claude,codex,desktop,docker,docs,launchd,prompt,shell,bugs --version=l:versions:-:: --why=n --commit-template=c:yes,no' ;;

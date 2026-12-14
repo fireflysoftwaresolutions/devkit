@@ -1,7 +1,8 @@
 # Troubleshooting
 
 This page lists where devkit keeps its logs and state, the problems people run into most, and how to reset. Start
-with `dev doctor`: every failed check prints the command that fixes it.
+with `dev doctor`: every failed check prints the command that fixes it. When a problem started after a Claude Code,
+Claude Desktop, or Codex update, compare your versions with [Where to use devkit › Host versions](surfaces.md#host-versions).
 
 ## Logs and state
 
@@ -16,7 +17,7 @@ with `dev doctor`: every failed check prints the command that fixes it.
 | `~/.local/state/devkit/flaky.jsonl` | CI re-runs with `dev run rerun --flaky` and their reasons |
 | `~/.local/state/devkit/handoff-push-failed.json` | Present while the handoff repository cannot be pushed |
 | `~/.local/state/devkit/lessons-usage.json` | How each lesson was used on this machine |
-| `~/.local/state/devkit/logs/config.log` | Settings restored by `dev config repair` and changes refused by ConfigChange |
+| `~/.local/state/devkit/logs/config.log` | Settings restored by `dev config repair` (`repaired <target> <key>: <old> -> <new>`, only for a repair that wrote), a repair that waited 120 s for another and changed nothing (`left everything unrepaired: …`), the lock turned on or off, an unlock that left the managed-settings drop-in in place (`unlock left the managed-settings drop-in: …`), and changes refused by ConfigChange |
 | `~/.local/state/devkit/canary.jsonl` | Status block results per reply: marker, format score, excerpt of misses (90 days) |
 | `~/.local/state/devkit/status/` | The latest status block per project, stored as one line |
 | `~/.local/state/devkit/sessions/` | Session records (expire after 7 days) |
@@ -422,6 +423,7 @@ change instead of taking it as the tech lead's, and records why:
 | `this call's token is in use by another shell, so it names nobody: run it again in your own call` | Another shell than the one the agent ran the call in used the token. Run the command in your own call |
 | `devkit could not verify which Codex thread runs this: run it as one plain dev command (no pipeline, script or other command around it)` | Codex asks before it runs commands, so the compound command carried no token. Run the `dev` command alone |
 | `this call's token and its lane variable or thread name different callers` | The command sets `DEVKIT_FROM_AGENT` or `CODEX_THREAD_ID` to another caller. Run it without setting them |
+| `devkit could not tell which agent process runs this call, so its token names nobody for a state change: run it again as a command of its own` | devkit found no agent process among the call's parent processes. Run the command again, alone. If every state change is refused this way in Claude Desktop's Code tab (`dev progress start`, `dev progress step`, `dev crew ask --decision`), the session runs a devkit older than 26.12.0, which could not read the app's path to Claude Code: update with `dev update`, then start a new session |
 
 Reads and waits, such as `dev crew read` and `dev watch --wait`, are not refused. `dev audit --action caller` lists
 the records ([The audit trail › Caller identity records](audit.md#caller-identity-records)). Outside Claude Code's
@@ -431,9 +433,25 @@ goes out as written and its own shell names its caller ([The crew › Who is cal
 
 ### Codex profile models are not available
 
-`dev doctor` reports "profile models available" failing when your account does not offer a profile's model. List the
-models with `codex debug models`, set `codex.profiles` in `~/.config/devkit/config.json` (see
-[Models and tokens](models-and-tokens.md#configuration-keys)), and run `dev install --only codex`.
+`dev install` writes, for `review_model` and each profile, the first model of `model_fallbacks` your account lists
+when it lacks devkit's preferred one, and says so (see
+[Models and tokens › Codex profiles](models-and-tokens.md#codex-profiles)). `dev doctor` then reports:
+
+| Row | Says | Fix |
+| --- | --- | --- |
+| `review model available` or `profile models available` | Neither the preferred model nor any of its fallbacks is on this account | List the models with `codex debug models`; set `codex.profiles` in `~/.config/devkit/config.json` (see [Models and tokens](models-and-tokens.md#configuration-keys)), and run `dev install --only codex`. For `review_model`, tell the devkit team which model `/review` should use |
+| The same rows, as a warning | `not checked: the account's model list could not be read` | Run `codex debug models`, then `dev doctor` |
+| `model you chose`, as a warning | Your own `model` is not on this account | Pick one with `/model` in Codex |
+
+### `dev doctor` cannot read Codex's plugins
+
+The Codex `plugins` row reads `codex plugin list --json`. It warns, instead of failing, when the list could not be
+read (could not read `codex plugin list`: the reason) or Codex answered without OpenAI's remote catalog
+(`not checked: remote catalog unreachable`). A cold read of the catalog can take about two minutes, so the first
+doctor run of the day waits once, for up to 180 s. Run `codex plugin list --json` to see the reason, then `dev doctor`
+again; offline, run it again once you are online. A plugin `withdrawn from OpenAI's catalog` is not missing: remove
+it from your set with the `dev ext remove` command the row prints. See
+[Skills and plugins › Codex plugins](skills-and-plugins.md#codex-plugins).
 
 ### No desktop notifications
 

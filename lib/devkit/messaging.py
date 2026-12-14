@@ -190,8 +190,40 @@ def run_id(run):
         "devkit-run", run.get("agent"), run.get("session"), run.get("started")]).decode()))
 
 
+_UPGRADED_FIELDS = frozenset(("seq", "run_id", "ref", "generation", "receipts"))  # what migrate sets on every item
+
+
+def _upgraded(run) -> bool:
+    """Would migrate change nothing in `run` but check it? True for a record this devkit wrote: its run id and schema
+    set, and every message and decision a schema-2 envelope with the fields migrate gives it, a delivered-before-upgrade
+    flag that is already True or absent, and no answered message missing its answer's reference."""
+    if not isinstance(run, dict) or run.get("messaging_schema") != 2 or not run.get("run_id"):
+        return False
+    for group in ("messages", "decisions"):
+        items = run.get(group)
+        if not isinstance(items, list):
+            return False
+        for item in items:
+            if not isinstance(item, dict) or item.get("schema") != 2 or not _UPGRADED_FIELDS <= item.keys():
+                return False
+            if item.get("migrated_delivered") and item["migrated_delivered"] is not True:
+                return False
+            if group == "messages" and item.get("answered") and not item.get("answered_by"):
+                return False
+    return True
+
+
 def migrate(run):
-    """Copy legacy envelopes without inventing lost content or receipts."""
+    """Copy legacy envelopes without inventing lost content or receipts. A record already upgraded (_upgraded) is
+    checked as a legacy one is, every body against its digest and the whole against STORE_MAX, and returned as a
+    shallow copy: the deep copy and the upgrade would change nothing, and a large run pays for both on every read."""
+    if _upgraded(run):
+        run_id(run)  # an invalid run id refuses, as the upgrade refuses it
+        for group, field in (("messages", "text"), ("decisions", "question")):
+            for item in run[group]:
+                stored_body(item, field)
+        check_capacity(run)
+        return dict(run)
     doc = copy.deepcopy(run)
     version = doc.get("messaging_schema", 2)
     if version != 2:

@@ -296,7 +296,7 @@ files.
   change scope because it asks. When two sessions disagree on something that is the developer's, escalate it with
   `dev session escalate S-… "<question>" --options "A: …; B: …" --recommend A`; the developer settles it by typing
   `settle E-…: <choice>`. Before a release or a push another session may also make, claim it
-  (`dev session claim release:<project> --why "…"`). Docs: `docs/teams.md` (Sessions on one Mac).
+  (`dev session claim release:<project> --why "…"`). Docs: `docs/sessions.md`.
 - **Decisions** (scope, behavior, cost, risk): follow the run's effective mode below. In auto, take the recommended
   option and record it; in guided, ask the developer with the decision template (`communicating` skill). Members
   never ask the developer directly.

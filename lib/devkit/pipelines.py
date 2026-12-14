@@ -1832,6 +1832,8 @@ AFFECTED_RE = _rx(r"(affected|changed-files|paths-filter|git diff[^\n]*--name-on
 SHARD_RE = _rx(r"(--shard|\s-n\s*(auto|\d+)|--numprocesses|xdist|availableParallelism|pytest-split|--splits?\b|split-tests|--maxWorkers|"
                r"-T\s*\d|--parallel\b|surefire\.parallel|forkCount|maxParallelForks|matrix\.shard|shardIndex|"
                r"CI_NODE_INDEX|BITBUCKET_PARALLEL_STEP|System\.JobPositionInPhase)")
+# a download command, whose own `--retry 3` retries the network, never a test (left out before RERUN_RE reads a job)
+_DOWNLOADS = re.compile(r"(?<![\w-])(curl|wget)(?![\w-])[^\n;&|]*")
 RERUN_RE = _rx(r"(--reruns\b|--rerun-failing|rerunFailingTestsCount|--retries[= ]\d|jest\.retryTimes|--retry \d|"
                r"nick-fields/retry|Wandalen/wretry)")
 GATE_RE = re.compile("|".join(r.pattern for r in (TEST_RE, LINT_RE, TYPECHECK_RE)), re.I | re.M)
@@ -1887,7 +1889,8 @@ class Ctx:
 
 
 def _cmd_lines(step: dict, ctx: Ctx, file: str) -> list:
-    """[(line number, text)] for each line of a step's script."""
+    """[(line number, text)] for each command line of a step's script: a line that ends in a `\\` goes on with the
+    next one, as the shell reads it, at the number of its first line."""
     run = step.get("run")
     if not run:
         return []
@@ -1897,7 +1900,15 @@ def _cmd_lines(step: dict, ctx: Ctx, file: str) -> list:
     raw = lines[rl - 1] if 0 < rl <= len(lines) else ""
     block = bool(re.search(r"[|>][-+0-9]*\s*(#.*)?$", raw.strip()))
     base = rl + 1 if block else rl
-    return [(base + k, r) for k, r in enumerate(rows)]
+    out, k = [], 0
+    while k < len(rows):
+        first, text = k, rows[k]
+        while (len(text) - len(text.rstrip("\\"))) % 2 and k + 1 < len(rows):  # an odd count escapes the newline
+            k += 1
+            text = text[:-1] + " " + rows[k].strip()
+        out.append((base + first, text))
+        k += 1
+    return out
 
 
 def _direct(job: dict) -> str:
@@ -2474,7 +2485,7 @@ def check_jobs(pl: dict, ctx: Ctx) -> list:
             out.append(finding(j, "hidden-failure", f"job `{j['name']}`: {desc} lets a failure pass unnoticed",
                                "remove it from gates; for optional work, report the result instead of hiding it",
                                line=ln, file=file))
-        if TEST_RE.search(d) and RERUN_RE.search(d):
+        if TEST_RE.search(d) and RERUN_RE.search(_DOWNLOADS.sub("", d.replace("\\\n", " "))):
             out.append(finding(j, "retry-masks-flakiness", f"job `{j['name']}` re-runs failing tests",
                                "fix or quarantine flaky tests instead (`testing` skill)", line=j["line"], file=file,
                                severity="low"))
@@ -2579,6 +2590,31 @@ _PIP_OPTS_WITH_VALUE = {"--group", "-c", "--constraint", "-i", "--index-url", "-
                         "--upgrade-strategy", "--log", "--proxy", "--retries", "--timeout", "--exists-action"}
 
 
+# npm's options that read their value from the next word (`--prefix "$dir"`); `--prefix=dir` holds it in the same one
+_NPM_OPTS_WITH_VALUE = {"--prefix", "-C", "--registry", "--cache", "--userconfig", "--globalconfig", "--loglevel",
+                        "--tag", "--workspace", "-w", "--omit", "--include", "--install-strategy", "--location",
+                        "--before", "--script-shell"}
+
+
+def _npm_packages(text: str) -> list:
+    """The packages an `npm install` names after its options, its words read as the shell reads them: neither an
+    option nor the value an option takes is a package."""
+    import shlex
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        words = text.split()
+    out, value = [], False
+    for w in words:
+        if value:
+            value = False
+        elif w.startswith("-"):
+            value = w in _NPM_OPTS_WITH_VALUE
+        else:
+            out.append(w)
+    return out
+
+
 def _row_checks(pl, j, ln, row, ctx, file) -> list:
     """One line of a script: lockfile installs, unpinned tools, swallowed failures, printed secrets."""
     out = []
@@ -2594,9 +2630,9 @@ def _row_checks(pl, j, ln, row, ctx, file) -> list:
         c = seg.strip()
         m = re.match(r"^(?:sudo\s+)?npm\s+(install|i)\b(.*)$", c)
         if m:
-            args = [a for a in m.group(2).split() if not a.startswith("-")]
+            args = _npm_packages(m.group(2))
             if re.search(r"(^|\s)(-g|--global)\b", m.group(2)):
-                bad = [a for a in args if not re.search(r"@\d", a)]
+                bad = [a for a in args if not re.search(r"@(v?\d|\$)", a)]  # a version, or one a variable holds
                 if bad:
                     add("unpinned-tool", f"`npm install -g {' '.join(bad)}` installs whatever version is newest",
                         f"pin it: `npm install -g {bad[0]}@<version>`")
@@ -4533,9 +4569,9 @@ def _stack_node(root: Path, f) -> dict:
             st["test"] = [f"{exe} vitest run{cov} --reporter=default --reporter=junit --outputFile.junit=test-results/junit.xml"]
         elif "jest" in deps and "jest-junit" in deps:
             st["test"] = [f"JEST_JUNIT_OUTPUT_DIR=test-results {exe} jest --ci --coverage --reporters=default --reporters=jest-junit"]
-        elif "node --test" in test:
-            st["test"] = ["mkdir -p test-results", f"{run} test -- --test-reporter=spec --test-reporter-destination=stdout "
-                          "--test-reporter=junit --test-reporter-destination=test-results/junit.xml"]
+        elif re.search(r"(?<!\S)node\s(?:[^;&|]*\s)?--test(?!\S)", test):  # node's test runner, options or not
+            st["test"] = _node_test_step(test, run, any(k in scripts for k in ("pretest", "posttest"))) or \
+                [f"{run} test"]
         else:
             st["test"] = [f"{run} test"]
         st["junit"] = "test-results/junit.xml" if st["test"][-1] != f"{run} test" else None
@@ -4552,6 +4588,35 @@ def _stack_node(root: Path, f) -> dict:
         st["build"] += ["mkdir -p dist", "npm pack --pack-destination dist"]
         st["artifact"] = True
     return st
+
+
+_NODE_TEST_FLAGS = ("--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit "
+                    "--test-reporter-destination=test-results/junit.xml")
+_ASSIGN_WORD = re.compile(r"[A-Za-z_]\w*=")
+
+
+def _node_test_step(script: str, run: str, hooks: bool):
+    """The commands that run a `node --test` test script with the spec reporter on stdout and a JUnit file, or None
+    when node cannot be given the reporter flags. Node reads its options only before the first file it is given: the
+    flags go after `<run> test --` when the script names no file, and right after `--test` in the script itself when
+    it does (`node --test test/*.test.js`), which then runs without npm, so not with a pretest or posttest hook, more
+    than one command, or a wrapper such as c8 that only npm puts on PATH."""
+    import shlex
+    try:
+        words = shlex.split(script)
+    except ValueError:
+        return None
+    if "--test" not in words:
+        return None
+    if not any(not w.startswith("-") for w in words[words.index("--test") + 1:]):
+        return ["mkdir -p test-results", f"{run} test -- {_NODE_TEST_FLAGS}"]
+    lead = 0
+    while lead < len(words) and _ASSIGN_WORD.match(words[lead]):
+        lead += 1
+    if hooks or re.search(r"[;&|<>`\n]|\$\(", script) or words[lead:lead + 1] != ["node"]:
+        return None
+    m = re.search(r"(?<!\S)--test(?!\S)", script)
+    return ["mkdir -p test-results", f"{script[:m.end()]} {_NODE_TEST_FLAGS}{script[m.end():]}"]
 
 
 def _stack_maven(root: Path, f) -> dict:

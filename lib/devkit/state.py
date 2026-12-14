@@ -30,8 +30,10 @@ Invariants
   path names now, so it never holds a file nobody else sees. A waiter of an older devkit copy does not check: only a
   caller whose waiters never write a missing record (create=False) deletes the lock file. The canonical message
   store (messaging-v2) keeps its lock files: its acquisition refuses a lock replaced while it waits.
-- Waits are bounded by WAIT seconds: 10 for `dev` commands, 2 in hooks (hooks.run sets HOOK_WAIT). On timeout
-  StateHeld (a StateBusy) is raised and `state.busy` is audited: the event is dropped whole, never half-applied.
+- Waits are bounded by WAIT seconds: 10 for `dev` commands, 2 in hooks (hooks.run sets HOOK_WAIT), and in a hook
+  also by the time its budget has left (budget.wait), so a hook is never killed at its time limit while it waits. On
+  timeout StateHeld (a StateBusy) is raised and `state.busy` is audited: the event is dropped whole, never
+  half-applied.
 - A record that exists but does not parse is never written over: the read is tried 3 times within about 50 ms,
   then StateBusy (`state.unreadable` in the audit).
 - create=False: a missing record stays missing (a hook that arrives after SessionEnd deleted the session never
@@ -60,10 +62,11 @@ import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from . import budget
 from .refusal import Busy
 
 WAIT = 10.0  # seconds a `dev` command waits for a record's lock; it runs under the shell tool's timeout
-HOOK_WAIT = 2.0  # seconds a hook waits; hooks.run sets WAIT to it
+HOOK_WAIT = 2.0  # seconds a hook waits; hooks.run sets WAIT to it, and its budget can shorten each wait (budget.wait)
 SAY_BUSY = True  # say on stderr that a `dev` command is waiting; hooks.run turns it off
 SKIP = object()  # update's fn returns it to write nothing
 
@@ -135,6 +138,8 @@ def _names(lock: Path, fd: int) -> bool:
 
 def _acquire(lock: Path, wait: float, what: str) -> int:
     canonical = "messaging-v2" in lock.parts
+    wait = budget.wait(wait)  # in a hook, never past its deadline: a busy lock then ends it on time
+    secs = f"{round(wait, 2):g}"
     t0 = time.monotonic()
     deadline, said = t0 + wait, False
     while True:
@@ -161,8 +166,8 @@ def _acquire(lock: Path, wait: float, what: str) -> int:
                             raise
                         now = time.monotonic()
                         if now >= deadline:
-                            _audit("state.busy", what, f"the record's lock was not free within {wait:g} s", "dropped")
-                            raise StateHeld(f"{what} is busy: another devkit process held it for {wait:g} s; try again")
+                            _audit("state.busy", what, f"the record's lock was not free within {secs} s", "dropped")
+                            raise StateHeld(f"{what} is busy: another devkit process held it for {secs} s; try again")
                         if SAY_BUSY and not said and now - t0 > 0.5:
                             print(f"devkit: {what} is busy (another devkit process is writing it); waiting…",
                                   file=sys.stderr)
@@ -183,8 +188,8 @@ def _acquire(lock: Path, wait: float, what: str) -> int:
             # one nobody else sees, so lock the file the path names now, within the same wait
             os.close(fd)
             if time.monotonic() >= deadline:
-                _audit("state.busy", what, f"the record's lock file kept changing for {wait:g} s", "dropped")
-                raise StateHeld(f"{what} is busy: its lock file kept changing for {wait:g} s; try again")
+                _audit("state.busy", what, f"the record's lock file kept changing for {secs} s", "dropped")
+                raise StateHeld(f"{what} is busy: its lock file kept changing for {secs} s; try again")
 
 
 @contextmanager

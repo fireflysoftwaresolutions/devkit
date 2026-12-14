@@ -194,12 +194,30 @@ PHP. An unselected stack's plugin is not an installation requirement. This selec
 
 Codex has no LSP plugin mechanism; its global instructions tell it to run the project's type checker and tests.
 
+`dev doctor` and `dev install` read the plugins' state from `codex plugin list --json`, never from its table text,
+once per Codex binary in a run (Codex CLI, then the ChatGPT app's copy, which then finds the catalog cache warm):
+
+1. devkit's own plugin, from its marketplace alone (`-m firefly-devkit`), which never waits for OpenAI's catalog;
+2. the whole list, for up to 180 s, because a cold read of the remote catalog can take about two minutes;
+3. the catalog with `--available`, only when a plugin devkit wants is not installed.
+
+| The row says | Means | Fix |
+| --- | --- | --- |
+| `4/4 enabled` | Every plugin of your set is installed and on | Nothing |
+| `missing: <plugin>` | Codex lacks a plugin of your set, or has it off | `dev install --only codex` |
+| could not read `codex plugin list` (a warning) | The list timed out, failed, or was not JSON; the count covers only what was read, never `0/N` | Run `codex plugin list --json` to see why, then `dev doctor` |
+| `not checked: remote catalog unreachable` (a warning) | Codex answered without OpenAI's remote catalog, such as when offline | Run `dev doctor` again when online |
+| `withdrawn from OpenAI's catalog` (a warning) | The catalog Codex reached no longer has the plugin, such as `finances` or `sites` | `dev ext remove plugin:codex:<plugin> --why "withdrawn from OpenAI's catalog"`; `dev install` no longer tries to add it |
+
+`dev doctor` builds its comparison copy of devkit's Codex marketplace in devkit's temporary folder; only
+`dev install` replaces the live copy Codex reads.
+
 ## MCP servers
 
 | Server | Claude Code | Codex | Notes |
 | --- | --- | --- | --- |
-| Chrome DevTools | user scope | yes | `chrome-devtools-mcp@1.12.0` pinned, `--no-usage-statistics --no-performance-crux`; performance, network, and accessibility debugging in a real browser; needs Google Chrome |
-| Angular CLI | when Angular applies | when Angular applies | `@angular/cli@22.2.6 mcp`: best practices, documentation search, project tools |
+| Chrome DevTools | user scope | yes | `chrome-devtools-mcp@1.16.0` pinned, `--no-usage-statistics --no-performance-crux`; performance, network, and accessibility debugging in a real browser; needs Google Chrome |
+| Angular CLI | when Angular applies | when Angular applies | `@angular/cli@22.3.1 mcp`: best practices, documentation search, project tools |
 
 Angular applies when `frameworks` includes `angular`, or when the key is absent and legacy defaults apply. An
 explicit empty list does not enable Angular. A selected agent is still required. Chrome DevTools remains browser
@@ -231,7 +249,14 @@ Optional `skills.groups` are independent: `all` selects every optional group, no
 rules still require the skills needed for the task.
 
 Fetched at install time from upstream at the pinned commits in `config/skills.json`, and linked into
-`~/.claude/skills` and `~/.agents/skills`.
+`~/.claude/skills` and `~/.agents/skills`. Each copy is built and pinned in a private folder beside the shared skills
+folder, then renamed into place, so an agent never reads a half-built copy. One skills step runs at a time on a Mac:
+`dev install`, `dev ext`, and `dev config repair` wait up to 120 s for the one running, and one that cannot get its
+turn changes nothing and says so.
+
+A skill folder that holds `.claude-plugin/` is never linked. Claude Code would load such a folder as a plugin, with
+hooks and MCP servers of its own outside devkit's catalog, so the skills step leaves it out and names its path in a
+warning.
 
 Both design skills reach both agents. Each agent's plugin brings one of them, so devkit links the other one only where
 the plugin does not: `impeccable` (pbakaus/impeccable, tag `skill-v4.8.0`, Apache-2.0) for Claude Code, and
@@ -246,19 +271,19 @@ The framework, backend, and mobile skills reach both agents, each required by it
 | `svelte-core-bestpractices` | sveltejs/ai-tools, from the Svelte team · MIT | `svelte` |
 | `dotnet-webapi` | dotnet/skills, from the .NET team · MIT | `aspnetcore` |
 | `swiftui-pro` | twostraws/SwiftUI-Agent-Skill, tag `2.0.0` and later fixes · MIT | `swiftui` |
-| `android-permissions-security`, `jetpack-compose-performance` | android/skills, from Google, tag `v1.0.23` · Apache-2.0 | `android-manifest`; the Mobile engineer's skills |
+| `android-permissions-security`, `jetpack-compose-performance` | android/skills, from Google, tag `v1.0.27` · Apache-2.0 | `android-manifest`; the Mobile engineer's skills |
 
 Five of them are Markdown only. `swiftui-pro` also ships `agents/openai.yaml`, the display name, short description,
 icons, brand color, and default prompt that Codex shows for the skill, and those two icons
 (`assets/swiftui-pro-icon.svg`, with no script in it, and `assets/swiftui-pro-icon.png`). None of the six runs code:
 not at install, not at session start, and not when the agent follows it.
 
-`modern-web-guidance` (GoogleChrome/modern-web-guidance, tag `v1.0.1`, Apache-2.0) reaches both agents too, and the
+`modern-web-guidance` (GoogleChrome/modern-web-guidance, tag `v1.0.4`, Apache-2.0) reaches both agents too, and the
 `ui` rule requires it: the Chrome team's guides to current HTML, CSS, and client-side JavaScript, Core Web Vitals,
 accessibility, security, and browser support. The agent searches them before it writes a web platform feature. Its
 searches run `npx`, with the npm package the Chrome team publishes with SLSA provenance. The upstream skill and its
 guides call `npx -y modern-web-guidance@latest`, which runs whatever npm publishes next; devkit's copy runs the version
-that `pin_npx` in `config/skills.json` names (`modern-web-guidance@1.0.1`). When the pin no longer matches the
+that `pin_npx` in `config/skills.json` names (`modern-web-guidance@1.0.4`). When the pin no longer matches the
 skill's calls, the skills step says so and installs nothing of that skill. The same guides are Markdown files in the skill's `guides/` folder, which an
 agent can read without npm.
 
@@ -339,7 +364,7 @@ unless the developer asks (see [Settings that tame the plugins](#settings-that-t
 | --- | --- | --- |
 | Agents · impeccable skill (Claude) | `~/.claude/skills/impeccable` links to devkit's copy | `dev install --only skills` |
 | Agents · impeccable engine | The engine for this platform is in place and its SHA-256 matches `engine-checksums.txt` | `dev install --only skills` |
-| Codex · impeccable plugin | `codex plugin list` shows `impeccable@openai-curated-remote` installed and enabled | `dev install --only codex` |
+| Codex · impeccable plugin | `codex plugin list --json` shows `impeccable@openai-curated-remote` installed and enabled; a list that could not be read, or a catalog that was unreachable, is a warning (see [Codex plugins](#codex-plugins)) | `dev install --only codex` |
 
 To move to a newer impeccable, change its `ref` in `config/skills.json` after review and run
 `dev install --only skills`. The step fetches the engine version that commit pins.
@@ -415,7 +440,8 @@ attribution, with the other sources.
 | `SUPERPOWERS_DISABLE_TELEMETRY=1` | agent environments, shell | Turns off its version ping |
 | `ENABLE_STOP_REVIEW=0`, `ENABLE_COMMIT_REVIEW=0` | Claude `env` | security-guidance would otherwise run an Opus review after every turn and an agent review on every commit |
 | `CLAUDE_SECURITY_SCAN_TIP=off` | Claude `env` | No scan tip in every session; run Claude Security when you want it |
-| Scanner telemetry off (Trivy, Semgrep, Syft, Grype) | Claude `env`, `dev sec scan` | No usage data or update checks leave the machine |
+| Scanner telemetry off (Trivy, Semgrep, Syft, Grype) | Claude `env`, Codex `shell_environment_policy`, shell, `dev sec scan` | No usage data or update checks leave the machine |
+| Usage statistics and update checks off for the Chrome DevTools and Angular CLI MCP servers | each server's `env` and arguments in `config/*/plugins.json` | Codex gives an MCP server no shell environment, so each server carries its own opt-outs (see [Configuration › Data that leaves your Mac](configuration.md#data-that-leaves-your-mac)) |
 | No PRODUCT.md or DESIGN.md unless asked | global instructions | impeccable creates them by default |
 | Pinned versions for MCP servers launched with `npx` | `config/*/plugins.json` | No unreviewed code on each launch |
 | Output folders of the security tools (`CLAUDE-SECURITY-*/`, `threat-model-*/`) | global git ignore | Reports never get committed by accident |
@@ -454,6 +480,7 @@ Whatever changes outside devkit anyway shows as drift: at the session start, in 
 | Drift | What it means | What to do |
 | --- | --- | --- |
 | `changed` | A vendor plugin's version, commit, or files differ from the lock, or an agent's folder for a devkit skill is not devkit's copy | Review it with `dev ext outdated <name>`; accept it with `dev install`, or `dev ext update <name> --apply` |
+| `kept-current` | A Codex plugin from OpenAI's remote catalog that Codex updated itself, such as impeccable 4.3.1 → 4.13.8. `vendor plugins match the lock` warns ("kept current by Codex; review before accepting") instead of failing. On Codex older than 0.174, which installs remote plugins without a signature check, the warning says so and names `brew upgrade --cask codex` | Review it, then accept it with `dev ext update <name> --apply` |
 | `pin` | A skill or MCP server is installed at another commit or version than its pin | `dev install --only skills,claude,codex` |
 | `enabled` | A plugin is on or off in the agent's settings against devkit's | `dev config repair` |
 | `required-off` | devkit or a security plugin is not installed, or is off in the agent or in a project's `.claude/settings.json` or `.claude/settings.local.json` (the row names the file) | `dev install` puts a missing one back; `dev config lock` keeps required plugins on whatever a project says |
@@ -473,6 +500,9 @@ for it, because agents can write Codex's plugin cache and `config.toml`:
   arguments name (`rg --pre`, `tectonic -Z shell-escape`), so its place proves nothing. Claude Code's MCP servers
   never count.
 - **An `openai-primary-runtime` plugin** is downloaded by the app, so it counts once `dev install` has recorded it.
+- **A plugin Codex installs by default for the ChatGPT account** (`plugin-management`, `work-pets`, `visualize`) is
+  listed as the account's ("installed by default for the ChatGPT account") when Codex's own answer
+  (`codex plugin list --json`) marks it installed by default and names it at the version in its cache.
 
 `dev install` names each of them the first time it records it, so you see what it accepts: a plugin with its
 version, an MCP server with a configuration digest. Acceptance records and notices do not copy MCP URLs,

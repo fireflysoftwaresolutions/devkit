@@ -231,6 +231,7 @@ def plan(reg: dict, with_sizes=True) -> dict:
     actions += state_records(now)
     actions += visual_pictures(now)
     actions += vale_configs()
+    actions += codex_sessions(now)
     return {"actions": actions, "notes": notes,
             "reclaimable_kb": sum(a.get("kb") or 0 for a in actions)}
 
@@ -280,6 +281,52 @@ def state_records(now: float | None = None) -> list:
                            "than an hour"}
                 for p in _write_leftovers() if _old_record(p, LEFTOVER_DAYS, now)]
     return actions + _settled_bug_reports(now)
+
+
+CODEX_SESSION = re.compile(r"rollout-.*\.jsonl(?:\.zst)?")  # the file of one Codex chat, plain or compressed
+
+
+def _session_days() -> int:
+    """codex.session_days: the days a Codex session may go untouched before the cleanup removes it; 0 when it is not
+    set, and then the cleanup keeps every session. Codex itself keeps them all, and devkit never turns this on."""
+    days = (CFG.get("codex") or {}).get("session_days") or 0
+    return days if isinstance(days, int) and not isinstance(days, bool) and days > 0 else 0
+
+
+def codex_sessions(now: float | None = None) -> list:
+    """The Codex sessions (~/.codex/sessions/<year>/<month>/<day>/rollout-*.jsonl, and the archived ones in
+    ~/.codex/archived_sessions) untouched for more than codex.session_days, when the developer set it. Untouched is
+    by the file's own time, not the date in its name: Codex appends to a chat it resumes, so a resumed chat is
+    recent. Nothing else in ~/.codex is listed: its history, settings and memories stay. -> actions
+    (purge-session, automatic: the developer chose the rule)."""
+    days = _session_days()
+    if not days:
+        return []
+    now = now or time.time()
+    actions = []
+    for top in (core.CODEX_HOME / "sessions", core.CODEX_HOME / "archived_sessions"):
+        for dp, _, files in os.walk(top):  # never follows a link to a folder
+            for fn in sorted(files):
+                p = Path(dp) / fn
+                if CODEX_SESSION.fullmatch(fn) and _old_record(p, days, now):
+                    actions.append({"kind": "purge-session", "path": str(p), "kb": p.lstat().st_size // 1024,
+                                    "auto": True, "days": days,
+                                    "reason": f"a Codex session untouched for more than {days} days "
+                                              f"(codex.session_days)"})
+    return actions
+
+
+def _session_remove(a: dict) -> tuple:
+    """Remove one Codex session the plan listed, unless it changed since: a chat resumed in between is kept."""
+    p = Path(a["path"])
+    if not _old_record(p, a["days"], time.time()):
+        return False, f"kept {tilde(p)}: it changed since the plan was made (a resumed chat)"
+    try:
+        p.unlink()
+    except OSError as e:
+        return False, f"kept {tilde(p)}: {e}"
+    _log(f"gc · removed Codex session {tilde(p)} ({a['reason']})")
+    return True, f"removed {tilde(p)}: {a['reason']}"
 
 
 def _vale_config_unused(ini: Path) -> str:
@@ -648,6 +695,8 @@ def apply(pl: dict, only_auto=True, *, remote: bool) -> list:
             _log("gc · " + msg)
         elif k == "prune-picture":
             ok, msg = _visual_remove(a)
+        elif k == "purge-session":
+            ok, msg = _session_remove(a)
         elif k == "purge-record" and a.get("vale"):
             ok, msg = _vale_remove(a)
         elif k == "purge-record" and "bug_last_ts" in a:
