@@ -19,8 +19,10 @@ license, and why it is there (`-v`). The reason and license live next to each en
 devkit ships its own plugin, `devkit@firefly-devkit`, for both agents. Its description is the tagline, "Every repo in
 its place, every agent on the same page." It carries the devkit icon in both agents. Claude Code's manifest names the
 icon and the display name, and Codex's adds the logo and the Firefly amber `#FFB34A` as its brand color.
-`dev plugin validate` checks it with Claude Code's validator and Codex's own parser, and `dev install` reinstalls an
-agent's copy when it differs from the checkout.
+`dev plugin validate` checks it with Codex's own parser and with Claude Code's validator in strict mode,
+`claude plugin validate --strict --json`, so a warning Claude Code would tolerate at load time fails it. A Claude
+Code without `--strict` still validates the plugin, and the check says that warnings were not checked.
+`dev install` reinstalls an agent's copy when it differs from the checkout.
 
 | Skill | Use |
 | --- | --- |
@@ -626,4 +628,4 @@ it on every Mac.
 
 A devkit skill is a folder with a `SKILL.md` (frontmatter `name` and `description`) in `plugin/skills/`.
 
-See also [Agents](agents.md), [Configuration](configuration.md), and [Models and tokens](models-and-tokens.md).
+See also [Agent setup](agent-setup.md), [Configuration](configuration.md), and [Models and tokens](models-and-tokens.md).

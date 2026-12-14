@@ -8,7 +8,7 @@ Claude Desktop, or Codex update, compare your versions with [Where to use devkit
 
 | Path | Content |
 | --- | --- |
-| `~/.local/state/devkit/logs/hooks.log` | Hook errors (with tracebacks), skill reminders, sessions registered at their first prompt |
+| `~/.local/state/devkit/logs/hooks.log` | Hook errors (with tracebacks), skill reminders, sessions registered at their first prompt, the work a hook's time budget skipped, and member bindings a busy hook dropped and a later one made |
 | `~/.local/state/devkit/logs/sync.log` | Background syncs (the `sync` job, the session hooks, and the queued near-real-time syncs); rotated at 2 MB |
 | `~/.local/state/devkit/logs/jobs/<job>.log` | Each scheduled job's output; `<job>.launchd.log` holds launchd's own messages |
 | `~/.local/state/devkit/jobs/journal.jsonl` | Every job run: start, end, exit code, duration, last line (`dev jobs journal`) |
@@ -23,10 +23,13 @@ Claude Desktop, or Codex update, compare your versions with [Where to use devkit
 | `~/.local/state/devkit/sessions/` | Session records (expire after 7 days) |
 | `~/.local/state/devkit/runs/` | `dev progress` runs, one file per session |
 | `~/.local/state/devkit/timing/` | Turns, slow commands, subagents, and finished runs, one file per month (`dev time`) |
+| `~/.local/state/devkit/timing/hooks/` | How long each hook run took, with its session and what its time budget skipped, one file per day, kept 92 days (`dev time`) |
+| `~/.local/state/devkit/binds/` | Crew members' bindings that a busy hook dropped, one folder per session, until the session's next hook makes them (at most a day) |
 | `~/.local/state/devkit/trash.jsonl` | Every `dev rm` (and replaced file of `dev mv` and `dev cp`): what went to the Trash, from where, and why |
 | `~/.local/state/devkit/cache/ci/` | Recent CI/CD runs and typical durations for `dev ci status` |
 | `~/.local/state/devkit/backups/` | Copies of every file devkit rewrote |
 | `~/.local/state/devkit/cache/` | GitHub user and organizations, sizes; `prs/` holds PR lists |
+| `~/.local/state/devkit/cache/git/` | The git answers of `dev ls` and `dev overview` that depend only on refs (branches, last commits, commits to push, merged branches), one file per repository, kept until a ref, a HEAD, or the git configuration changes |
 
 ```bash
 dev jobs                                                  # every scheduled job: loaded, last run, next run
@@ -431,6 +434,23 @@ bypass mode, or with a Codex approval policy other than `never`, a call of one p
 goes out as written and its own shell names its caller ([The crew › Who is calling](crew.md#who-is-calling)): do not add an allow rule for
 `export` to get a token on every call, since it would allow any command that starts with an export.
 
+### A hook skipped work or ran out of time
+
+Each hook run has a time budget a little under the limit its agent gives it (see
+[Agent setup › The hook time budget](agent-setup.md#the-hook-time-budget)). `hooks.log` says when the budget changed
+what a hook did:
+
+| Line in `hooks.log` | What it means |
+| --- | --- |
+| `<event> <agent>: time budget: half of 8.0 s spent, so it skipped continuity, messages (the next hook does them); ended after 6.1 s` | The hook spent half its budget on the work that must run, so it left bookkeeping (here, the continuity checkpoint and message delivery) to the next hook. Nothing is lost |
+| `<event> <agent>: the binding of <agent id> waited for the session's record and dropped (…); the session's next hook binds it` | A crew member's link to its lane and step found the session record busy for the whole wait. The audit trail records `crew.bind-dropped`, and a file in `~/.local/state/devkit/binds/` keeps it for the next hook |
+| `bind retry <agent>: <agent id>, dropped at <event>, is bound now` | The session's next hook made the binding that was dropped |
+
+A dropped binding that no hook makes within a day is let go. To see which hooks come close to their limit, run
+`dev time`: its Hooks section shows each event's median, P95 (the time 95 percent of runs stay under), and longest run beside the limit. A run the
+agent still stopped at its limit is recorded as a `hook` failure for the [bug registry](bug-registry.md), with its
+session, and `dev bug ls` shows whether the registry already knows it.
+
 ### Codex profile models are not available
 
 `dev install` writes, for `review_model` and each profile, the first model of `model_fallbacks` your account lists
@@ -779,9 +799,11 @@ echo $DOCKER_HOST          # unix://…/.colima/default/docker.sock (open a new 
 - Apply everything again: `dev install` (idempotent), or `dev setup` to change your choices.
 - Restore one file: copy it back from `~/.local/state/devkit/backups/<name>.<timestamp>`.
 - Fetch skills again: delete `~/.local/share/devkit/` and run `dev install --only skills`.
-- Clear caches: delete `~/.local/state/devkit/cache/`.
+- Clear caches: delete `~/.local/state/devkit/cache/`. devkit rebuilds each one when it next needs it. To make
+  `dev ls` and `dev overview` read git again without clearing the rest, delete `~/.local/state/devkit/cache/git/`;
+  the hourly `dev sync` and `dev gc` read everything from git again anyway.
 - Stop a scheduled job: `dev jobs disable <job>` (or `launchctl bootout gui/$UID/com.devkit.job.<job>` until the next
   `dev install`).
 
 See also [Getting started › What devkit touches](getting-started.md#what-devkit-touches-and-how-to-undo-it),
-[Agents](agents.md), and [Teams and machines](teams.md).
+[Agent setup](agent-setup.md), and [Teams and machines](teams.md).
