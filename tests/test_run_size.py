@@ -137,5 +137,42 @@ class MootOnceTests(unittest.TestCase):
         self.assertTrue(str(q.get("reason") or "").startswith("moot"), q.get("reason"))
 
 
+class DeliveryBudgetTests(unittest.TestCase):
+    # a member's report waits for the tech lead; the hook delivering it may have no time left
+    def setUp(self):
+        from devkit import budget
+        from test_progress import launch
+        self.state = TempState().__enter__()
+        self.addCleanup(self.state.__exit__, None, None, None)
+        self.addCleanup(budget.stop)
+        pg.start("Export", plan=["api=30m"])
+        pg.assign("api", "Tank", why="the api")
+        launch("a_tank", "devkit:tank", "Tank: api")
+        pg.crew_ask("The export endpoint is done and its tests pass. " * 5, from_agent="a_tank", kind="notice")
+
+    def due(self):
+        return [m["id"] for m in pg._take_messages("claude", "s1", "main", mark=False)]
+
+    def test_message_delivery_waits_for_a_hook_with_time_to_spare(self):
+        from devkit import budget
+        budget.start(0.0)
+        self.assertEqual(pg._mail("claude", "s1", "main"), "")
+        self.assertEqual(pg._take_messages("claude", "s1", "main"), [])
+        budget.stop()
+        self.assertEqual(self.due(), ["M1"])  # still due: the next hook with time delivers it
+        self.assertIn("M1", pg._mail("claude", "s1", "main"))
+        self.assertEqual(self.due(), [])
+
+    def test_a_frame_out_of_time_is_not_taken_and_comes_back(self):
+        from devkit import budget, watch
+        with watch.context_notifications():
+            shown = watch.mail("claude", "s1", "main")
+            self.assertIn("M1", shown)
+            budget.start(0.0)  # the hook's time ran out while the frame went out
+            watch.confirm_context_notifications(shown)
+        budget.stop()
+        self.assertEqual(self.due(), ["M1"])  # shown once more later, never lost
+
+
 if __name__ == "__main__":
     unittest.main()

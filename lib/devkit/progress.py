@@ -4066,7 +4066,12 @@ def _take_messages(agent, sid, me: str, mark=True, select=None, limit=None) -> l
     `select(run, message)`: only the messages it keeps; `limit`: at most that many, oldest first (watch.mail). Every
     hook call asks: the lock is taken only when there is something to take. A message delivered but not read comes
     back after a minute (one its preview showed whole is read on delivery: acknowledge_on_delivery); one an earlier
-    devkit delivered before messages had receipts never comes back."""
+    devkit delivered before messages had receipts never comes back. In a hook with no time to spare
+    (budget.allows): none, and they stay due for the next hook."""
+    from . import budget
+    if not budget.allows("messages"):
+        return []
+
     def mine(run):
         run = normalize(run)
         lane = (run.get("agents") or {}).get(me) or {}
@@ -4739,8 +4744,11 @@ def _ci(agent, sid, mark: bool = True) -> list:
 
 
 def _mail(agent, sid, me: str) -> str:
-    """watch.mail: crew messages, decisions, ready steps, CI results and notices new for `me`, each told once."""
-    from . import watch
+    """watch.mail: crew messages, decisions, ready steps, CI results and notices new for `me`, each told once. In a
+    hook with no time to spare (budget.allows), nothing: all of it waits for the next hook."""
+    from . import budget, watch
+    if not budget.allows("messages"):
+        return ""
     return watch.mail(agent, sid, me)
 
 
