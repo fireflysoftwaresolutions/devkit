@@ -1780,14 +1780,18 @@ def write_codex_config(quiet=False):
         projects = {p: {"trust_level": "trusted"} for p in codex_trusted_roots()}  # what the removal takes back
         try:
             with CodexRPC() as rpc:
-                edits = [(k, v, "replace") for k, v in conf["settings"].items()]
+                listed = codex_visible_models(rpc)
+                settings, said = _resolved_models(conf["settings"], listed)
+                edits = [(k, v, "replace") for k, v in settings.items()]
                 edits += [("projects", projects, "upsert")]
                 for k, v in conf.get("upsert", {}).items():
                     edits.append((k, v, "upsert"))
                 edits.append(("mcp_servers", plugins.get("mcp", {}), "upsert"))
                 backup(CODEX_HOME / "config.toml")
                 rpc.write(edits)
-                done("config.toml: " + ", ".join(f"{k}={v}" for k, v in conf["settings"].items()))
+                done("config.toml: " + ", ".join(f"{k}={v}" for k, v in settings.items()))
+                for line in [f"{key}: {text}" for key, text in said] + ([UNREAD_MODELS] if listed is None else []):
+                    note(line)
                 done(f"trusted {len(projects)} project roots · MCP: {', '.join(plugins.get('mcp', {})) or 'none'}")
                 n = rpc.trust_hooks(core.HOME, hooks_f, ours)
                 mine, foreign, ok = codex_hooks_state(rpc)
@@ -1861,20 +1865,147 @@ def _toml_value(v) -> str:
     return json.dumps(v) if isinstance(v, str) else ("true" if v is True else "false" if v is False else str(v))
 
 
-def write_codex_profiles(conf: dict):
+CODEX_MODEL_KEYS = ("model", "review_model")  # the keys of a Codex setting or profile that name a model
+_READ_MODELS = object()  # write_codex_profiles: ask Codex for the account's models itself
+
+
+def codex_visible_models(rpc=None):
+    """The ids of the models this account shows in Codex (model/list, hidden ones left out), or None when the list
+    could not be read or is empty: then devkit writes its preferred models as they are, never a fallback."""
+    from .codexrpc import CodexRPC
+    try:
+        if rpc is None:
+            with CodexRPC() as own:
+                listed = own.visible_models()
+        else:
+            listed = rpc.visible_models()
+        return set(listed) or None
+    except Exception:  # a missing binary, an app-server that fails or answers oddly: the list is unread
+        return None
+
+
+def resolve_codex_model(preferred: str, listed, fallbacks: dict = None) -> tuple:
+    """(the model to write, a note for the developer) for a model devkit prefers: itself when the account lists it;
+    else the first of its model_fallbacks (config/codex/config.json) the account lists; else itself, with a warning.
+    `listed` None (the list could not be read): itself, noted as not checked. ValueError for an invalid map."""
+    from . import configschema
+    fallbacks = load_conf("codex/config.json").get("model_fallbacks", {}) if fallbacks is None else fallbacks
+    errors = configschema.model_fallbacks_errors(fallbacks)
+    if errors:
+        raise ValueError("config/codex/config.json: " + "; ".join(errors))
+    if listed is None:
+        return preferred, f"{preferred}: the account's model list could not be read, so it was not checked"
+    if preferred in listed:
+        return preferred, ""
+    for model in fallbacks.get(preferred, []):
+        if model in listed:
+            return model, f"{preferred} is not on this account; wrote {model} (the first of its model_fallbacks " \
+                          f"the account lists)"
+    return preferred, f"{preferred} is not on this account, and none of its model_fallbacks is: wrote it as it is"
+
+
+def _resolved_models(values: dict, listed) -> tuple:
+    """(`values` with each model key resolved, [(key, note)] of the models written in place of devkit's preferred
+    ones or not on the account) of a Codex settings or profile table. An unread list gives no note here: the writer
+    says once that it was not checked."""
+    out, notes = dict(values), []
+    for key in CODEX_MODEL_KEYS:
+        if isinstance(values.get(key), str):
+            out[key], note = resolve_codex_model(values[key], listed)
+            notes += [(key, note)] if note and listed is not None else []
+    return out, notes
+
+
+UNREAD_MODELS = "the account's model list could not be read: wrote devkit's preferred models without checking them"
+
+
+def write_codex_profiles(conf: dict, models=_READ_MODELS):
     """`codex --profile <name>` layers ~/.codex/<name>.config.toml over the user config. Codex's config API writes
-    only the user config, so devkit writes these small files itself (it owns them)."""
+    only the user config, so devkit writes these small files itself (it owns them). Each model is resolved against
+    the models the account shows (`models`, read from Codex when not given; None: not read), and the writer says what
+    it wrote in place of a model devkit prefers."""
     profiles = conf.get("profiles") or {}
     core._validate_config({"codex": {"profiles": profiles}})
+    listed = codex_visible_models() if models is _READ_MODELS and profiles else models
+    written, notes = {}, []
     for name, prof in profiles.items():
-        text = "# Managed by devkit (config/codex/config.json → profiles). Use: codex --profile " + name + "\n" + \
-               "".join(f"{k} = {_toml_value(v)}\n" for k, v in prof.items())
+        prof, said = _resolved_models(prof, listed)
+        written[name] = prof
+        notes += [f"{name}: {key} {note}" for key, note in said]
         f = CODEX_HOME / f"{name}.config.toml"
+        text = codex_profile_text(name, prof)
         if not f.exists() or f.read_text() != text:
             f.write_text(text)
     if profiles:
         done("profiles: " + ", ".join(f"{n} ({p.get('model')}, {p.get('model_reasoning_effort')})"
-                                      for n, p in profiles.items()) + " — `codex --profile <name>`")
+                                      for n, p in written.items()) + " — `codex --profile <name>`")
+        for line in notes + ([UNREAD_MODELS] if listed is None else []):
+            note(line)
+
+
+CODEX_MODEL_FIX = ("`codex debug models` lists this account's models; set codex.profiles in "
+                   "~/.config/devkit/config.json to one of them")
+
+
+def codex_model_checks(conf: dict, cfg: dict, listed) -> list:
+    """`dev doctor`'s rows for the models devkit writes to Codex, compared with what devkit writes on this account
+    (resolve_codex_model), not with its preferred names: review_model in config.toml, the profiles' models in
+    ~/.codex/<name>.config.toml, and the developer's own `model`, which devkit never writes (a warning only)."""
+    unread = "not checked: the account's model list could not be read"
+    rows = []
+    preferred = (conf.get("settings") or {}).get("review_model")
+    if preferred:
+        want, _ = resolve_codex_model(preferred, listed)
+        have = cfg.get("review_model")
+        instead = f" (in place of {preferred}: model_fallbacks)" if want != preferred else ""
+        if listed is None:
+            rows.append(("Codex", "review model available", DOCTOR_WARN, f"review_model={have}; {unread}",
+                         "run `codex debug models`, then dev doctor"))
+        elif want not in listed:
+            rows.append(("Codex", "review model available", False, f"review_model={have}: {preferred} and its "
+                         f"model_fallbacks are not on this account", "`codex debug models` lists this account's "
+                         "models; tell the devkit team which one /review should use"))
+        else:
+            rows.append(("Codex", "review model available", have == want, f"review_model={have}{instead}" if
+                         have == want else f"review_model={have}; devkit writes {want} on this account{instead}",
+                         "dev install --only codex"))
+    profs = conf.get("profiles") or {}
+    if profs:
+        shown, stale, absent = [], [], []
+        for name, prof in profs.items():
+            want, _ = _resolved_models(prof, listed)
+            for key in CODEX_MODEL_KEYS:
+                if key in want and listed is not None and want[key] not in listed:
+                    absent.append(want[key])
+            try:
+                if (CODEX_HOME / f"{name}.config.toml").read_text() != codex_profile_text(name, want):
+                    stale.append(name)
+            except OSError:
+                stale.append(name)
+            shown.append(f"{name}={want.get('model')}" + (f" (in place of {prof.get('model')})"
+                                                           if want.get("model") != prof.get("model") else ""))
+        detail = ", ".join(shown)
+        if listed is None:
+            rows.append(("Codex", "profile models available", DOCTOR_WARN, f"{detail}; {unread}",
+                         "run `codex debug models`, then dev doctor"))
+        elif absent:
+            rows.append(("Codex", "profile models available", False,
+                         f"{detail}; not on this account: {sorted(set(absent))}", CODEX_MODEL_FIX))
+        else:
+            rows.append(("Codex", "profile models available", not stale, detail + (
+                f"; written with other models: {', '.join(stale)}" if stale else ""), "dev install --only codex"))
+    mine = cfg.get("model")
+    if isinstance(mine, str) and mine and listed is not None:  # the developer's choice: devkit never writes it
+        rows.append(("Codex", "model you chose", True if mine in listed else DOCTOR_WARN,
+                     f"model={mine}" + ("" if mine in listed else f": {mine} is not on this account"),
+                     "pick one with /model in Codex (`codex debug models` lists this account's models)"))
+    return rows
+
+
+def codex_profile_text(name: str, prof: dict) -> str:
+    """The exact file devkit writes for one Codex profile, with its models already resolved."""
+    return "# Managed by devkit (config/codex/config.json → profiles). Use: codex --profile " + name + "\n" + \
+        "".join(f"{k} = {_toml_value(v)}\n" for k, v in prof.items())
 
 
 CODEX_ROLE_MARK = "# Managed by devkit"
@@ -3513,8 +3644,9 @@ def doctor() -> int:
         try:
             with CodexRPC() as rpc:
                 cfg = rpc.read().get("config", {})
-                bad = {k: cfg.get(k) for k, v in cw["settings"].items() if cfg.get(k) != v}
-                check("Codex", "approval/sandbox", not bad, ", ".join(f"{k}={cfg.get(k)}" for k in cw["settings"]),
+                plain = [k for k in cw["settings"] if k not in CODEX_MODEL_KEYS]  # models: their own rows below
+                bad = {k: cfg.get(k) for k in plain if cfg.get(k) != cw["settings"][k]}
+                check("Codex", "approval/sandbox", not bad, ", ".join(f"{k}={cfg.get(k)}" for k in plain),
                       "dev install --only codex")
                 att_ = codex_git_attribution()
                 if att_ is not None:  # an account setting on OpenAI's side, recorded by every session
@@ -3526,14 +3658,10 @@ def doctor() -> int:
                 for row in codex_hook_checks(rpc):
                     check(*row)
                 try:
-                    avail = set(rpc.models())
-                    profs = load_conf("codex/config.json").get("profiles") or {}
-                    miss = sorted({p.get("model") for p in profs.values() if p.get("model")} - avail)
-                    check("Codex", "profile models available", not miss,
-                          ", ".join(f"{n}={p.get('model')}" for n, p in profs.items()) + (f"; not on this account: {miss}" if miss else ""),
-                          "set codex.profiles in ~/.config/devkit/config.json to models from `codex debug models`")
-                except Exception:
-                    pass
+                    for row in codex_model_checks(cw, cfg, codex_visible_models(rpc)):
+                        check(*row)
+                except ValueError as e:  # an invalid model_fallbacks map in this devkit copy
+                    check("Codex", "profile models available", False, str(e), "dev update")
                 check(*codex_mcp_check(set((cfg.get("mcp_servers") or {}).keys())))
         except CodexError as e:
             check("Codex", "app-server", False, str(e), "codex doctor")

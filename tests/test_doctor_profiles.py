@@ -405,5 +405,138 @@ class DoctorVerdictTests(unittest.TestCase):
         self.assertEqual(sorted(h for h in set(headers) if headers.count(h) > 1), [])
 
 
+VISIBLE = ["gpt-6-luna", "gpt-5.6-luna"]  # model/list for a free-plan account (tests/fixtures/codex/model-list.json)
+CODEX_SETTINGS = {"approval_policy": "never", "sandbox_mode": "danger-full-access", "project_doc_max_bytes": 131072}
+
+
+def written_profiles(models) -> dict:
+    """{file name: text} of the profiles devkit writes for an account that lists `models` (None: list not read)."""
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(setup, "CODEX_HOME", Path(tmp)), \
+            contextlib.redirect_stdout(io.StringIO()):
+        setup.write_codex_profiles(setup.load_conf("codex/config.json"), models=models)
+        return {f.name: f.read_text() for f in Path(tmp).glob("*.config.toml")}
+
+
+class RecordingRPC:
+    """Codex's app-server as write_codex_config talks to it: the account's models, and the edits it is sent."""
+
+    def __init__(self, models):
+        self.models_, self.edits = models, []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def visible_models(self):
+        return list(self.models_)
+
+    def write(self, edits, reload=True):
+        self.edits += list(edits)
+
+    def trust_hooks(self, cwd, path, own):
+        return 0
+
+    def hooks(self, cwd):
+        return []
+
+
+class CodexModelTests(unittest.TestCase):
+    """devkit prefers gpt-6.3-astra for review and the deep and review profiles; an account that does not list it
+    gets the first of model_fallbacks it lists, never a hidden model, and never a fallback on an unread list."""
+
+    def test_the_preferred_model_when_the_account_lists_it(self):
+        self.assertEqual(setup.resolve_codex_model("gpt-6.3-astra", {"gpt-6.3-astra", "gpt-6-luna"}),
+                         ("gpt-6.3-astra", ""))
+
+    def test_the_first_fallback_the_account_lists_in_their_order(self):
+        model, note = setup.resolve_codex_model("gpt-6.3-astra", set(VISIBLE))
+        self.assertEqual(model, "gpt-6-luna")
+        self.assertIn("gpt-6.3-astra is not on this account", note)
+        self.assertEqual(setup.resolve_codex_model("gpt-6.3-astra", {"gpt-6.2-sol", "gpt-6-luna", "gpt-6-astra"})[0],
+                         "gpt-6-astra")
+
+    def test_an_unread_list_keeps_the_preferred_model(self):
+        model, note = setup.resolve_codex_model("gpt-6.3-astra", None)
+        self.assertEqual(model, "gpt-6.3-astra")
+        self.assertIn("not checked", note)
+
+    def test_no_listed_fallback_keeps_the_preferred_model_and_says_so(self):
+        model, note = setup.resolve_codex_model("gpt-6.3-astra", {"gpt-5.6-luna"})
+        self.assertEqual(model, "gpt-6.3-astra")
+        self.assertIn("none of its model_fallbacks", note)
+
+    def test_model_fallbacks_are_checked_by_the_configuration_schema(self):
+        from devkit import configschema
+        self.assertEqual(configschema.model_fallbacks_errors(setup.load_conf("codex/config.json")["model_fallbacks"]),
+                         [])
+        for bad in ({"gpt-6.3-astra": "gpt-6-luna"}, {"gpt 6": ["gpt-6-luna"]}, {"gpt-6.3-astra": [""]},
+                    ["gpt-6-luna"]):
+            with self.subTest(bad=bad):
+                self.assertTrue(configschema.model_fallbacks_errors(bad))
+                with self.assertRaises(ValueError):
+                    setup.resolve_codex_model("gpt-6.3-astra", set(VISIBLE), fallbacks=bad)
+
+    def test_profiles_get_the_resolved_models_and_say_what_was_written(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(setup, "CODEX_HOME", Path(tmp)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            setup.write_codex_profiles(setup.load_conf("codex/config.json"), models=set(VISIBLE))
+            deep = (Path(tmp) / "deep.config.toml").read_text()
+            review = (Path(tmp) / "review.config.toml").read_text()
+        self.assertIn('model = "gpt-6-luna"\n', deep)
+        self.assertIn('review_model = "gpt-6-luna"\n', review)
+        self.assertIn("deep: model gpt-6.3-astra is not on this account; wrote gpt-6-luna", out.getvalue())
+
+    def test_an_unread_model_list_writes_the_preferred_models(self):
+        files = written_profiles(None)
+        self.assertIn('model = "gpt-6.3-astra"\n', files["deep.config.toml"])
+
+    def test_review_model_is_written_resolved(self):
+        from devkit import registry
+        rpc = RecordingRPC(VISIBLE)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(setup, "CODEX_HOME", Path(tmp)), \
+                mock.patch.object(setup, "backup", lambda f: None), \
+                mock.patch.object(codexrpc, "CodexRPC", return_value=rpc), \
+                mock.patch.object(registry, "discover", lambda: ([], [], [])), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            setup.write_codex_config()
+        self.assertIn(("review_model", "gpt-6-luna", "replace"), rpc.edits)
+        self.assertIn("review_model: gpt-6.3-astra is not on this account; wrote gpt-6-luna", out.getvalue())
+
+    def model_rows(self, models, config, files) -> dict:
+        _, output = DoctorProfilesTests.doctor_output(self, {"claude": False, "codex": True}, installed=("codex",),
+                                                      models=models, codex_config={**CODEX_SETTINGS, **config},
+                                                      codex_files=files)
+        return {name: line for name in ("approval/sandbox", "review model available", "profile models available",
+                                        "model you chose")
+                for line in output.splitlines() if f" {name} " in line}
+
+    def test_doctor_compares_with_what_devkit_writes_on_this_account(self):
+        rows = self.model_rows(VISIBLE, {"review_model": "gpt-6-luna", "model": "gpt-6-astra"},
+                               written_profiles(set(VISIBLE)))
+        self.assertTrue(rows["approval/sandbox"].lstrip().startswith("✓"), rows)
+        self.assertNotIn("review_model", rows["approval/sandbox"])
+        self.assertTrue(rows["review model available"].lstrip().startswith("✓"), rows)
+        self.assertIn("review_model=gpt-6-luna", rows["review model available"])
+        self.assertTrue(rows["profile models available"].lstrip().startswith("✓"), rows)
+        self.assertTrue(rows["model you chose"].lstrip().startswith("!"), rows)  # the developer's: a warning
+        self.assertIn("gpt-6-astra is not on this account", rows["model you chose"])
+
+    def test_a_model_written_before_the_fallback_fails_with_the_install_fix(self):
+        rows = self.model_rows(VISIBLE, {"review_model": "gpt-6-astra"}, written_profiles(None))
+        self.assertTrue(rows["review model available"].lstrip().startswith("✗"), rows)
+        self.assertIn("devkit writes gpt-6-luna on this account", rows["review model available"])
+        self.assertTrue(rows["profile models available"].lstrip().startswith("✗"), rows)
+        self.assertIn("deep", rows["profile models available"])
+        self.assertNotIn("model you chose", rows)  # no model of the developer's own
+
+    def test_an_unread_model_list_is_a_warning(self):
+        rows = self.model_rows((), {"review_model": "gpt-6.3-astra"}, written_profiles(None))
+        for name in ("review model available", "profile models available"):
+            self.assertTrue(rows[name].lstrip().startswith("!"), rows)
+            self.assertIn("not checked", rows[name])
+
+
 if __name__ == "__main__":
     unittest.main()

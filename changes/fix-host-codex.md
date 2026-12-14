@@ -1,5 +1,13 @@
 ### Changed
 
+- `dev install` writes `gpt-6.3-astra` for Codex's `review_model` and the `deep` and `review` profiles. An account
+  that does not list it gets the first model of `model_fallbacks` in `config/codex/config.json` that it lists
+  (`gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.2-sol`, then `gpt-6-luna`), never a hidden one, and the install says what
+  it wrote instead. When Codex's model list cannot be read, it writes the preferred models and says they were not
+  checked.
+- `dev doctor` compares Codex's `review_model` and profile models with what `dev install` writes on this account, in
+  the new rows `review model available` and `profile models available`, and warns, without failing, when the
+  `model` you chose is not on your account.
 - A remote catalog plugin that Codex updated itself, such as impeccable 4.3.1 → 4.13.8, is a warning to review in
   `vendor plugins match the lock` ("kept current by Codex; review before accepting"), no longer a failure, and
   `dev ext update <name> --apply` can now accept it. `dev ext outdated` reports Codex's own version for these
