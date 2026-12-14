@@ -379,7 +379,7 @@ unless the developer asks (see [Settings that tame the plugins](#settings-that-t
 | --- | --- | --- |
 | Agents · impeccable skill (Claude) | `~/.claude/skills/impeccable` links to devkit's copy | `dev install --only skills` |
 | Agents · impeccable engine | The engine for this platform is in place and its SHA-256 matches `engine-checksums.txt` | `dev install --only skills` |
-| Agents · impeccable sign-in | `~/.impeccable/account/` is absent, or its `state.json` says the account signed out; checked for both agents, since a signed-in engine starts background workers that write your agents' settings and upload DESIGN.md | `dev impeccable logout` |
+| Agents · impeccable sign-in | No account service under `~/.impeccable/account/` says signed in: each keeps its `state.json` in a folder of its own, and `signed_in` is what counts (a sign-in keeps the generation of the last sign-out in `signed_out_at`); a state that cannot be read counts as signed in; checked for both agents, since a signed-in engine starts background workers that write your agents' settings and upload DESIGN.md | `dev impeccable logout` |
 | Codex · impeccable plugin | `codex plugin list --json` shows `impeccable@openai-curated-remote` installed and enabled; a list that could not be read, or a catalog that was unreachable, is a warning (see [Codex plugins](#codex-plugins)) | `dev install --only codex` |
 
 To move to a newer impeccable, change its `ref` in `config/skills.json` after review and run
