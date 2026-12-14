@@ -844,8 +844,8 @@ def set_by_developer(environ=None, ancestry=_LOOKUP, terminal=None) -> bool:
     if any(env.get(k) for k in AGENT_MARKERS):
         return False
     if ancestry is _LOOKUP:  # read from the kernel: each parent with its pid
-        chain = _ancestry(pids=True)
-        if chain is None or any(is_agent_process(a, p) for p, a in chain):
+        chain = _ancestry(pids=True)  # one the kernel cannot confirm (agent_process: None) may be an agent: it counts
+        if chain is None or any(agent_process(a, p) is not False for p, a in chain):
             return False
     elif ancestry is None or any(is_agent_process(a) for a in ancestry):
         return False

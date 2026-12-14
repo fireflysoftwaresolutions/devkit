@@ -501,6 +501,19 @@ class NestedSessionTests(unittest.TestCase):
 class DevelopersTerminalTests(unittest.TestCase):
     # core.set_by_developer: a person at a terminal with no agent above it, whom an interactive prompt may ask; any
     # other caller (an agent, a job, a pipe, a hook) gets the default answer instead
+    def test_a_parent_the_kernel_cannot_confirm_counts_as_an_agent(self):
+        # an absolute program path the kernel did not confirm (it exited, or a sandbox denied the read) may be an
+        # agent whose path has spaces in it: nobody is taken for the developer below it
+        from devkit import core
+        chain = [(4242, "/Applications/Some Tool.app/Contents/MacOS/some tool --serve"), (4241, "-/bin/zsh")]
+        with mock.patch.object(core, "_ancestry", lambda pids=False: chain), \
+                mock.patch.object(core, "proc_args", lambda pid: None):
+            self.assertIsNone(core.agent_process(chain[0][1], 4242))
+            self.assertFalse(core.set_by_developer({}, terminal=True))
+        with mock.patch.object(core, "_ancestry", lambda pids=False: chain[1:]), \
+                mock.patch.object(core, "proc_args", lambda pid: None):
+            self.assertTrue(core.set_by_developer({}, terminal=True))  # a shell the kernel need not confirm is none
+
     def test_only_a_terminal_without_an_agent_above_it_counts_as_the_developer(self):
         from devkit import core
         dev_shell = ["-/bin/zsh", "/usr/bin/login -flp ada", "/Applications/Ghostty.app/Contents/MacOS/ghostty"]
