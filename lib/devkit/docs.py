@@ -239,7 +239,7 @@ def _markdown_checks(root: Path, rel: list, online: bool, fix: bool, prose: bool
             data = {}
             for p in done:
                 try:
-                    part = json.loads(p.stdout or "{}")
+                    part = core.load_json(p.stdout or "{}")
                 except ValueError:
                     part = {}
                     errors.append(("", "vale output could not be read: " + (p.stdout or p.stderr).strip()[:200]))

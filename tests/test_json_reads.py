@@ -997,7 +997,6 @@ REVIEWED = {
     ("diagram", "scaffold"): (1, COPY),
     ("disk", "_json_lines"): (1, TOOL),
     ("docs", "_vale_stops"): (1, TOOL),
-    ("docs", "check"): (1, TOOL),
     ("ext", "Upstream._json"): (1, TOOL),
     ("ext", "_rw"): (1, SHIPPED),
     ("ext", "_toml_value"): (1, "raw_decode finds where a value of Codex's config.toml ends, on one line, and "
