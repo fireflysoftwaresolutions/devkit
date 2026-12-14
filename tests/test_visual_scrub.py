@@ -100,6 +100,18 @@ class ScrubTest(ScrubCase):
         self.assertEqual(self.macs("VC-aaaaaa000004"), ("m-studio01", "local:m-studio01"))
         self.assertEqual(out["counts"], {"this Mac": 0, "session": 1, "none": 0})
 
+    # a session runs on one Mac, so the one Mac its other records name outweighs this Mac's own evidence: a picture
+    # here may have been synced or copied in, and another Mac may have carried the same hostname
+    def test_the_mac_its_session_names_outweighs_a_picture_or_a_hostname_of_this_mac(self):
+        self.capture("VC-aaaaaa000018", OTHER, session="claude-s5")
+        store._private_write(self.local / "blobs" / f"{SHA}.png", b"picture")
+        self.capture("VC-aaaaaa000019", HOST, session="claude-s5", sha="12" * 32)
+        self.capture("VC-aaaaaa000020", "m-studio01", session="claude-s5", sha="cd" * 32)
+        out = store.scrub_hosts([P], apply=True)
+        self.assertEqual([self.macs(c) for c in ("VC-aaaaaa000018", "VC-aaaaaa000019")],
+                         [("m-studio01", "local:m-studio01")] * 2)
+        self.assertEqual(out["counts"], {"this Mac": 0, "session": 2, "none": 0})
+
     # a session whose records name two Macs tells nothing, and neither does a shell's, whose pid repeats across
     # Macs: the hostname goes, and the record names no Mac
     def test_a_hostname_no_evidence_ties_to_one_mac_is_dropped(self):

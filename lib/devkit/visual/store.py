@@ -51,8 +51,8 @@ root of are checked on the same evidence (R23). A judgment finding waits for a r
 
 Records name a Mac by its machine id, never by its hostname, which often names the person whose Mac it is.
 Records from before the machine id hold hostnames; `scrub_hosts` (`dev visual scrub`) names each such Mac by its
-machine id when the evidence tells which Mac it was (this Mac's own hostnames and pictures, or the machine id the
-record's agent session names elsewhere), and names no Mac otherwise.
+machine id when the evidence tells which Mac it was (first the machine id the record's agent session names
+elsewhere, then this Mac's own hostnames and pictures), and names no Mac otherwise.
 
 Errors are VisualError (a ValueError): the message says what happened and what to do, and nothing was written.
 """
@@ -2092,10 +2092,15 @@ def _hostname_changes(project: str, doc: dict, ctx: dict) -> list:
     mine_by = ctx["user"] is not None and by.get("user") == ctx["user"]
 
     def mac(name, at, mine, held, session):
-        if mine and (held or (at is not None and identity.was_this_mac(name, at, ctx["machine"]))):
-            return ctx["me"], "this Mac"
+        # a session runs on one Mac: the one Mac its other records name outweighs this Mac's own evidence, since a
+        # picture here may have been synced or copied in and another Mac may have carried the same hostname. This
+        # Mac's evidence decides only when the session names no Mac; a session that names several tells nothing
         ids = (ctx["sessions"].get(session) or set()) if isinstance(session, str) else set()
-        return (next(iter(ids)), "session") if len(ids) == 1 else (None, "none")
+        if len(ids) == 1:
+            return next(iter(ids)), "session"
+        if not ids and mine and (held or (at is not None and identity.was_this_mac(name, at, ctx["machine"]))):
+            return ctx["me"], "this Mac"
+        return None, "none"
 
     out = []
     taken = _seconds(doc.get("taken"))
@@ -2135,12 +2140,12 @@ def _put(doc: dict, path: tuple, old, new) -> None:
 def scrub_hosts(projects: list, *, apply: bool = False) -> dict:
     """`dev visual scrub`: name each Mac in the projects' visual records by its machine id, never by its hostname,
     which the records of devkit before the machine id hold (an audit's and a capture's `by.host`, a capture's
-    `image.where`, and the `host` of a history entry share wrote). A record names this Mac when it is this user's
-    and this Mac carried that hostname then (identity.was_this_mac) or holds the capture's picture; the Mac its
-    agent session's other records name, when they name one; else no Mac. A dry run unless `apply`, which writes each
-    record through _update, under its lock; a second run changes nothing. Refuses on a Mac without a machine id,
-    which cannot tell its records from another Mac's. -> {applied, mac, records: [{project, id, how}], counts,
-    projects: {project: {records, this Mac, session, none}}, busy: [ids]}"""
+    `image.where`, and the `host` of a history entry share wrote). A record names the Mac its agent session's other
+    records name, when they name exactly one; when they name none, this Mac, if the record is this user's and this
+    Mac carried that hostname then (identity.was_this_mac) or holds the capture's picture; else no Mac. A dry run
+    unless `apply`, which writes each record through _update, under its lock; a second run changes nothing. Refuses
+    on a Mac without a machine id, which cannot tell its records from another Mac's. -> {applied, mac, records:
+    [{project, id, how}], counts, projects: {project: {records, this Mac, session, none}}, busy: [ids]}"""
     me = vmap.this_mac()
     if not me:
         raise VisualError("devkit keeps no machine id on this Mac (it could not write ~/.local/state/devkit/"
