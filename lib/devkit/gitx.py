@@ -1065,16 +1065,19 @@ def branch_rows(c, offline=False, prs=None) -> list:
     return rows
 
 
-def _clean_reason(c, r, default, prs=None):
+def _clean_reason(c, r, default, prs=None, named=()):
     """(why branch `r` may be deleted, None, True) or (None, why it is kept, merged). Merged is the merge test of
     `dev branch prune` (branches.merge_test): its tip is in the base, its merged pull request from this repository had
-    its tip, or every commit has an equivalent in the base. prs: the repository's pull requests (None: no PR test)."""
+    its tip, or every commit has an equivalent in the base. prs: the repository's pull requests (None: no PR test).
+    named: the branches the delivery policy names (branches.policy_branches), which are long-lived."""
     from . import branches
     m = branches.merge_test(c.top, r["name"], r["base"], prs=prs) if r["name"] != default else {"merged": False}
     if r["current"]:
         return None, "current branch", m["merged"]
     if r["name"] in (default,) or r["name"] in gitrules.PERMANENT_BRANCHES:
         return None, "permanent branch", m["merged"]
+    if r["name"] in named:
+        return None, "a long-lived branch of the delivery policy", m["merged"]
     if r["worktree"]:
         return None, f"checked out in {core.tilde(r['worktree'])}", m["merged"]
     if m["merged"]:
@@ -1095,9 +1098,11 @@ def _branch_clean(c, a) -> int:
         _fetch(c)
     prs = None if a.offline else _prs(c)  # read once: the rows and the merge test share them
     rows = branch_rows(c, prs=prs or [])
+    from . import branches
+    named = branches.policy_branches(c.top)
     drop, keep = [], []
     for r in rows:
-        why, kept, merged = _clean_reason(c, r, c.default, prs)
+        why, kept, merged = _clean_reason(c, r, c.default, prs, named)
         if why:
             drop.append((r["name"], why))
         elif kept and (r["gone"] or merged or (r.get("pr") or {}).get("state") == "merged"):
@@ -1947,9 +1952,14 @@ def _ind(line: str) -> int:
 
 
 def _scalar(v: str) -> str:
+    """A one-line YAML value: a quoted one up to its closing quote, unescaped, so a comment after it (`"1" # note`)
+    is not part of it; a plain one without its trailing comment."""
     v = v.strip()
-    if v[:1] in ("'", '"') and v[-1:] == v[:1]:
-        return v[1:-1]
+    if v[:1] in ("'", '"'):
+        from . import pipelines
+        end = pipelines._qend(v, 0)
+        if end is not None and v[end + 1:].strip()[:1] in ("", "#"):
+            return pipelines._unquote(v[:end + 1])
     return re.sub(r"\s+#.*$", "", v)
 
 
@@ -2452,8 +2462,21 @@ def _commands(code: str, as_root: bool = False, depth: int = 0, state=None, wrap
     (see _segments), and, with `state` (the step's folder and variables), a wrapper script of the checkout that runs
     the command it is given (see _wrapper_script), with that command where the script runs it (`wrapped`). The
     redirects are (the files `>`, `>>`, `2>`, `&>` write, whether the shell that opens them runs as root): the shell
-    opens them, so `sudo pytest > ~/log` writes as the developer, and a `sudo sh -c` script's redirects as root."""
-    for argv, targets in shellparse.split_commands(code) or []:
+    opens them, so `sudo pytest > ~/log` writes as the developer, and a `sudo sh -c` script's redirects as root.
+    A subshell keeps what it sets: the variables and the folder (`state`) a command inside `$(…)`, `( … )` or one
+    element of a pipeline sets hold for the rest of that subshell only, as the shell runs them."""
+    levels = []
+    kept = []  # `state` where each open subshell started: the shell has it again after the subshell's `)`
+    piped, before = False, 0  # the command before ended in a pipe, at subshell level `before`
+    for (argv, targets, op, _), level in zip(shellparse.split_commands(code, ops=True, depths=levels) or [], levels):
+        if state is not None:
+            while len(kept) > level:
+                _restore(state, kept.pop())
+            while len(kept) < level:
+                kept.append(_saved(state))
+        pipe = op.strip("()") in ("|", "|&")
+        own = _saved(state) if state is not None and (pipe or (piped and level == before)) else None
+        piped, before = pipe, level
         argv = list(argv)
         if wrapped and _WRAPPED in argv:
             k = argv.index(_WRAPPED)
@@ -2468,6 +2491,21 @@ def _commands(code: str, as_root: bool = False, depth: int = 0, state=None, wrap
         elif wrapper:  # the command it is given first, so a skip names it; then the script around it
             yield from _commands(" ".join(shlex.quote(w) for w in wrapper[1]), root, depth + 1, state)
             yield from _commands(wrapper[0], root, depth + 1, state, wrapper[1])
+        if own is not None:  # a pipeline element runs in a subshell of its own
+            _restore(state, own)
+    while kept:
+        _restore(state, kept.pop())
+
+
+def _saved(state: dict) -> tuple:
+    """What a subshell may change of the step's `state` (_commands): its variables and its folder."""
+    return dict(state["env"]), state.get("here")
+
+
+def _restore(state: dict, saved: tuple) -> None:
+    state["env"].clear()
+    state["env"].update(saved[0])
+    state["here"] = saved[1]
 
 
 def _informational(argv, words) -> bool:
@@ -4742,12 +4780,15 @@ def _pr_merge(c, a) -> int:
         args += ["--subject", subject, "--body", body]
     if auto:
         args.append("--auto")
-    if not a.keep_branch and not auto:
+    from . import branches
+    lasting = branches.long_lived(c.top, p.get("headRefName") or "", c.default)  # never deleted, here or on GitHub
+    if not a.keep_branch and not lasting and not auto:
         args.append("--delete-branch")
     if a.dry_run:
         ok(f"dry run: would merge #{n} ({method}) into {p.get('baseRefName')}" +
            (" · auto, once the checks and reviews the base branch requires pass" if auto else "") +
-           ("" if a.keep_branch or auto else " · delete the branch"))
+           (f" · {p.get('headRefName')} kept: {lasting}" if lasting else
+            "" if a.keep_branch or auto else " · delete the branch"))
         if method == "squash":
             print(f"  subject: {subject}\n  body: " + (body.replace("\n", "\n        ") or "-"))
         return 0
@@ -4755,13 +4796,15 @@ def _pr_merge(c, a) -> int:
     if not done:
         return fail(f"gh pr merge failed: {err}")
     if not auto:
-        return _merged(c, a, p, method, "remote branch deleted")
+        return _merged(c, a, p, method, lasting or _remote_after_merge(c, p.get("headRefName")), lasting=bool(lasting))
     # gh merges at once a PR that nothing holds any more (the required checks passed meanwhile): what GitHub did
     now, err = gh_json(["pr", "view", str(n), "-R", c.slug, "--json", "state,autoMergeRequest"], c)
     state = (now or {}).get("state") if isinstance(now, dict) else None
     if state == "MERGED":
-        return _merged(c, a, p, method, "remote branch deleted" if repo.get("deleteBranchOnMerge") else
-                       "remote branch kept (the repository does not delete merged branches: dev branch prune --apply)")
+        return _merged(c, a, p, method, lasting or (
+            _remote_after_merge(c, p.get("headRefName")) if repo.get("deleteBranchOnMerge") else
+            "remote branch kept (the repository does not delete merged branches: dev branch prune --apply)"),
+            lasting=bool(lasting))
     if state == "OPEN" and now.get("autoMergeRequest"):
         ok(f"auto-merge ({method}) enabled for #{n}: GitHub merges it once the checks and reviews the base branch "
            f"requires pass, which can be before every job ends · dev ci watch --wait --pr {n}")
@@ -4773,12 +4816,26 @@ def _pr_merge(c, a) -> int:
                 f"it merged or waits")
 
 
-def _merged(c, a, p: dict, method: str, remote: str) -> int:
-    """The bookkeeping of a merged PR `p`: the local branch and its clean worktree (unless --keep-branch), the PR
-    cache, and the open items linked to the branch. `remote`: what happened to the remote branch."""
+def _remote_after_merge(c, head: str) -> str:
+    """What happened to a merged PR's branch on origin, as origin shows it now: deleted only once it is gone (branch
+    protection keeps a branch that gh was asked to delete)."""
+    rc, out, _ = core.git(c.top, "ls-remote", "--heads", "origin", f"refs/heads/{head}", timeout=60)
+    if rc != 0:
+        return "remote branch not checked (origin could not be read: dev branch prune lists it)"
+    if out.strip():
+        return "remote branch kept on GitHub (a branch protection rule can keep it: dev branch prune lists it)"
+    return "remote branch deleted"
+
+
+def _merged(c, a, p: dict, method: str, remote: str, lasting: bool = False) -> int:
+    """The bookkeeping of a merged PR `p`: the local branch and its clean worktree (unless --keep-branch, or the branch
+    is long-lived), the PR cache, and the open items linked to the branch. `remote`: what happened to the remote
+    branch; with `lasting`, why the branch is long-lived and stays on both sides."""
     n = p["number"]
     tail, kept = [f"merged #{n} ({method}) into {p.get('baseRefName')}"], ""
-    if not a.keep_branch:
+    if lasting:
+        tail.append(f"{p.get('headRefName')} kept: {remote}")
+    elif not a.keep_branch:
         tail.append(remote)
         note, kept = _after_merge(c, p.get("headRefName"), p)
         tail.append(note)
