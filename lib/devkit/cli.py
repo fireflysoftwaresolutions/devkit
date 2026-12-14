@@ -699,17 +699,55 @@ def _ls_rows(reg: dict, offline: bool = True) -> list:
     return rows
 
 
+def _short_names(names, widths) -> list:
+    """Each of `names` in at most its width of `widths` (one per name, or one for all), no two alike: a name that
+    fits stays whole; one that does not keeps its repository name (after the last /) whole and loses the end of its
+    owner ("signature-…/devkit"), or else its own end; where two still read the same, they keep their end and less
+    of their start. Names that read the same however they are cut stay whole."""
+    e = ui.glyph("ellipsis")
+    widths = list(widths) if isinstance(widths, (list, tuple)) else [widths] * len(names)
+
+    def options(name, room):
+        if len(name) <= room:
+            return [name]
+        keep = max(1, room - len(e))
+        owner, sep, repo = name.rpartition("/")
+        if sep and owner and len(repo) + len(e) + 2 <= room:  # at least one letter of the owner, then …/repo
+            out = [owner[:room - len(repo) - len(e) - 1] + e + "/" + repo]
+        else:
+            out = [name[:keep] + e]
+        out += [name[:i] + e + name[len(name) - keep + i:] for i in range(1, keep)]  # more of the start each time
+        return out + [name]
+
+    opts = [options(n, w) for n, w in zip(names, widths)]
+    pick = [0] * len(names)
+    while True:
+        texts = [o[k] for o, k in zip(opts, pick)]
+        seen: dict = {}
+        for t in texts:
+            seen[t] = seen.get(t, 0) + 1
+        clash = [i for i, t in enumerate(texts) if seen[t] > 1 and pick[i] < len(opts[i]) - 1]
+        if not clash:
+            return texts
+        for i in clash:
+            pick[i] += 1
+
+
 def _project_table(rows: list, cols: int) -> list:
     """The projects on this Mac, one row each (Sati's `dev ls`): the alias you type, the branch, your changes,
-    checks, worktrees and last activity; at 100 columns and wider also the size and the repository name."""
+    checks, worktrees and last activity; at 100 columns and wider also the size and the repository name (unless the
+    alias already ends with it). A name too long for its column is shortened so that every row still reads
+    differently (_short_names)."""
     wide = cols >= 100
     W = ui.text_width(cols) if not wide else min(cols, 120)
     heads = ["NAME", "BRANCH", "YOUR CHANGES", "CHECKS", "WORKTREES" if wide else "WT", "LAST"] + (
         ["SIZE"] if wide else [])
-    cells = []
+    cells, names = [], []
     for r in rows:
-        name = r["alias"] + (f" ({r['name']})" if wide and r["name"] and r["name"].lower() != r["alias"] else "")
-        cells.append([name + (" !" if r["layout"] else ""), r["branch"], r["changes"] or ui.glyph("none"),
+        alias, repo = r["alias"], (r["name"] or "").lower()
+        names.append(alias + (f" ({r['name']})" if wide and repo and repo != alias and not alias.endswith("/" + repo)
+                              else ""))
+        cells.append([names[-1] + (" !" if r["layout"] else ""), r["branch"], r["changes"] or ui.glyph("none"),
                       r["checks"] + (" " + r["checks_word"] if wide and r["checks_word"] else ""), str(r["worktrees"]),
                       ui.rel_time(r["last"], short=not wide) if not r["working"] else "now"]
                      + ([ui.size_text(r["size_kb"])] if wide else []))
@@ -719,6 +757,10 @@ def _project_table(rows: list, cols: int) -> list:
         over = sum(widths) - room
         if over > 0:
             widths[i] = max(floor, widths[i] - over)
+    fitted = _short_names(names, [widths[0] - (2 if r["layout"] else 0) for r in rows])
+    for c, r, name in zip(cells, rows, fitted):
+        c[0] = name + (" !" if r["layout"] else "")
+    widths[0] = max([widths[0]] + [len(c[0]) for c in cells])  # names that read the same however they are cut
     right = {4} | ({6} if wide else set())
 
     def fmt(vals, style=None):
@@ -794,12 +836,13 @@ def cmd_ls(a):
         cw = (ui.text_width(cols) - 4) // ncol
         for owner, names in by_owner.items():
             print(f"  {ui.bold(owner or 'other')} {ui.dim('· ' + str(len(names)))}")
+            names = _short_names(names, cw - 2)
             per = -(-len(names) // ncol)
             for i in range(per):
                 cells = [names[i + k * per] for k in range(ncol) if i + k * per < len(names)]
-                print("    " + "".join(ui.fit_cell(c, cw - 2).ljust(cw) for c in cells).rstrip())
+                print("    " + "".join(c.ljust(cw) for c in cells).rstrip())
         print()
-        example = amap.get(away[0]["id"], away[0]["id"])
+        example = min((amap.get(p["id"], p["id"]) for p in away), key=len)  # the command fits on its line
         print(f"  Get one on this Mac, for example {example}:")
         print(ui.command(f"dev clone {example}", 4))
     elif away:
