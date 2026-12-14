@@ -328,6 +328,14 @@ Every generated pipeline:
 - pins every action by commit SHA and every image by digest (`templates/ci/pins.json`), and sets least-privilege
   permissions and a timeout on every job.
 
+For a Node project whose test script runs `node --test`, the test step writes the JUnit report with Node's own
+reporters. Node reads its options only before the first test file, so the reporter flags go right after `--test`: a
+script that names its files (`node --test test/*.test.js`) runs as
+`node --test --test-reporter=spec … --test-reporter-destination=test-results/junit.xml test/*.test.js`, and one that
+names none runs the `test` script through the package manager with the flags after `--`. A script with a `pretest` or
+`posttest` hook, more than one command, or a wrapper such as `c8` runs as it is, and the pipeline promises no JUnit
+report for it.
+
 When the project has a delivery policy, its test gate is what the test job runs: on devkit, whose gate is
 `python3 -m compileall -q lib bin` and `unittest` on two Pythons, the job runs `python -m compileall -q lib bin` and
 `python -m unittest discover -s tests -t .` once, on the Python the setup step installs. The result audits clean by

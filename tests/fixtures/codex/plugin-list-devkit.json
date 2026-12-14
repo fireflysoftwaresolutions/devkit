@@ -1,0 +1,23 @@
+{
+ "installed": [
+  {
+   "pluginId": "devkit@firefly-devkit",
+   "name": "devkit",
+   "marketplaceName": "firefly-devkit",
+   "version": "26.11.28",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "local",
+    "path": "/Users/devuser/.local/share/devkit/codex-marketplace/plugin"
+   },
+   "marketplaceSource": {
+    "sourceType": "local",
+    "source": "/Users/devuser/.local/share/devkit/codex-marketplace"
+   },
+   "installPolicy": "AVAILABLE",
+   "authPolicy": "ON_INSTALL"
+  }
+ ],
+ "available": []
+}

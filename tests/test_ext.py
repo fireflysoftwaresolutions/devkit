@@ -1118,6 +1118,48 @@ class OutdatedTests(unittest.TestCase):
         self.assertIn("more than one kind", str(cm.exception))
 
 
+class InRepoPluginVersionTests(unittest.TestCase):
+    """claude-plugins-official gives no version for the plugins that live in it ("source": "./plugins/<name>"): it
+    is in the plugin's own .claude-plugin/plugin.json, read only inside the marketplace folder (resolved links
+    included). The marketplace copy is no git checkout, so git is never asked."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.h = make_homes(self.root)
+        self.market = self.h.claude / "plugins" / "marketplaces" / "claude-plugins-official"
+        (self.market / ".claude-plugin").mkdir(parents=True)
+        pid = "frontend-design@claude-plugins-official"
+        team = {"claude": {"plugins": [pid], "meta": {pid: {"why": "w", "license": "Apache-2.0"}}},
+                "codex": {"plugins": [], "meta": {}}, "skills": {"sources": []}}
+        self.entry = next(e for e in ext.catalog(team, {}, set()) if e.id == f"plugin:claude:{pid}")
+
+    def plugin(self, folder: Path, version: str):
+        (folder / ".claude-plugin").mkdir(parents=True)
+        (folder / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "frontend-design",
+                                                                           "version": version}))
+
+    def latest(self, source: str):
+        (self.market / ".claude-plugin" / "marketplace.json").write_text(json.dumps(
+            {"plugins": [{"name": "frontend-design", "source": source}]}))
+        return ext.Upstream(run=FakeRun(), h=self.h).latest(self.entry)
+
+    def test_an_in_repo_plugin_gives_the_version_of_its_own_plugin_json(self):
+        self.plugin(self.market / "plugins" / "frontend-design", "1.1.1")
+        self.assertEqual(self.latest("./plugins/frontend-design")["ref"], "1.1.1")
+
+    def test_a_source_that_leaves_the_marketplace_folder_is_not_read(self):
+        self.plugin(self.market / "plugins" / "frontend-design", "1.1.1")
+        self.assertEqual(self.latest("./plugins/frontend-design")["ref"], "1.1.1")
+        self.plugin(self.root / "outside", "9.9.9")
+        (self.market / "plugins" / "link").symlink_to(self.root / "outside")
+        for source in ("../../../../outside", "./plugins/link"):
+            with self.subTest(source=source), self.assertRaises(ext.UpstreamError) as caught:
+                self.latest(source)
+            self.assertIn("leaves the marketplace folder", str(caught.exception))
+
+
 class BumpTests(unittest.TestCase):
     def test_bump_changes_only_that_pin_and_keeps_the_format(self):
         text = (ROOT / "config" / "skills.json").read_text()
@@ -1612,7 +1654,7 @@ class DoctorEffectiveSetTests(unittest.TestCase):
 
     @staticmethod
     def codex_listing(ids, skip=()):
-        return "".join(f"{p}  installed, enabled\n" for p in ids if p not in skip)
+        return ext.codex_plugins_from_text("".join(f"{p}  installed, enabled\n" for p in ids if p not in skip))
 
     def test_a_plugin_the_developer_disabled_is_green(self):
         team = setup.load_conf("claude/plugins.json")["plugins"]
@@ -1644,7 +1686,7 @@ class DoctorEffectiveSetTests(unittest.TestCase):
     def test_the_impeccable_row_follows_the_effective_codex_plugins(self):
         imp = "impeccable@openai-curated-remote"
         with self.overlay({"remove": [f"plugin:codex:{imp}"]}):
-            _, _, ok, detail, _ = setup.impeccable_codex_check("")
+            _, _, ok, detail, _ = setup.impeccable_codex_check(ext.codex_plugins_from_text(""))
         self.assertTrue(ok, detail)
         self.assertIn("dev ext", detail)
 

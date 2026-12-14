@@ -368,6 +368,17 @@ ACTIVITIES = ("plan", "scope", "requirements", "research", "architecture", "ux",
 PROFILE = obj({"model": TEXT, "review_model": TEXT, "model_reasoning_effort": EFFORT,
                "plan_mode_reasoning_effort": EFFORT, "sandbox_mode": SANDBOX, "approval_policy": APPROVAL})
 PROFILES = mapping(TOKEN.check, PROFILE)
+# config/codex/config.json "model_fallbacks": for each model devkit prefers, the models to write instead, in order,
+# when the account does not list it
+MODEL_ID = pattern(r"[A-Za-z0-9][A-Za-z0-9._:-]*", "a model id")
+MODEL_FALLBACKS = mapping(MODEL_ID.check, array(MODEL_ID))
+
+
+def model_fallbacks_errors(value) -> list:
+    """What is wrong with a `model_fallbacks` map (config/codex/config.json), one line each; [] when it is valid."""
+    errors = []
+    _walk(value, MODEL_FALLBACKS, "model_fallbacks", errors)
+    return errors
 JOB = obj({"cmd": Rule(lambda v: isinstance(v, list) and bool(v) and all(NONEMPTY.check(x) for x in v),
                        "a nonempty list of command arguments"),
            "every": POSINT, "timeout": number(positive=True),
@@ -443,9 +454,10 @@ SCHEMA.update({
     "claude": obj({"default_mode": enum("bypassPermissions", "acceptEdits", "default"),
                    "subagent_model": TEXT, "subagent_effort": EFFORT,
                    "fast_mode_per_session": BOOL, "statusline": BOOL}),
+    # session_days: the cleanup removes Codex sessions untouched this many days; unset or 0 keeps them all (gc.py)
     "codex": obj({"mode": enum("full", "workspace"), "approval_policy": APPROVAL, "sandbox_mode": SANDBOX,
                   "max_subagent_threads": POSINT, "subagent_model": TEXT, "subagent_effort": EFFORT,
-                  "profiles": PROFILES}),
+                  "profiles": PROFILES, "session_days": number(0, 36500, whole=True)}),
     "skills": obj({"groups": array(enum("all", *GROUPS)), "optional": mapping(lambda k: k in GROUPS,
                    array(enum(*CLOUDS))), "enforce": BOOL, "rules": array(SKILL_RULE)}),
     "ext": obj({"add": array(Rule()), "remove": array(EXT_ID), "disable": array(EXT_ID),

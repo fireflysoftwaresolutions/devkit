@@ -422,6 +422,64 @@ echo "curl $*" >> "$STUB_LOG"
 exit 22
 """
 
+# A curl whose download is a stand-in for Homebrew's installer: it records whether it ran with analytics off, then
+# puts back the brew the test hid, where Homebrew installs it.
+CURL_HOMEBREW = """#!/bin/sh
+echo "curl $*" >> "$STUB_LOG"
+echo 'echo "homebrew installer (analytics: ${HOMEBREW_NO_ANALYTICS:-on})" >> "$STUB_LOG"'
+echo 'mv "$STUB_HIDDEN_BREW" "$STUB_BREW_AT"'
+"""
+
+
+class HomebrewAnalyticsTests(unittest.TestCase):
+    """Homebrew sends analytics unless it is told not to: the installer runs every brew command, Homebrew's own
+    installer included, with HOMEBREW_NO_ANALYTICS=1, and turns analytics off in Homebrew's own settings, so that a
+    brew run outside devkit's environment sends none either."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.m = Machine(Path(self.tmp.name))
+        self.m.signed_in.touch()
+        brew = self.m.stubs / "brew"
+        brew.write_text(brew.read_text().replace('echo "brew $*" >> "$STUB_LOG"',
+                                                 'echo "brew $* (analytics: ${HOMEBREW_NO_ANALYTICS:-on})" >> '
+                                                 '"$STUB_LOG"'))
+
+    def brew_calls(self) -> list:
+        return [c for c in self.m.calls() if c.startswith(("brew ", "homebrew installer"))]
+
+    def test_a_new_homebrew_installs_and_runs_without_analytics_then_turns_them_off(self):
+        at = self.m.brew_paths[0]
+        env = self.m.move_brew(at)
+        hidden = at.with_name("brew.hidden")
+        at.rename(hidden)  # no Homebrew yet: the installer downloads Homebrew's installer, which puts brew in place
+        (self.m.stubs / "curl").write_text(CURL_HOMEBREW)
+        (self.m.stubs / "curl").chmod(0o755)
+        rc, out = self.m.pipe("--no-setup", STUB_HIDDEN_BREW=str(hidden), STUB_BREW_AT=str(at), **env)
+        self.assertEqual(rc, 0, out)
+        calls = self.brew_calls()
+        self.assertEqual(calls[0], "homebrew installer (analytics: 1)")
+        self.assertEqual([c for c in calls if not c.endswith("(analytics: 1)")], [])
+        self.assertEqual(calls.count("brew analytics off (analytics: 1)"), 1)
+        self.assertIn("✓ Homebrew analytics off", out)
+
+    def test_a_homebrew_already_here_gets_its_analytics_turned_off_too(self):
+        rc, out = self.m.pipe("--no-setup")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("brew analytics off (analytics: 1)", self.brew_calls())
+        self.assertIn("✓ Homebrew analytics off", out)
+
+    def test_analytics_that_cannot_be_turned_off_do_not_stop_the_install(self):
+        brew = self.m.stubs / "brew"
+        brew.write_text(brew.read_text().replace(
+            "case \"$1\" in", 'if [ "$1" = analytics ]; then echo "Error: Permission denied" >&2; exit 1; fi\n'
+                              'case "$1" in', 1))
+        rc, out = self.m.pipe("--no-setup")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("! Homebrew analytics stay on: run brew analytics off", out)
+        self.assertIn("3 of 5  devkit", out)
+
 
 class IntelMacTests(unittest.TestCase):
     """Homebrew's own installer stops on Intel Macs (Homebrew/install PR #1140, merged 2026-09-11) and its .pkg is

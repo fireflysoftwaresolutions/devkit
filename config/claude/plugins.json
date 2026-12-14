@@ -23,18 +23,25 @@
       "command": "npx",
       "args": [
         "-y",
-        "chrome-devtools-mcp@1.12.0",
+        "chrome-devtools-mcp@1.16.0",
         "--no-usage-statistics",
         "--no-performance-crux"
-      ]
+      ],
+      "env": {
+        "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",
+        "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"
+      }
     },
     "angular-cli": {
       "command": "npx",
       "args": [
         "-y",
-        "@angular/cli@22.2.6",
+        "@angular/cli@22.3.1",
         "mcp"
-      ]
+      ],
+      "env": {
+        "NG_CLI_ANALYTICS": "false"
+      }
     }
   },
   "retired": [

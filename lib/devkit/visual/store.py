@@ -49,6 +49,11 @@ each step's new capture compared with the one the earlier walk took (`verificati
 root of are checked on the same evidence (R23). A judgment finding waits for a reviewer, who accepts it with
 `--accept --why`.
 
+Records name a Mac by its machine id, never by its hostname, which often names the person whose Mac it is.
+Records from before the machine id hold hostnames; `scrub_hosts` (`dev visual scrub`) names each such Mac by its
+machine id when the evidence tells which Mac it was (first the machine id the record's agent session names
+elsewhere, then this Mac's own hostnames and pictures), and names no Mac otherwise.
+
 Errors are VisualError (a ValueError): the message says what happened and what to do, and nothing was written.
 """
 from __future__ import annotations
@@ -1679,8 +1684,10 @@ def _settle(project: str, f: dict, v: dict, result: str, what: str, note: str = 
         message = (f"{fid} came from judgment. Before and after are in the report; accept with dev visual verify "
                    f"{fid} --accept --why \"…\"")
     elif only and _waits_for_review(doc) and doc.get("status") == "fixed":
-        message = (f"{fid}: {note}, so its status stays {doc['status']} until a reviewer compares the before and after "
-                   f"and accepts it: dev visual verify {fid} --accept --why \"…\"")
+        # with no picture before here, the reviewer has the new capture alone to look at
+        look = f"looks at {what}" if away else "compares the before and after"
+        message = (f"{fid}: {note}, so its status stays {doc['status']} until a reviewer {look} and accepts it: dev "
+                   f"visual verify {fid} --accept --why \"…\"")
     else:
         message = f"{fid}: {note}, so its status stays {doc['status']}."
     return _outcome(doc, result, message)
@@ -2021,3 +2028,152 @@ def share(project: str, rid: str) -> dict:
     shas = [sha for _c, sha, _b in pictures]
     _update(project, rid, lambda d: _history(d, "shared", None, pictures=shas, host=vmap.this_mac()))
     return {"media": out, "bytes": sum(sizes.values())}
+
+
+# --------------------------------------------------------------------------- hostnames out of older records
+
+SCRUB_HOWS = ("this Mac", "session", "none")
+
+
+def visual_projects() -> list:
+    """The projects the handoff repository holds visual records of: each folder under visual/ with an audits/,
+    captures/, or findings/ folder, as its project id (owner/repo, or host/group/…/repo), sorted."""
+    top = core.HANDOFF / "visual"
+    found = set()
+    for kind in ("audits", "captures", "findings"):
+        for folder in top.glob(f"**/{kind}") if top.is_dir() else ():
+            project = "/".join(folder.parent.relative_to(top).parts)
+            try:
+                vmap.root(project)
+            except vmap.MapError:
+                continue
+            if folder.is_dir():
+                found.add(project)
+    return sorted(found)
+
+
+def _hostname_in(value) -> str:
+    """The hostname a record's Mac field holds (`by.host`, a history entry's `host`, or `image.where` after
+    `local:`), or "" for a machine id or nothing."""
+    name = str(value or "").removeprefix("local:")
+    return "" if not name or identity.MACHINE_ID.fullmatch(name) else name
+
+
+def _seconds(text):
+    try:
+        return calendar.timegm(time.strptime(str(text), "%Y-%m-%dT%H:%M:%SZ"))
+    except ValueError:
+        return None
+
+
+def _session_macs(projects: list) -> dict:
+    """Each agent session's machine ids, as the projects' audits and captures name them: a session runs on one Mac.
+    A shell's session (`human-shell-<pid>`) is left out, since the same pid runs on many Macs."""
+    macs = {}
+    for project in projects:
+        for kind in ("VA", "VC"):
+            for doc in _all(project, kind):
+                by = doc.get("by") if isinstance(doc.get("by"), dict) else {}
+                session, host = by.get("session"), str(by.get("host") or "")
+                if isinstance(session, str) and session and not session.startswith("human-") and \
+                        identity.MACHINE_ID.fullmatch(host):
+                    macs.setdefault(session, set()).add(host)
+    return macs
+
+
+def _hostname_changes(project: str, doc: dict, ctx: dict) -> list:
+    """The fields of `doc` that name a Mac by hostname, each with the machine id it names the Mac by instead (None:
+    no Mac) and the evidence (SCRUB_HOWS). -> [(path, old value, new value, how)]"""
+    by = doc.get("by") if isinstance(doc.get("by"), dict) else {}
+    image = doc.get("image") if isinstance(doc.get("image"), dict) else {}
+    sha = image.get("sha256")
+    picture = isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha) is not None and \
+        (store_dir(project) / "blobs" / f"{sha}.png").is_file()
+    mine_by = ctx["user"] is not None and by.get("user") == ctx["user"]
+
+    def mac(name, at, mine, held, session):
+        # a session runs on one Mac: the one Mac its other records name outweighs this Mac's own evidence, since a
+        # picture here may have been synced or copied in and another Mac may have carried the same hostname. This
+        # Mac's evidence decides only when the session names no Mac; a session that names several tells nothing
+        ids = (ctx["sessions"].get(session) or set()) if isinstance(session, str) else set()
+        if len(ids) == 1:
+            return next(iter(ids)), "session"
+        if not ids and mine and (held or (at is not None and identity.was_this_mac(name, at, ctx["machine"]))):
+            return ctx["me"], "this Mac"
+        return None, "none"
+
+    out = []
+    taken = _seconds(doc.get("taken"))
+    for path, value, local in ((("by", "host"), by.get("host"), False), (("image", "where"), image.get("where"), True)):
+        name = _hostname_in(value)
+        if name:
+            new, how = mac(name, taken, mine_by, picture, by.get("session"))
+            out.append((path, value, f"local:{new}" if local and new else new, how))
+    for i, entry in enumerate(doc.get("history") or ()):
+        name = _hostname_in(entry.get("host")) if isinstance(entry, dict) else ""
+        if name:
+            # a history entry names the Mac that wrote it, not the one that holds the picture, and has no session
+            mine = ctx["user"] is not None and entry.get("by") == ctx["user"]
+            new, how = mac(name, _seconds(entry.get("at")), mine, False, None)
+            out.append((("history", i, "host"), entry.get("host"), new, how))
+    return out
+
+
+def _put(doc: dict, path: tuple, old, new) -> None:
+    """Set the field at `path` to `new` when it still holds `old`; a history entry's host is left out for no Mac,
+    as _history leaves out what is None."""
+    *parents, last = path
+    holder = doc
+    for key in parents:
+        try:
+            holder = holder[key]
+        except (KeyError, IndexError, TypeError):
+            return
+    if not isinstance(holder, dict) or holder.get(last) != old:
+        return
+    if new is None and parents and parents[0] == "history":
+        del holder[last]
+    else:
+        holder[last] = new
+
+
+def scrub_hosts(projects: list, *, apply: bool = False) -> dict:
+    """`dev visual scrub`: name each Mac in the projects' visual records by its machine id, never by its hostname,
+    which the records of devkit before the machine id hold (an audit's and a capture's `by.host`, a capture's
+    `image.where`, and the `host` of a history entry share wrote). A record names the Mac its agent session's other
+    records name, when they name exactly one; when they name none, this Mac, if the record is this user's and this
+    Mac carried that hostname then (identity.was_this_mac) or holds the capture's picture; else no Mac. A dry run
+    unless `apply`, which writes each record through _update, under its lock; a second run changes nothing. Refuses
+    on a Mac without a machine id, which cannot tell its records from another Mac's. -> {applied, mac, records:
+    [{project, id, how}], counts, projects: {project: {records, this Mac, session, none}}, busy: [ids]}"""
+    me = vmap.this_mac()
+    if not me:
+        raise VisualError("devkit keeps no machine id on this Mac (it could not write ~/.local/state/devkit/"
+                          "machine.json), so it cannot tell this Mac's records from another Mac's. Nothing was "
+                          "written. Make that folder writable (dev doctor says what is wrong), then run it again.")
+    ctx = {"me": me, "machine": identity.machine(), "user": _user(), "sessions": _session_macs(projects)}
+    out = {"applied": bool(apply), "mac": me, "records": [], "counts": dict.fromkeys(SCRUB_HOWS, 0), "projects": {},
+           "busy": []}
+    for project in projects:
+        tally = {"records": 0, **dict.fromkeys(SCRUB_HOWS, 0)}
+        out["projects"][project] = tally
+        for kind in ("VA", "VC", "VF"):
+            for doc in _all(project, kind):
+                changes = _hostname_changes(project, doc, ctx)
+                if not changes:
+                    continue
+                how = changes[0][3]
+                if apply:
+                    def fn(d, changes=changes):
+                        for path, old, new, _how in changes:
+                            _put(d, path, old, new)
+                    try:
+                        _update(project, doc["id"], fn)
+                    except VisualError:
+                        out["busy"].append(doc["id"])
+                        continue
+                tally["records"] += 1
+                tally[how] += 1
+                out["counts"][how] += 1
+                out["records"].append({"project": project, "id": doc["id"], "how": how})
+    return out

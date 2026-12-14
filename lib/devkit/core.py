@@ -68,7 +68,7 @@ os.environ["PATH"] = ":".join(dict.fromkeys((sandbox_path() or _EXTRA_PATH) + os
 
 # --------------------------------------------------------------------------- config
 
-from . import configschema
+from . import budget, configschema
 from .configschema import (DEFAULTS, AUDIT_LEVELS, AUDIT_FLOOR_MIN, AUDIT_RULES, PROGRESS_RULES,
                            SLOT_KINDS, audit_config, progress_config)
 from .refusal import Busy, Refusal  # noqa: F401  (core.Refusal and core.Busy: what a command refuses, cli.main's seam)
@@ -685,20 +685,51 @@ _LOOKUP = object()
 
 
 AGENT_EXECUTABLES = ("claude", "codex", "gemini", "opencode")  # coding agents a shell call may start, nested or not
+_PATH_WORDS = 16  # words of a command line a program path with spaces may take, at most
+
+
+def _is_agent_program(program: str) -> bool:
+    return os.path.basename(program).casefold() in AGENT_EXECUTABLES or "/claude/versions/" in program
+
+
+def _program(args: str, words: list) -> tuple:
+    """(how many of a command line's leading words its program takes, the program). `ps` prints a process's arguments
+    joined by spaces, so a program path with a space in it is several words: Claude Desktop runs Claude Code from
+    …/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude. The first word, unless
+    it is an absolute path that names nothing on disk and a longer run of leading words (no option and no other
+    absolute path among them) names an existing executable file: a reading devkit cannot check on disk is never
+    taken, so the text after a program (its arguments) is never read as the program."""
+    first = words[0]
+    if not first.startswith("/") or os.path.lexists(first):
+        return 1, first
+    ends = [m.end() for m in re.finditer(r"\S+", args)]  # where each word ends: the spaces between kept as printed
+    for n in range(2, min(len(words), _PATH_WORDS) + 1):
+        if words[n - 1].startswith(("-", "/")):
+            break
+        path = args[:ends[n - 1]].lstrip()
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return n, path
+    return 1, first
 
 
 def is_agent_process(args: str) -> bool:
     """True when a command line is an agent: Claude Code, Codex, Gemini CLI or opencode, or their desktop apps, by the
-    executable's name, also when node runs it (an npx or npm install's node_modules/.bin/codex)."""
+    executable's name, also when node runs it (an npx or npm install's node_modules/.bin/codex), and when the
+    program's path has spaces in it (_program)."""
     words = (args or "").split()
     if not words:
         return False
-    exe = os.path.basename(words[0]).casefold()
-    if exe in AGENT_EXECUTABLES or "/claude/versions/" in words[0]:
+    if _is_agent_program(words[0]):
         return True
+    n, program = 1, words[0]
+    if program.startswith("/") and any(a in args.casefold() for a in AGENT_EXECUTABLES):
+        n, program = _program(args, words)
+        if _is_agent_program(program):
+            return True
+    exe = os.path.basename(program).casefold()
     return exe.startswith("node") and any(
         "claude-code" in w or "@openai/codex" in w or "@google/gemini-cli" in w or "opencode-ai" in w
-        or os.path.basename(w).casefold() in AGENT_EXECUTABLES for w in words[1:3])
+        or os.path.basename(w).casefold() in AGENT_EXECUTABLES for w in words[n:n + 2])
 
 
 def _ancestry():
@@ -1324,8 +1355,8 @@ def _lock_file(lock: Path, wait: float):
     """An open descriptor of the lock file `lock` holding its flock, or None when another process kept it for `wait`
     seconds. `dev sleep` removes a lock file nobody holds (remove_idle_lock): one removed between this open and its
     flock is locked by nobody else, so once the flock is held the path must still name it; else the lock is taken
-    again on the file the path names now."""
-    deadline = time.monotonic() + wait
+    again on the file the path names now. In a hook, `wait` ends by its deadline too (budget.wait)."""
+    deadline = time.monotonic() + budget.wait(wait)
     while True:
         fd = os.open(str(lock), os.O_RDWR | os.O_CREAT, 0o600)
         try:
