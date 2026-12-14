@@ -1145,18 +1145,20 @@ def _finite_float(text):
     return f
 
 
-def load_json(text, allow_nan=True):
+def load_json(text, allow_nan=True, trusted=False):
     """json.loads for text another machine or person may have written -> its value, or ValueError when no reader can
     read it: json.JSONDecodeError when it is not JSON (cut short, say), JSONDepthError past what the parser can nest
     or hold (RecursionError, MemoryError) or nested deeper than JSON_MAX_DEPTH, JSONNonFiniteError for NaN or Infinity
     or a number past a float's range when `allow_nan` is false (text a Node program reads too, such as Claude Code's
     settings), and the parser's own ValueError otherwise (an integer of more digits than Python converts). Every
-    devkit read of such text parses it with this (read_json, audit.parse_line)."""
+    devkit read of such text parses it with this (read_json, audit.parse_line). `trusted` skips the walk to
+    JSON_MAX_DEPTH and keeps the parser's own guard: only state's record reader passes it, for a private record only
+    devkit writes (state._record_text)."""
     try:
         v = json.loads(text) if allow_nan else json.loads(text, parse_constant=_no_nonfinite, parse_float=_finite_float)
     except (RecursionError, MemoryError):
         raise JSONDepthError("nested too deep to parse") from None
-    if _json_deeper(v, text):
+    if not trusted and _json_deeper(v, text):
         raise JSONDepthError(f"nested deeper than {JSON_MAX_DEPTH} levels")
     return v
 
