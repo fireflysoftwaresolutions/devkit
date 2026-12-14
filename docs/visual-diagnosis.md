@@ -43,14 +43,15 @@ checked, or `n/a` with the reason, so the report shows what was checked and what
 You need:
 
 - The pinned browser tools: `@playwright/cli` 0.1.25 with Chromium 1255, and axe-core 4.14.0. Install them with
-  `dev install --only tools`. npm installs the pinned CLI without its install scripts, so no browser comes with it:
-  the same step reads the Chromium revision the installed CLI starts and, when
+  `dev install --only tools`; `dev update` runs the same step. A package that is installed at another version than
+  its pin, such as `@playwright/cli` 0.1.24 after a pin moved, goes to its pin first (`moved @playwright/cli 0.1.24 →
+  0.1.25, devkit's pin`). npm installs the pinned CLI without its install scripts, so no browser comes with it: the
+  same step then reads the Chromium revision the installed CLI starts and, when
   `~/Library/Caches/ms-playwright/chromium-<revision>` is missing, downloads it with
-  `playwright-cli install-browser chromium` (about 180 MB). It does this again after a pin moves to a new Chromium,
-  and says `Chromium 1255 for @playwright/cli is in place` when there is nothing to do. With `packages.auto` off, or
-  when the download fails, the step prints that command for you to run. `dev doctor` reports a package version that
-  differs from the pin. Without axe-core, captures still work, and the report says that the accessibility rules did
-  not run.
+  `playwright-cli install-browser chromium` (about 180 MB). It says `Chromium 1255 for @playwright/cli is in place`
+  when there is nothing to do. With `packages.auto` off, or when a move or the download fails, the step prints the
+  command for you to run, and `dev doctor` reports a package version that differs from the pin. Without axe-core,
+  captures still work, and the report says that the accessibility rules did not run.
 - gitleaks, which every capture uses to find secrets in the page's text before anything is written. Without it, a
   capture fails and records nothing. `dev install --only tools` installs it too.
 - Your app running on this Mac (`localhost`, `127.0.0.1`, or `::1`) with **fixture or demo data**. Never capture

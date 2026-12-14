@@ -1457,6 +1457,7 @@ class AgentOffTests(unittest.TestCase):
                                       ["x"]), \
                     mock.patch.object(wizard, "install_packages", lambda *a, **k: seen.update(k) or 0), \
                     mock.patch.object(setup, "ensure_pinned_chromium", lambda groups: None), \
+                    mock.patch.object(setup, "move_npm_pins", lambda groups: None), \
                     mock.patch("devkit.toolchain.postinstall", lambda keys: []), \
                     mock.patch("devkit.toolchain.groups", lambda *a: []), mock.patch("sys.stdout", io.StringIO()):
                 setup.setup_tools()
@@ -1527,6 +1528,96 @@ class PinnedChromiumTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertIn("Chromium 1255 for @playwright/cli is missing (packages.auto is off): "
                       "playwright-cli install-browser chromium", out)
+
+
+class PinMoveTests(unittest.TestCase):
+    """A package devkit pins (config/npm-globals.txt `name@version`) that is installed at another version goes to its
+    pin in the tools step, before the Chromium step, so that the browser matches the new pin; a package devkit does
+    not pin stays at the version it has. Stand-ins play npm and playwright-cli: nothing is installed or downloaded."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.root, self.browsers = base / "node_modules", base / "ms-playwright"
+        self.pin = {wizard.npm_spec(s)[0]: wizard.npm_spec(s)[1]
+                    for s in wizard.filtered(setup.CONF / "npm-globals.txt", {"node"}) if wizard.npm_spec(s)[1]}
+        self.package("@playwright/cli", "0.1.24", chromium="1254")  # the pin before the last move
+        self.package("axe-core", self.pin["axe-core"])
+        self.package("typescript", "5.0.0")  # devkit does not pin it: whatever version it has stays
+        (self.browsers / "chromium-1254").mkdir(parents=True)
+        self.calls = []
+
+    def package(self, name, version, chromium=None):
+        (self.root / name).mkdir(parents=True, exist_ok=True)
+        (self.root / name / "package.json").write_text(json.dumps({"name": name, "version": version}))
+        if chromium:
+            pw = self.root / name / "node_modules" / "playwright-core"
+            pw.mkdir(parents=True, exist_ok=True)
+            (pw / "browsers.json").write_text(json.dumps({"browsers": [{"name": "chromium", "revision": chromium}]}))
+
+    def tools_step(self, auto=True, npm_rc=0):
+        def sh(argv, timeout=None, **kw):
+            argv = list(argv)
+            self.calls.append(argv)
+            if argv[:3] == ["npm", "install", "-g"] and npm_rc == 0:
+                for spec in argv[3:]:
+                    name, version = wizard.npm_spec(spec)
+                    if version:  # what npm leaves: the pinned version, with the Playwright it brings
+                        self.package(name, version, chromium="1255" if name == "@playwright/cli" else None)
+            if argv == ["playwright-cli", "install-browser", "chromium"]:
+                (self.browsers / "chromium-1255").mkdir(parents=True)
+            return (npm_rc, "", "") if argv[0] == "npm" else (0, "", "")
+        out = io.StringIO()
+        cfg = core.deep_merge(core.DEFAULTS, {"stacks": ["node"], "frameworks": [], "hosts": [], "clouds": [],
+                                              "agents": {"claude": False, "codex": False}, "packages": {"auto": auto}})
+        with mock.patch.dict(core.CFG, cfg, clear=True), \
+                mock.patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": str(self.browsers)}), \
+                mock.patch.object(setup, "sh", sh), mock.patch.object(setup, "PIN_MOVES", [], create=True), \
+                mock.patch.object(core, "have", lambda t: True), \
+                mock.patch.object(wizard, "missing_packages", lambda groups: []), \
+                mock.patch.object(wizard, "missing_npm_packages", lambda groups: []), \
+                mock.patch.object(wizard, "_npm_folder", lambda: self.root), \
+                mock.patch("devkit.toolchain.postinstall", lambda keys: []), contextlib.redirect_stdout(out):
+            setup.setup_tools()
+            moves = list(setup.PIN_MOVES)
+        return out.getvalue(), moves
+
+    def test_a_pinned_package_at_another_version_moves_to_its_pin_and_then_gets_its_chromium(self):
+        out, moves = self.tools_step()
+        self.assertEqual(self.calls, [[*wizard.NPM_INSTALL, "--ignore-scripts", f"@playwright/cli@{self.pin['@playwright/cli']}"],
+                                      ["playwright-cli", "install-browser", "chromium"]])
+        move = f"@playwright/cli 0.1.24 → {self.pin['@playwright/cli']}"
+        self.assertEqual(moves, [move])
+        self.assertIn(f"moved {move}, devkit's pin", out)
+        self.assertIn("Chromium 1255 for @playwright/cli downloaded", out)
+        self.assertEqual(json.loads((self.root / "typescript" / "package.json").read_text())["version"], "5.0.0")
+
+    def test_with_packages_auto_off_it_names_the_move_and_installs_nothing(self):
+        out, moves = self.tools_step(auto=False)
+        self.assertEqual((self.calls, moves), ([], []))
+        self.assertIn(f"@playwright/cli 0.1.24 is installed, devkit pins {self.pin['@playwright/cli']} (packages.auto "
+                      f"is off): npm install -g --ignore-scripts @playwright/cli@{self.pin['@playwright/cli']}", out)
+
+    def test_a_move_that_fails_says_so_with_its_command_and_records_no_move(self):
+        out, moves = self.tools_step(npm_rc=1)
+        self.assertEqual(moves, [])
+        self.assertIn(f"@playwright/cli stays at 0.1.24 (devkit pins {self.pin['@playwright/cli']}): npm exit code 1; "
+                      f"run npm install -g --ignore-scripts @playwright/cli@{self.pin['@playwright/cli']}", out)
+        self.assertNotIn(["playwright-cli", "install-browser", "chromium"], self.calls)  # its Chromium 1254 is there
+
+    def test_the_install_summary_names_the_packages_moved_to_their_pins(self):
+        agent_session(self)
+
+        def tools():
+            setup.PIN_MOVES.append("@playwright/cli 0.1.24 → 0.1.25")
+        with installing() as _, mock.patch.object(setup, "setup_tools", side_effect=tools), \
+                mock.patch.object(setup, "PIN_MOVES", ["axe-core 4.13.0 → 4.14.0"], create=True), \
+                mock.patch("sys.stdout", io.StringIO()) as out:  # a list an earlier run left: never shown again
+            self.assertEqual(setup.run_install(as_pinned=True), 0)
+        text = out.getvalue()
+        self.assertIn("Moved to devkit's pins: @playwright/cli 0.1.24 → 0.1.25", text)
+        self.assertNotIn("axe-core 4.13.0", text)
 
 
 # --------------------------------------------------------------------------- without a terminal, and --yes
