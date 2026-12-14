@@ -1364,6 +1364,7 @@ def prune_plan(top, prs=None, offline=False, where=("local", "remote"), now=None
                 numbers = {p.get("number") for p in opens}
                 prs = opens + [p for p in prs if p.get("number") not in numbers]
     held, unreadable = read_embargoes(c.pid)
+    named = policy_branches(c.top)
     done = backups(c.pid)
     trees = registry.list_worktrees(Path(c.main))
     in_main = (trees[:1] or [{}])[0].get("branch")
@@ -1391,11 +1392,10 @@ def prune_plan(top, prs=None, offline=False, where=("local", "remote"), now=None
              "worktree": w["path"] if w else None, "action": "keep", "why": "",
              "backup": bool((done.get(name) or {}).get("backup")),
              "pr_merged": m["how"] == "pr" or pr_merge(c.top, name, sha, base, mine) is not None}
-        protect = ("the default branch" if name == c.default else
-                   "a permanent branch" if name in _permanent() else
-                   "the current branch" if name == c.branch else
-                   "checked out in the main checkout" if kind == "local" and name == in_main else
-                   "embargoed" if name in (held or {}) else None)
+        protect = long_lived(c.top, name, c.default, named) or (
+            "the current branch" if name == c.branch else
+            "checked out in the main checkout" if kind == "local" and name == in_main else
+            "embargoed" if name in (held or {}) else None)
         if protect:
             r.update(state="protected", why=f"protected: {protect}")
         elif open_pr:
@@ -1435,6 +1435,52 @@ def prune_plan(top, prs=None, offline=False, where=("local", "remote"), now=None
 def _permanent() -> set:
     from . import gitrules
     return set(gitrules.PERMANENT_BRANCHES)
+
+
+_FLOW_STEP = re.compile(r"\s*(?:→|->|,|;)\s*")  # what separates the steps of a branch model or a release flow
+_STEP_NAME = re.compile(r"`?([A-Za-z0-9][\w./-]*)`?")  # a step that is one name and nothing else
+_BACKTICKED = re.compile(r"`([A-Za-z0-9][\w./-]*)`")
+
+
+def policy_branches(top) -> dict:
+    """branch -> the field of the project's delivery policy that names it as a long-lived branch: its branch model or
+    release flow names it as a whole step (between arrows, commas and semicolons: staging in `feat/* → staging →
+    main`) or in backticks, and a branch of that name exists here or on origin. A flow is prose, so its other words
+    name no branch: devkit's own `… → tag on main → GitHub release (dev release)` names none."""
+    from . import gitx
+    policy = gitx.delivery_policy(top)
+    named = {}
+    for key in ("branch_model", "release_flow"):
+        text = policy.get(key)
+        if not isinstance(text, str):
+            continue
+        steps = [m.group(1) for m in (_STEP_NAME.fullmatch(s) for s in _FLOW_STEP.split(text.strip())) if m]
+        for name in steps + _BACKTICKED.findall(text):
+            named.setdefault(name.rstrip("./-"), key)
+    if not named:
+        return {}
+    refs = core.gitout(top, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads", "refs/remotes/origin")
+    have = {r[len("origin/"):] if r.startswith("origin/") else r for r in refs.splitlines()}
+    return {name: key for name, key in named.items() if name in have}
+
+
+def long_lived(top, name: str, default: str, named=None) -> str:
+    """Why `name` is a long-lived branch that devkit never deletes, here or on the remote, or '': the default branch,
+    a permanent one (main, master, develop, trunk, gh-pages) or one the delivery policy names (policy_branches; pass
+    `named`, its result, when asking for many branches)."""
+    if not name:
+        return ""
+    if name == default:
+        return "the default branch"
+    if name in _permanent():
+        return "a permanent branch"
+    field = (policy_branches(top) if named is None else named).get(name)
+    return policy_reason(field) if field else ""
+
+
+def policy_reason(field: str) -> str:
+    """Why a branch the delivery policy names stays: the field to read, or change, in `dev delivery`."""
+    return f"a long-lived branch the delivery policy's {field} names"
 
 
 def _record(plan: dict, r: dict, what: str, outcome: str = "ok", error: str = "") -> None:

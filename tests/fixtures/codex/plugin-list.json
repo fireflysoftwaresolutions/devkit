@@ -1,0 +1,287 @@
+{
+ "installed": [
+  {
+   "pluginId": "documents@openai-primary-runtime",
+   "name": "documents",
+   "marketplaceName": "openai-primary-runtime",
+   "version": "26.1123.11515",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "local",
+    "path": "/Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime/plugins/documents"
+   },
+   "marketplaceSource": {
+    "sourceType": "local",
+    "source": "/Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime"
+   },
+   "installPolicy": "AVAILABLE",
+   "authPolicy": "ON_USE"
+  },
+  {
+   "pluginId": "pdf@openai-primary-runtime",
+   "name": "pdf",
+   "marketplaceName": "openai-primary-runtime",
+   "version": "26.1123.11515",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "local",
+    "path": "/Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime/plugins/pdf"
+   },
+   "marketplaceSource": {
+    "sourceType": "local",
+    "source": "/Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime"
+   },
+   "installPolicy": "AVAILABLE",
+   "authPolicy": "ON_USE"
+  },
+  {
+   "pluginId": "spreadsheets@openai-primary-runtime",
+   "name": "spreadsheets",
+   "marketplaceName": "openai-primary-runtime",
+   "version": "26.1123.11515",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "local",
+    "path": "/Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime/plugins/spreadsheets"
+   },
+   "marketplaceSource": {
+    "sourceType": "local",
+    "source": "/Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime"
+   },
+   "installPolicy": "AVAILABLE",
+   "authPolicy": "ON_USE"
+  },
+  {
+   "pluginId": "presentations@openai-primary-runtime",
+   "name": "presentations",
+   "marketplaceName": "openai-primary-runtime",
+   "version": "26.1123.11515",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "local",
+    "path": "/Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime/plugins/presentations"
+   },
+   "marketplaceSource": {
+    "sourceType": "local",
+    "source": "/Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime"
+   },
+   "installPolicy": "AVAILABLE",
+   "authPolicy": "ON_USE"
+  },
+  {
+   "pluginId": "template-creator@openai-primary-runtime",
+   "name": "template-creator",
+   "marketplaceName": "openai-primary-runtime",
+   "version": "26.1123.11515",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "local",
+    "path": "/Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime/plugins/template-creator"
+   },
+   "marketplaceSource": {
+    "sourceType": "local",
+    "source": "/Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime"
+   },
+   "installPolicy": "AVAILABLE",
+   "authPolicy": "ON_USE"
+  },
+  {
+   "pluginId": "codex-app-tools@openai-bundled",
+   "name": "codex-app-tools",
+   "marketplaceName": "openai-bundled",
+   "version": "26.1120.50957",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "local",
+    "path": "/Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled/plugins/codex-app-tools"
+   },
+   "marketplaceSource": {
+    "sourceType": "local",
+    "source": "/Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled"
+   },
+   "installPolicy": "AVAILABLE",
+   "authPolicy": "ON_INSTALL"
+  },
+  {
+   "pluginId": "browser@openai-bundled",
+   "name": "browser",
+   "marketplaceName": "openai-bundled",
+   "version": "26.1120.50957",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "local",
+    "path": "/Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled/plugins/browser"
+   },
+   "marketplaceSource": {
+    "sourceType": "local",
+    "source": "/Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled"
+   },
+   "installPolicy": "AVAILABLE",
+   "authPolicy": "ON_INSTALL"
+  },
+  {
+   "pluginId": "unified-computer-use@openai-bundled",
+   "name": "unified-computer-use",
+   "marketplaceName": "openai-bundled",
+   "version": "26.1120.50957",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "local",
+    "path": "/Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled/plugins/unified-computer-use"
+   },
+   "marketplaceSource": {
+    "sourceType": "local",
+    "source": "/Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled"
+   },
+   "installPolicy": "AVAILABLE",
+   "authPolicy": "ON_INSTALL"
+  },
+  {
+   "pluginId": "computer-use@openai-bundled",
+   "name": "computer-use",
+   "marketplaceName": "openai-bundled",
+   "version": "1.0.1002056",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "local",
+    "path": "/Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled/plugins/computer-use"
+   },
+   "marketplaceSource": {
+    "sourceType": "local",
+    "source": "/Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled"
+   },
+   "installPolicy": "AVAILABLE",
+   "authPolicy": "ON_INSTALL"
+  },
+  {
+   "pluginId": "visualize@openai-bundled",
+   "name": "visualize",
+   "marketplaceName": "openai-bundled",
+   "version": "1.0.114",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "local",
+    "path": "/Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled/plugins/visualize"
+   },
+   "marketplaceSource": {
+    "sourceType": "local",
+    "source": "/Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled"
+   },
+   "installPolicy": "AVAILABLE",
+   "authPolicy": "ON_INSTALL"
+  },
+  {
+   "pluginId": "devkit@firefly-devkit",
+   "name": "devkit",
+   "marketplaceName": "firefly-devkit",
+   "version": "26.11.28",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "local",
+    "path": "/Users/devuser/.local/share/devkit/codex-marketplace/plugin"
+   },
+   "marketplaceSource": {
+    "sourceType": "local",
+    "source": "/Users/devuser/.local/share/devkit/codex-marketplace"
+   },
+   "installPolicy": "AVAILABLE",
+   "authPolicy": "ON_INSTALL"
+  },
+  {
+   "pluginId": "codex-security@openai-curated-remote",
+   "name": "codex-security",
+   "marketplaceName": "openai-curated-remote",
+   "version": "0.1.34",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "remote",
+    "id": "Plugin_1e648473be9c8191a91ac3947151af55"
+   },
+   "installPolicy": "AVAILABLE",
+   "authPolicy": "ON_INSTALL"
+  },
+  {
+   "pluginId": "impeccable@openai-curated-remote",
+   "name": "impeccable",
+   "marketplaceName": "openai-curated-remote",
+   "version": "4.13.8",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "remote",
+    "id": "plugins_6a5028ae047081918e3dfde753112690"
+   },
+   "installPolicy": "AVAILABLE",
+   "authPolicy": "ON_INSTALL"
+  },
+  {
+   "pluginId": "superpowers@openai-curated-remote",
+   "name": "superpowers",
+   "marketplaceName": "openai-curated-remote",
+   "version": "7.1.0",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "remote",
+    "id": "plugins~Plugin_60aea7460bd4819199fd97a9553a5e12"
+   },
+   "installPolicy": "AVAILABLE",
+   "authPolicy": "ON_INSTALL"
+  },
+  {
+   "pluginId": "plugin-management@openai-curated-remote",
+   "name": "plugin-management",
+   "marketplaceName": "openai-curated-remote",
+   "version": "0.1.0",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "remote",
+    "id": "plugin_connector_1p_b3438d6beb9081918fba3625bc988128"
+   },
+   "installPolicy": "INSTALLED_BY_DEFAULT",
+   "authPolicy": "ON_USE"
+  },
+  {
+   "pluginId": "work-pets@openai-curated-remote",
+   "name": "work-pets",
+   "marketplaceName": "openai-curated-remote",
+   "version": "0.1.6",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "remote",
+    "id": "plugin_connector_1p_bccf6c8660c08191ae4470d9ae4877fa"
+   },
+   "installPolicy": "INSTALLED_BY_DEFAULT",
+   "authPolicy": "ON_USE"
+  },
+  {
+   "pluginId": "visualize@openai-curated-remote",
+   "name": "visualize",
+   "marketplaceName": "openai-curated-remote",
+   "version": "1.0.131",
+   "installed": true,
+   "enabled": true,
+   "source": {
+    "source": "remote",
+    "id": "plugin_connector_1p_e27075fa9af48191968b90b68ab08ba3"
+   },
+   "installPolicy": "INSTALLED_BY_DEFAULT",
+   "authPolicy": "ON_USE"
+  }
+ ],
+ "available": []
+}

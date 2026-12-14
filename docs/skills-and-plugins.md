@@ -198,8 +198,8 @@ Codex has no LSP plugin mechanism; its global instructions tell it to run the pr
 
 | Server | Claude Code | Codex | Notes |
 | --- | --- | --- | --- |
-| Chrome DevTools | user scope | yes | `chrome-devtools-mcp@1.12.0` pinned, `--no-usage-statistics --no-performance-crux`; performance, network, and accessibility debugging in a real browser; needs Google Chrome |
-| Angular CLI | when Angular applies | when Angular applies | `@angular/cli@22.2.6 mcp`: best practices, documentation search, project tools |
+| Chrome DevTools | user scope | yes | `chrome-devtools-mcp@1.16.0` pinned, `--no-usage-statistics --no-performance-crux`; performance, network, and accessibility debugging in a real browser; needs Google Chrome |
+| Angular CLI | when Angular applies | when Angular applies | `@angular/cli@22.3.1 mcp`: best practices, documentation search, project tools |
 
 Angular applies when `frameworks` includes `angular`, or when the key is absent and legacy defaults apply. An
 explicit empty list does not enable Angular. A selected agent is still required. Chrome DevTools remains browser
@@ -246,19 +246,19 @@ The framework, backend, and mobile skills reach both agents, each required by it
 | `svelte-core-bestpractices` | sveltejs/ai-tools, from the Svelte team · MIT | `svelte` |
 | `dotnet-webapi` | dotnet/skills, from the .NET team · MIT | `aspnetcore` |
 | `swiftui-pro` | twostraws/SwiftUI-Agent-Skill, tag `2.0.0` and later fixes · MIT | `swiftui` |
-| `android-permissions-security`, `jetpack-compose-performance` | android/skills, from Google, tag `v1.0.23` · Apache-2.0 | `android-manifest`; the Mobile engineer's skills |
+| `android-permissions-security`, `jetpack-compose-performance` | android/skills, from Google, tag `v1.0.27` · Apache-2.0 | `android-manifest`; the Mobile engineer's skills |
 
 Five of them are Markdown only. `swiftui-pro` also ships `agents/openai.yaml`, the display name, short description,
 icons, brand color, and default prompt that Codex shows for the skill, and those two icons
 (`assets/swiftui-pro-icon.svg`, with no script in it, and `assets/swiftui-pro-icon.png`). None of the six runs code:
 not at install, not at session start, and not when the agent follows it.
 
-`modern-web-guidance` (GoogleChrome/modern-web-guidance, tag `v1.0.1`, Apache-2.0) reaches both agents too, and the
+`modern-web-guidance` (GoogleChrome/modern-web-guidance, tag `v1.0.4`, Apache-2.0) reaches both agents too, and the
 `ui` rule requires it: the Chrome team's guides to current HTML, CSS, and client-side JavaScript, Core Web Vitals,
 accessibility, security, and browser support. The agent searches them before it writes a web platform feature. Its
 searches run `npx`, with the npm package the Chrome team publishes with SLSA provenance. The upstream skill and its
 guides call `npx -y modern-web-guidance@latest`, which runs whatever npm publishes next; devkit's copy runs the version
-that `pin_npx` in `config/skills.json` names (`modern-web-guidance@1.0.1`). When the pin no longer matches the
+that `pin_npx` in `config/skills.json` names (`modern-web-guidance@1.0.4`). When the pin no longer matches the
 skill's calls, the skills step says so and installs nothing of that skill. The same guides are Markdown files in the skill's `guides/` folder, which an
 agent can read without npm.
 
