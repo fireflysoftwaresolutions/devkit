@@ -95,8 +95,10 @@ CX2 = "01a1c178-64c7-7ac1-81c6-ec8b852e1772"
 
 class Host:
     """An agent's process (`claude …` or `codex …` on its command line) that runs requests as its children. The
-    program is a shell started under the agent's name, and the requests run below the Python loop it starts: a
-    framework Python re-executes itself under its own path, so a Python process never shows the agent's name."""
+    program is a shell started from a link named after the agent (`name`, or an absolute path such as Claude
+    Desktop's), so the kernel's record of the path it started from names the agent, as it does for the real program
+    (core.agent_process: argv[0] alone proves nothing). The requests run below the Python loop it starts: a framework
+    Python re-executes itself under its own path, so a Python process never shows the agent's name."""
 
     def __init__(self, test, name: str, env: dict):
         self.env = env
@@ -105,8 +107,14 @@ class Host:
         if not script.exists():
             script.write_text('"$1" -I -S "$2"\n')  # no exec: the agent's process stays the parent
             loop.write_text(HOST)
-        self.proc = subprocess.Popen([name, str(script), sys.executable, str(loop)], executable="/bin/bash",
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env,
+        program = Path(name) if os.path.isabs(name) else home / "agent-bin" / name
+        if not os.path.lexists(program):
+            program.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink("/bin/bash", program)  # a copied system binary is killed on arm64: a link keeps the path
+        # sh replaces itself with the link, so the agent's process is the link's (tests/_sandbox.py refuses a
+        # program named after an agent that this process would start from outside the temporary folders)
+        self.proc = subprocess.Popen(["/bin/sh", "-c", 'exec "$0" "$@"', str(program), str(script), sys.executable,
+                                      str(loop)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env,
                                      cwd=env["HOME"])
         self.pending, self.cond, self.n, self.writing = {}, threading.Condition(), 0, threading.Lock()
         self.reader = threading.Thread(target=self._read, daemon=True)
