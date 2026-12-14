@@ -7,8 +7,8 @@
   evidence instead of running into `~/.bashrc`.
 - `dev pr merge` never deletes a long-lived branch: the default branch, `develop` and the other permanent branches,
   and any branch the delivery policy names in its branch model or release flow stay here and on GitHub. The merge
-  says the remote branch was deleted only once origin no longer has it. `dev branch prune`, `dev release` and the
-  nightly cleanup keep the branches the delivery policy names too.
+  says the remote branch was deleted only once origin no longer has it. `dev branch prune`, `dev branch clean`,
+  `dev release` and the nightly cleanup keep the branches the delivery policy names too.
 - `dev docs check` reads the same files with markdownlint, lychee, Vale and the diagram check: the files git shows
   (tracked, or untracked and not ignored), without dot folders, dependency and build folders, and test fixtures.
   It prints this rule first, so a gitignored folder of generated Markdown no longer fails the check, and named
