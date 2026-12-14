@@ -139,6 +139,33 @@ class ForgedHookTests(PreToolCase):
         self.assertNotIn("forgedtmp", [st["name"] for st in self.s.run_doc()["plan"]])
         self.assertEqual(stamped, "")
 
+    # A3-busy: a member that holds the session record's lock makes its next call go out without a call token; the
+    # call's shell still pins itself, so a forged SessionStart in that call takes the main session over neither
+    def test_a_forged_session_start_in_a_call_whose_token_was_skipped_takes_nothing_over(self):
+        lock = self.state / "locks" / f"rec-claude-{self.s.sid}.lock"
+        held, release = self.home / "lock-held", self.home / "lock-release"
+        hold = ("import fcntl, os, sys, time; f = open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); "
+                "open(sys.argv[2], 'w').close(); end = time.time() + 90\n"
+                "while not os.path.exists(sys.argv[3]) and time.time() < end: time.sleep(0.05)")
+        holder = self.s.host.send(["/usr/bin/python3", "-c", hold, str(lock), str(held), str(release)], self.s.repo)
+        self.addCleanup(release.touch)
+        end = time.time() + 15
+        while not held.exists() and time.time() < end:
+            time.sleep(0.05)
+        self.assertTrue(held.exists(), self.s.host.pending.get(holder))
+        p = self.payload("start-busy", "SessionStart", session_id=FORGED, source="startup")
+        c = self.s.begin(f"dev hook session-start --agent claude < {shlex.quote(str(p))}", member=TANK,
+                         member_type="devkit:tank")
+        release.touch()
+        self.s.host.wait(holder)
+        self.assertIn(".pin", c["ran"])  # no token, and still the pin
+        self.assertNotIn("DEVKIT_CALL=", c["ran"])
+        self.s.finish(self.s.execute(c))
+        main = json.loads((self.state / "sessions" / f"claude-{self.s.sid}.json").read_text())
+        self.assertEqual(main.get("superseded_by"), None)
+        self.assertFalse((self.state / "sessions" / f"claude-{FORGED}.json").exists())
+        self.assertTrue(self.s.has_run())
+
 
 class RefusedHookTests(unittest.TestCase):
     # A hook that acts as no session does nothing in a session's name: it stamps no call and retries no member's

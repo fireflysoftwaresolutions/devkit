@@ -554,12 +554,14 @@ def runner_env(env=None) -> dict:
 
 
 def strip_token(cmd):
-    """A shell command without the call token the PreToolUse hook put in front of it, as devkit keeps command text
-    (the ledger, the records of closed calls, the audit trail, notices)."""
+    """A shell command without the call token the PreToolUse hook put in front of it, or the pin's write alone that a
+    call whose token could not go out carries there, as devkit keeps command text (the ledger, the records of closed
+    calls, the audit trail, notices)."""
     if not isinstance(cmd, str):
         return cmd
+    token = r"export DEVKIT_CALL=[A-Za-z0-9_.-]+; readonly DEVKIT_CALL; "
     cmd = re.sub(r"\A ?(?:\(set -C; printf '%s\\n' \"\$\$\" > .+?\) 2>/dev/null \|\| mv -f .+? 2>/dev/null \|\| "
-                 r"\(: > .+?\) 2>/dev/null; )?export DEVKIT_CALL=[A-Za-z0-9_.-]+; readonly DEVKIT_CALL; ", "", cmd)
+                 rf"\(: > .+?\) 2>/dev/null; (?:{token})?|{token})", "", cmd)
     return re.sub(r"\A((?:DEVKIT_[A-Z_]+=[A-Za-z0-9_.:-]+ )*)DEVKIT_CALL=[A-Za-z0-9_.-]+ ", r"\1", cmd)
 
 

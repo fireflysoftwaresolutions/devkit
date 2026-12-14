@@ -29,7 +29,7 @@ import _hermetic  # noqa: E402
 _hermetic.activate()  # run alone, this module gets the suite's temporary home too
 sys.path.insert(0, str(ROOT / "lib"))
 
-from devkit import audit, hooks, identity, state  # noqa: E402
+from devkit import audit, gates, hooks, identity, state  # noqa: E402
 from devkit import progress as pg  # noqa: E402
 from test_caller_identity import CallerCase  # noqa: E402
 from test_progress import launch  # noqa: E402
@@ -172,6 +172,18 @@ class StampTests(TokenCase):
         self.assertEqual(token, "")
         self.assertNotIn("DEVKIT_CALL", new)
         self.assertEqual([r["action"] for r in self.records("calls.token-skipped")], ["calls.token-skipped"])
+
+    # a call whose token cannot go out (its session record busy) still writes its pin first, and the text devkit keeps
+    # of it (the command its PostToolUse reports, a receipt's words) is the command as typed
+    def test_a_call_whose_token_is_skipped_writes_its_pin_and_keeps_its_text(self):
+        cmd = "dev test prove --since HEAD tests/test_api.py"
+        with mock.patch.object(identity, "note_opened", lambda *a, **k: False):
+            data, token, new = self.hook(cmd)
+        self.assertEqual(token, "")
+        self.assertEqual(new, f" {identity.pin_stamp(identity.pin_path('s1', data['tool_use_id']))}{cmd}")
+        self.assertEqual(identity.strip_token(new), cmd)
+        self.assertEqual(gates._unstamped(new), cmd)
+        self.assertEqual(hooks._without_token(dict(data, tool_input={"command": new}))["tool_input"], {"command": cmd})
 
     def test_a_busy_session_hold_stamps_no_token(self):
         with mock.patch.object(identity, "_session_update", side_effect=state.StateBusy("busy")):

@@ -96,6 +96,12 @@ class PeerHookCase(PeerCase):
     def updated(out) -> dict:
         return (json.loads(out).get("hookSpecificOutput") or {}).get("updatedInput") or {} if out.strip() else {}
 
+    @staticmethod
+    def pinned(data, cmd) -> str:
+        """`cmd` as the call `data` sends it when its call token cannot go out (its session has no record): the pin's
+        write for that call first, then the command."""
+        return f" {identity.pin_stamp(identity.pin_path(data['session_id'], data['tool_use_id']))}{cmd}"
+
 
 class SpeakerStampTests(PeerHookCase):
     def test_pretooluse_stamps_main_session_calls(self):
@@ -106,19 +112,26 @@ class SpeakerStampTests(PeerHookCase):
             for cmd in ("dev watch --wait", "dev watch --wait --timeout 10", "dev session ask @0199a213 'May I?'",
                         "dev session ls --json"):
                 with self.subTest(agent=agent, cmd=cmd):
-                    out = self.hook("pre-tool", agent, self.call(agent, cmd, tool_input=more))
+                    data = self.call(agent, cmd, tool_input=more)
+                    out = self.hook("pre-tool", agent, data)
                     spec = json.loads(out)["hookSpecificOutput"]
-                    self.assertEqual(spec["updatedInput"], {"command": f"DEVKIT_SPEAKER=main{root} {cmd}", **more})
+                    # the Claude Code session has no record here, so its calls carry no token, their pin's write
+                    # first; Codex, whose approval policy this test leaves unset, may ask, so its calls carry neither
+                    want = f"DEVKIT_SPEAKER=main{root} {cmd}"
+                    self.assertEqual(spec["updatedInput"],
+                                     {"command": self.pinned(data, want) if agent == "claude" else want, **more})
                     # Claude Code's rewrite carries no permission decision; Codex's carries `allow`, how it applies one
                     self.assertEqual(spec.get("permissionDecision"), "allow" if agent == "codex" else None)
             for cmd in ("dev status", "echo dev session ls", "devwatch --wait", "dev ci status"):
                 with self.subTest(agent=agent, cmd=cmd, stamped=False):  # other commands, and text that mentions one
                     self.assertNotIn("DEVKIT_SPEAKER", self.hook("pre-tool", agent, self.call(agent, cmd)))
             with self.subTest(agent=agent, member=True):  # a crew member's call keeps its own lane, never main's
-                out = self.hook("pre-tool", agent, self.call(agent, "dev watch --wait --for me --timeout 9",
-                                                          agent_id="a_tank", agent_type="devkit:tank"))
+                data = self.call(agent, "dev watch --wait --for me --timeout 9", agent_id="a_tank",
+                                 agent_type="devkit:tank")
+                out = self.hook("pre-tool", agent, data)
+                want = "DEVKIT_FROM_AGENT=a_tank dev watch --wait --for me --timeout 9"
                 self.assertEqual(self.updated(out).get("command"),
-                                 "DEVKIT_FROM_AGENT=a_tank dev watch --wait --for me --timeout 9")
+                                 self.pinned(data, want) if agent == "claude" else want)
                 self.assertNotIn(CODEX_A, out)  # a member's shell never carries the root thread's session id
                 out = self.hook("pre-tool", agent, self.call(agent, "dev session ls", agent_id="a_tank"))
                 self.assertNotIn("DEVKIT_SPEAKER", out)
@@ -157,26 +170,29 @@ class SpeakerStampTests(PeerHookCase):
                                                 "--plan", "routing"]):
             pg.start("Test the command routing", cwd=str(self.repo), plan=["routing"])
             launch("a_mouse", "mouse", "Mouse: routing", sid=CODEX_A, agent="codex")
+
+        def sent(agent, data, want):
+            # Codex's session carries call tokens, which identity.strip_token takes off; the Claude Code session has
+            # no record, so its calls carry no token, their pin's write first
+            out = self.hook("pre-tool", agent, data)
+            got = self.updated(out).get("command")
+            self.assertEqual(identity.strip_token(got) if agent == "codex" else got,
+                             want if agent == "codex" else self.pinned(data, want))
+            return out
+
         for agent in ("claude", "codex"):
             root = f" DEVKIT_SESSION=codex:{CODEX_A}" if agent == "codex" else ""
             for cmd in forms:
                 with self.subTest(agent=agent, cmd=cmd, member=True):
-                    out = self.hook("pre-tool", agent, self.call(agent, cmd, agent_id="a_mouse",
-                                                              agent_type="devkit:mouse"))
-                    # the call token, where the session's calls carry one, goes in front (identity.strip_token)
-                    self.assertEqual(identity.strip_token(self.updated(out).get("command")),
-                                     f"export DEVKIT_FROM_AGENT=a_mouse; {cmd}")
+                    out = sent(agent, self.call(agent, cmd, agent_id="a_mouse", agent_type="devkit:mouse"),
+                               f"export DEVKIT_FROM_AGENT=a_mouse; {cmd}")
                     self.assertNotIn(CODEX_A, out)  # a member's shell never carries the root thread's session id
                 with self.subTest(agent=agent, cmd=cmd, member=False):
-                    out = self.hook("pre-tool", agent, self.call(agent, cmd))
-                    self.assertEqual(identity.strip_token(self.updated(out).get("command")),
-                                     f"export DEVKIT_SPEAKER=main{root}; {cmd}")
+                    sent(agent, self.call(agent, cmd), f"export DEVKIT_SPEAKER=main{root}; {cmd}")
             with self.subTest(agent=agent, main_lane_calls=True):  # the tech lead's own crew and progress calls
                 for cmd in ('dev crew answer M7 "yes"', 'dev progress note "half done" | tail -3'):
-                    want = f"DEVKIT_SPEAKER=main{root} {cmd}" if "|" not in cmd else \
-                        f"export DEVKIT_SPEAKER=main{root}; {cmd}"
-                    self.assertEqual(identity.strip_token(self.updated(self.hook(
-                        "pre-tool", agent, self.call(agent, cmd))).get("command")), want)
+                    sent(agent, self.call(agent, cmd), f"DEVKIT_SPEAKER=main{root} {cmd}" if "|" not in cmd else
+                         f"export DEVKIT_SPEAKER=main{root}; {cmd}")
             for cmd in ("dev watch --wait; rm -rf build", "dev watch --wait > /tmp/w.txt",
                         "echo export X=1 >> ~/.zshrc; dev watch --wait", "dev session ls &> out.json",
                         "make test && dev session ls"):

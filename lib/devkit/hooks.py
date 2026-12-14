@@ -1975,8 +1975,8 @@ def _stamped_token(agent: str, data: dict, new, token: str, digest: str):
     token and is audited, and so is a rewrite that could not take the token."""
     from . import identity, progress
     sid, tid = str(data.get("session_id") or ""), str(data.get("tool_use_id") or "")
-    if not token:
-        return None
+    if not token:  # its ledger entry could not be written: the call still pins its shell
+        return _pin_only(agent, data, new)
     formed = _with_token(agent, data, new, token)
     if formed is None:
         if new is not None:
@@ -2008,11 +2008,33 @@ def _stamped_token(agent: str, data: dict, new, token: str, digest: str):
             ttl is not None and entry.get("ttl") != ttl or agent == "claude" and entry.get("host_thread", "") != host \
             or entry.get("pin") != pin or entry.get("pin_by") != by or bool(entry.get("background")) != background:
         _token_skipped(agent, data, "its call ledger entry does not hold the token")
-        return None
+        return _pin_only(agent, data, new)
     if not identity.note_opened(agent, sid, tid, every=_unasked(agent, data) and _sh_family(agent, data)):
         _token_skipped(agent, data, "the session record is busy")
-        return None
+        return _pin_only(agent, data, new)
     return tokened
+
+
+def _pin_only(agent: str, data: dict, new):
+    """The input a shell call goes out with when its call token cannot (its ledger entry or the session record could
+    not take it): the pin's write alone, first, where the token's stamp would have put it (sh, bash and zsh where the
+    agent does not ask), so the call's shell still pins itself and a hook it runs reads as inside a tool call
+    (identity.in_tool_call). None otherwise: the call goes out as `new` or as it is."""
+    from . import identity
+    sid, tid = str(data.get("session_id") or ""), str(data.get("tool_use_id") or "")
+    if not sid or not tid or not _unasked(agent, data) or not _sh_family(agent, data):
+        return None
+    base = new or data.get("tool_input") or {}
+    cmds = _shell_inputs({"tool_name": data.get("tool_name"), "tool_input": base})
+    if len(cmds) != 1 or not cmds[0][0]:
+        return None
+    key, cmd = cmds[0]
+    try:
+        identity.make_pin_folder(sid)
+    except OSError:
+        return None
+    out = {**base, key: f" {identity.pin_stamp(identity.pin_path(sid, tid))}{cmd}"}
+    return out if agent != "codex" or _codex_may_rewrite(data, out) else None
 
 
 def _heal_process(agent: str, data: dict):
@@ -4427,14 +4449,15 @@ def post_tool(agent: str):
 
 
 def _without_token(data: dict) -> dict:
-    """The payload with the call token the PreToolUse hook put in front of its command taken out again, so nothing
-    devkit keeps of a call's text holds it (identity.strip_token)."""
+    """The payload with the call token, or the pin's write alone, that the PreToolUse hook put in front of its command
+    taken out again, so nothing devkit keeps of a call's text holds it (identity.strip_token)."""
     from . import identity
     inp = data.get("tool_input")
     if isinstance(inp, dict) and data.get("tool_name") in SHELL_TOOLS:
         for k in ("command", "cmd"):
-            if isinstance(inp.get(k), str) and identity.CALL_VAR in inp[k]:
-                data = dict(data, tool_input=dict(inp, **{k: identity.strip_token(inp[k])}))
+            bare = identity.strip_token(inp[k]) if isinstance(inp.get(k), str) else None
+            if bare is not None and bare != inp[k]:
+                data = dict(data, tool_input=dict(inp, **{k: bare}))
                 inp = data["tool_input"]
     return data
 
