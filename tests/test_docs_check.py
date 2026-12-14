@@ -85,6 +85,67 @@ class ValeOutputTests(unittest.TestCase):
                               r"--minAlertLevel warning A\.md C\.md")
 
 
+class FileSetTests(unittest.TestCase):
+    # Vale checked the Markdown of a gitignored folder (a nested _inputs folder of text made from spreadsheets) and of
+    # paths in .git/info/exclude, and failed the check on them: the file list came from walking the folder, not from
+    # git. Every checker gets one list: the tracked files and the untracked ones git does not ignore.
+    def checkout(self, d) -> Path:
+        root = Path(d).resolve()
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(root), "-c", "user.name=Ana", "-c", "user.email=ana@example.com", *args],
+                           check=True, capture_output=True, text=True)
+        git("init", "-q")
+        files = {".gitignore": "_inputs/\n*.draft.md\n", "README.md": "# Title\n", "docs/old.md": "# Old\n",
+                 "client/_inputs/kept.md": "# Kept\n", "docs/guide.md": "# Guide\n",
+                 "client/_inputs/sheet.md": "# Sheet\n", "notes.draft.md": "# Draft\n", "private/x.md": "# X\n",
+                 ".vale.ini": "StylesPath = s\n"}
+        for name, text in files.items():
+            Path(root, name).parent.mkdir(parents=True, exist_ok=True)
+            Path(root, name).write_text(text)
+        Path(root, ".git", "info", "exclude").write_text("private/\n")
+        git("add", ".gitignore", "README.md", "docs/old.md")
+        git("add", "-f", "client/_inputs/kept.md")  # tracked, though its folder is ignored: git shows it
+        git("commit", "-q", "-m", "docs")
+        Path(root, "docs", "old.md").unlink()  # tracked, deleted here: nothing to check
+        return root
+
+    def files_each_checker_gets(self, root, paths=None):
+        seen = {}
+        saved = (core.have, docs._run, docs.subprocess.run)
+        core.have = lambda tool: tool in ("markdownlint-cli2", "lychee", "vale")
+        real_run = subprocess.run
+
+        def record(args, cwd=None, **kw):
+            if args[0] == "git":  # devkit's own reads of the checkout run for real
+                return real_run(args, cwd=cwd, **kw)
+            seen[args[0]] = [a for a in args if a.endswith(".md")]
+            return (0, "") if kw.get("capture_output") is None else subprocess.CompletedProcess(args, 0, "{}", "")
+        docs._run = record
+        docs.subprocess.run = record
+        try:
+            with redirect_stdout(io.StringIO()) as out:
+                rc = docs.check(root, paths=paths)
+        finally:
+            core.have, docs._run, docs.subprocess.run = saved
+        self.assertEqual(rc, 0, out.getvalue())
+        return seen
+
+    def test_every_checker_gets_the_tracked_files_and_the_untracked_ones_git_does_not_ignore(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self.checkout(d)
+            seen = self.files_each_checker_gets(root)
+        expected = ["README.md", "client/_inputs/kept.md", "docs/guide.md"]
+        self.assertEqual(seen, {"markdownlint-cli2": expected, "lychee": expected, "vale": expected})
+
+    def test_a_named_folder_leaves_out_what_git_ignores_in_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self.checkout(d)
+            seen = self.files_each_checker_gets(root, paths=[str(root / "client")])
+        expected = ["client/_inputs/kept.md"]
+        self.assertEqual(seen, {"markdownlint-cli2": expected, "lychee": expected, "vale": expected})
+
+
 A = {"user": "ana", "host": "mbp1", "agent": "claude", "session": "s1"}
 # Google's rule that a project slug such as firefly-weave trips, so the check runs offline with no style download
 LY_HYPHENS = ("extends: existence\nmessage: \"'%s' doesn't need a hyphen.\"\nlevel: error\nnonword: true\n"

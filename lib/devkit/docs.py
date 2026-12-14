@@ -66,13 +66,33 @@ def ensure_vale() -> bool:
     return (VALE_STYLES / "Google").exists()
 
 
+def _shown_by_git(folder) -> list:
+    """The Markdown files below `folder` that git shows: the tracked ones that exist and the untracked ones it does not
+    ignore (.gitignore, .git/info/exclude, the global excludes file), relative to `folder`; None outside a checkout."""
+    rc, out, _ = core.git(folder, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md")
+    if rc != 0:
+        return None
+    return sorted({p for p in out.split("\0") if p.endswith(".md") and os.path.isfile(os.path.join(folder, p))})
+
+
 def markdown_files(root: Path, paths=None) -> list:
+    """The Markdown files every checker gets, one list for all of them: in a git checkout the files git shows (a
+    gitignored folder is never checked), otherwise every file found; a folder named in `paths` the same way, and a
+    file named in it as it is."""
     if paths:
         out = []
         for p in paths:
             p = Path(p)
-            out += [str(x) for x in p.rglob("*.md")] if p.is_dir() else [str(p)]
+            if not p.is_dir():
+                out.append(str(p))
+                continue
+            shown = _shown_by_git(p)
+            out += sorted(str(x) for x in p.rglob("*.md")) if shown is None else [str(p / f) for f in shown]
         return out
+    shown = _shown_by_git(root)
+    if shown is not None:
+        return [os.path.join(root, f) for f in shown
+                if not any(d in MD_SKIP or d.startswith(".") for d in Path(f).parts[:-1])]
     out = []
     for dirpath, dirnames, files in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in MD_SKIP and not d.startswith(".")]
