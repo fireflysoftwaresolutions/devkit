@@ -2288,13 +2288,22 @@ def entry_argv(verb: str, e: Ext) -> list:
         if verb in ("remove", "disable"):
             return ["claude", "mcp", "remove", "-s", "user", e.name] if e.agent == "claude" else \
                 ["codex", "mcp", "remove", e.name]
-        s = e.spec
-        if e.agent == "claude":
-            return ["claude", "mcp", "add", "-s", "user", "--transport", "http", e.name, s["url"]] if s.get("url") \
-                else ["claude", "mcp", "add", "-s", "user", e.name, "--", s["command"], *s.get("args", [])]
-        return ["codex", "mcp", "add", e.name, "--url", s["url"]] if s.get("url") else \
-            ["codex", "mcp", "add", e.name, "--", s["command"], *s.get("args", [])]
+        return mcp_add_argv(e.agent, e.name, e.spec)
     return []
+
+
+def mcp_add_argv(agent: str, name: str, spec: dict) -> list:
+    """The agent's own command that registers MCP server `name` as `spec` says: its URL, or its command, arguments and
+    environment. Each variable goes after the name and before `--`, where both CLIs read it as the server's
+    (`claude mcp add demo -e KEY=value -- npx …`; Codex: `--env KEY=value`). Neither agent passes its own
+    environment settings to an MCP server, so an opt-out the server reads must be in `env`."""
+    flag = "-e" if agent == "claude" else "--env"
+    env = [w for k, v in (spec.get("env") or {}).items() for w in (flag, f"{k}={v}")]
+    if agent == "claude":
+        return ["claude", "mcp", "add", "-s", "user", "--transport", "http", name, spec["url"]] if spec.get("url") \
+            else ["claude", "mcp", "add", "-s", "user", name, *env, "--", spec["command"], *spec.get("args", [])]
+    return ["codex", "mcp", "add", name, "--url", spec["url"]] if spec.get("url") else \
+        ["codex", "mcp", "add", name, *env, "--", spec["command"], *spec.get("args", [])]
 
 
 def overlay_change(user: dict, verb: str, ids: list, item: dict = None) -> dict:

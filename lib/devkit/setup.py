@@ -1841,11 +1841,7 @@ def setup_claude():
         rc, _, _ = sh(["claude", "mcp", "get", name], timeout=30)
         if rc == 0:
             sh(["claude", "mcp", "remove", "-s", "user", name], timeout=30)
-        if spec.get("url"):
-            args = ["claude", "mcp", "add", "-s", "user", "--transport", "http", name, spec["url"]]
-        else:
-            args = ["claude", "mcp", "add", "-s", "user", name, "--", spec["command"], *spec.get("args", [])]
-        rc, out, err = sh(args, timeout=60)
+        rc, out, err = sh(ext.mcp_add_argv("claude", name, spec), timeout=60)
         done(f"MCP {name}") if rc == 0 else fail(f"MCP {name}: {err or out}")
     if retired is not None:
         raise retired
@@ -2588,12 +2584,21 @@ def _mcp_shape(spec) -> tuple:
             {str(k): str(v) for k, v in env.items()})
 
 
+def _mcp_written_by(installed, spec) -> bool:
+    """Whether `installed` is the server `spec` writes: the same command, arguments and URL, and an environment whose
+    every variable has the value `spec` gives it. A server devkit wrote before its spec gained a variable (the
+    telemetry opt-outs of chrome-devtools and angular-cli) has fewer of them and is still devkit's, so dev install
+    updates it and turning an agent off removes it; a variable devkit never sets, or another value, is the person's."""
+    have, want = _mcp_shape(installed), _mcp_shape(spec)
+    return have[:3] == want[:3] and all(want[3].get(k) == v for k, v in have[3].items())
+
+
 def _devkit_mcp(catalog: dict, installed: dict) -> list:
-    """The names in `installed` ({name: spec}) that are devkit's: the server devkit's catalog writes under that name,
-    the same command, arguments, URL and environment. A name alone proves nothing: angular-cli or chrome-devtools
-    may be the person's own, set up as the vendor's docs show, and that one stays."""
+    """The names in `installed` ({name: spec}) that are devkit's: the server devkit's catalog writes under that name
+    (_mcp_written_by). A name alone proves nothing: angular-cli or chrome-devtools may be the person's own, set up as
+    the vendor's docs show, and that one stays."""
     return [n for n, specs in catalog.items() if n in installed
-            and any(_mcp_shape(installed[n]) == _mcp_shape(spec) for spec in specs)]
+            and any(_mcp_written_by(installed[n], spec) for spec in specs)]
 
 
 def remove_unselected_mcp(agent: str, dry: bool = False) -> list:
@@ -3524,6 +3529,53 @@ def retired_settings_check(path=None):
 
 DOCTOR_WARN = "warn"  # a doctor row's verdict besides True and False: worth knowing, not a fault of the setup
 DOCTOR_CHECKS_FAILED = 1  # the doctor's exit when it ran and a check failed (2: it refused to run; 70: it crashed)
+TELEMETRY_TIMEOUT = 10  # seconds each read-only state command of telemetry_check may take (both answer in under 1 s)
+
+
+def _state_command(argv, env) -> tuple:
+    """(output, why it gave none) of a read-only state command: why is "" when it answered."""
+    rc, out, err = sh(argv, timeout=TELEMETRY_TIMEOUT, env=env)
+    if rc == 0:
+        return out.strip(), ""
+    words = " ".join(argv)
+    if "timed out" in err:
+        return "", f"{words} did not answer in {TELEMETRY_TIMEOUT} s"
+    return "", f"{words} did not answer: {(err.splitlines() or [f'exit code {rc}'])[0][:80]}"
+
+
+def telemetry_check() -> tuple:
+    """The `dev doctor` row for the telemetry opt-outs a tool saves in its own settings, which the environment devkit
+    gives the agents and the shell never reaches (an app, another terminal, a scheduled job runs the tool without it):
+    gh's `telemetry` setting and Homebrew's analytics. Each is read with the tool's read-only state command, with a
+    short time limit, and a tool that is not installed is not checked. A setting that is on, or that could not be
+    read, is a warning whose fix is the tool's own command that turns it off. HOMEBREW_NO_ANALYTICS, which the agents
+    and the shell now set, makes `brew analytics state` say off whatever is saved: it is left out of brew's
+    environment here."""
+    from . import identity
+    env = identity.runner_env(dict(os.environ))
+    parts, fixes = [], []
+    if not shutil.which("gh", path=env.get("PATH", "")):
+        parts.append("gh not installed")
+    else:
+        value, why = _state_command(["gh", "config", "get", "telemetry"], env)
+        # log: gh prints the events instead of sending them; nothing: a gh older than its telemetry has no such key
+        parts.append(why or (f"gh telemetry {value}" if value else "gh has no telemetry setting"))
+        if why or value not in ("disabled", "log", ""):
+            fixes.append("gh config set telemetry disabled")
+    brew_env = {k: v for k, v in env.items() if k != "HOMEBREW_NO_ANALYTICS"}
+    brew_env.update(HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_ENV_HINTS="1")
+    if not shutil.which("brew", path=env.get("PATH", "")):
+        parts.append("Homebrew not installed")
+    else:
+        value, why = _state_command(["brew", "analytics", "state"], brew_env)
+        first = value.splitlines()[0] if value else ""
+        state = "off" if "analytics are disabled" in first else "on" if "analytics are enabled" in first else ""
+        parts.append(why or (f"Homebrew analytics {state}" if state else
+                             f"brew analytics state gave no answer devkit knows: {first[:80] or 'nothing'}"))
+        if state != "off":
+            fixes.append("brew analytics off")
+    return ("Privacy", "gh and Homebrew telemetry", DOCTOR_WARN if fixes else True, " · ".join(parts),
+            "; ".join(fixes))
 
 
 def _regular_text(f):
@@ -3644,6 +3696,7 @@ def doctor() -> int:
     exc = core.sh(["git", "config", "--global", "core.excludesFile"])[1]
     check("GitHub", "global gitignore", exc == str(core.runtime_home() / "config" / "git" / "ignore"),
           tilde(exc) if exc else "unset", "dev install --only git")
+    check(*telemetry_check())  # the opt-outs gh and Homebrew save themselves, outside every environment devkit sets
 
     check(*dev_on_path_check())
     check("Workspace", "shell integration", ZSHRC.exists() and BLOCK_START in ZSHRC.read_text(), tilde(ZSHRC), "dev install --only cli")

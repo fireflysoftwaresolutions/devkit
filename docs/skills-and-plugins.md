@@ -440,7 +440,8 @@ attribution, with the other sources.
 | `SUPERPOWERS_DISABLE_TELEMETRY=1` | agent environments, shell | Turns off its version ping |
 | `ENABLE_STOP_REVIEW=0`, `ENABLE_COMMIT_REVIEW=0` | Claude `env` | security-guidance would otherwise run an Opus review after every turn and an agent review on every commit |
 | `CLAUDE_SECURITY_SCAN_TIP=off` | Claude `env` | No scan tip in every session; run Claude Security when you want it |
-| Scanner telemetry off (Trivy, Semgrep, Syft, Grype) | Claude `env`, `dev sec scan` | No usage data or update checks leave the machine |
+| Scanner telemetry off (Trivy, Semgrep, Syft, Grype) | Claude `env`, Codex `shell_environment_policy`, shell, `dev sec scan` | No usage data or update checks leave the machine |
+| Usage statistics and update checks off for the Chrome DevTools and Angular CLI MCP servers | each server's `env` and arguments in `config/*/plugins.json` | Codex gives an MCP server no shell environment, so each server carries its own opt-outs (see [Configuration › Data that leaves your Mac](configuration.md#data-that-leaves-your-mac)) |
 | No PRODUCT.md or DESIGN.md unless asked | global instructions | impeccable creates them by default |
 | Pinned versions for MCP servers launched with `npx` | `config/*/plugins.json` | No unreviewed code on each launch |
 | Output folders of the security tools (`CLAUDE-SECURITY-*/`, `threat-model-*/`) | global git ignore | Reports never get committed by accident |
