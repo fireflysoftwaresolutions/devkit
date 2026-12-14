@@ -16,7 +16,8 @@ share a handoff repository, and lists every file devkit touches. When devkit is 
   [support tiers](https://docs.brew.sh/Support-Tiers)).
 - A GitHub account. devkit's repository, `fireflysoftwaresolutions/devkit`, is public; your handoff repository stays
   private.
-- A Claude account for Claude Code, a ChatGPT account for Codex, or both.
+- A Claude account for Claude Code, a ChatGPT account for Codex, or both. The versions of Claude Code, Claude
+  Desktop, and Codex this release was checked with are in [Where to use devkit › Host versions](surfaces.md#host-versions).
 
 ## Your first install, step by step
 

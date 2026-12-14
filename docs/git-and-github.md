@@ -138,7 +138,11 @@ on the commit it listed, so a branch someone pushed to since stays), then the lo
 worktree is clean (the same check as `dev wt rm`). `--remote` or `--local` limits it to one side, `--offline` skips
 the fetch and GitHub and leaves remote branches alone, and `--json` prints the rows. It never deletes:
 
-- the default branch, `develop`, and the other permanent branches;
+- the default branch, `develop`, and the other permanent branches (`main`, `master`, `trunk`, `gh-pages`);
+- a long-lived branch the delivery policy names: its `branch_model` or `release_flow` names it as a step of its own
+  (`staging` in `feat/* → staging → main`) or in backticks, and a branch of that name exists here or on `origin`. The
+  row's reason names the field, such as `a long-lived branch the delivery policy's release_flow names`; other words
+  of the flow's prose, such as `dev` or `release`, name no branch;
 - the current branch, or the branch checked out in the main checkout;
 - a branch with an open pull request, or a remote branch when devkit cannot read every open pull request (GitHub
   unreachable, 1,000 or more open, or another host);
@@ -156,7 +160,8 @@ Each deletion is audited as `branch.pruned`, with how the branch was merged and 
 The same merge test closes branches at four other moments:
 
 - `dev pr merge` deletes the remote branch, then the local branch and its clean worktree. When it keeps the
-  worktree, it prints the reason as a warning line of its own after the success line.
+  worktree, it prints the reason as a warning line of its own after the success line. It never deletes a
+  long-lived branch (the preceding list): that branch stays here and on GitHub, and the output says why.
 - `dev release`, once the release is out (not a `--draft`), deletes the branches the release merged (merged into it,
   and not into the previous tag), remote and local, and prints them. Branches merged before stay for the nightly
   job.
@@ -169,7 +174,8 @@ The same merge test closes branches at four other moments:
   (`merged: PR #7 was merged`).
 
 `dev wt rm`, `dev free`, the unpushed count of `dev wt ls`, and `dev branch clean` use the same test, so a branch
-merged by squash or cherry-pick reads as merged, not as unpushed.
+merged by squash or cherry-pick reads as merged, not as unpushed. `dev branch clean`, `dev release`, and the nightly
+cleanup keep the long-lived branches as `dev branch prune` does.
 [Disk and cleanup › Merged branches](disk-and-cleanup.md#merged-branches) has what the nightly job deletes and keeps.
 
 On GitHub, turn on the repository setting that deletes a pull request's branch when it merges:
@@ -321,64 +327,12 @@ dev ci --evidence         # does HEAD have evidence?
 dev ci --mark-passed --note "./mvnw -B verify: 214 tests passed"   # you ran the suite yourself
 ```
 
-`dev ci --run` reads the GitHub Actions workflows that run on pushes and pull requests and runs their `run:` steps in
-order, with `bash -eo pipefail`, `CI=true`, and the step's environment, stopping at the first failure (`--keep-going`
-runs on). Each step may run as long as its workflow allows: its own `timeout-minutes`, else its job's. Without one,
-it gets 1.5 times its longest local pass when that is over 30 minutes, else 30. `--step-timeout` sets one limit for
-every step. A step past its limit ends with exit 124, prints the limit and where it came from, and names
-`dev ci --run --resume --step-timeout <twice the limit>`. A step past its limit, Ctrl-C, SIGTERM, or SIGHUP stops
-every process the step started, and `dev` then exits 124, 130, 143, or 129; under `nohup`, SIGHUP leaves the step
-running. Each checkout keeps its own step logs and step records, so two worktrees of one repository can run
-`dev ci --run` at once: the logs are in `~/.local/state/devkit/ci/logs/<repo>@<checkout>/`, where `<checkout>` is a
-short hash of the checkout's path, and a checkout's logs and records go after 30 days without a run. A step's limit
-still comes from its longest pass in any checkout of the repository. When macOS has only `python3`, a `python` shim
-stands in for what `setup-python` provides on the runner.
-
-Steps that cannot or must not run on your Mac are skipped, with the reason:
-
-| Skipped | Why |
-| --- | --- |
-| Setup actions (`uses:`) | Your local toolchain stands in for them |
-| Dependency installs (`npm ci`, `pip install`, `uv sync`, …) | Your local environment is used; nothing is reinstalled |
-| Side effects: publishing, deploying, pushing, system installs, coverage uploads | They change things outside your Mac |
-| A hosted runner's own setup: a step that deletes a path not inside the checkout (`rm -rf /opt/hostedtoolcache/…`), `docker` or `podman … prune`, setup run with `sudo` (`sudo systemctl …`), OS package installs and updates (`apt-get`, `brew`, `dnf`, `apk`, `choco`, …), `playwright install` and `install-deps`, `git config --global` or `--system`, a Linux runner's own system setup (`fc-cache`, `ldconfig`, `locale-gen`, `update-ca-certificates`, …), and `mkdir`, `cp`, `mv`, `ln`, `install`, `touch`, `tee`, `rsync`, or a shell redirect (`>`, `>>`, `2>`, `&>`) writing into the home folder outside the checkout (`mkdir -p ~/.local/share/fonts`, `echo … > ~/.npmrc`), unless the same pipeline runs a check (`pytest \| tee ~/pytest.log` and `pytest > ~/pytest.log` run; into a dotfile such as `~/.bashrc`, through `tee` or a redirect, also through a variable the step set (`LOG=~/.bashrc; pytest > $LOG`); into a path this Mac cannot tell, such as a command's output (`LOG=$(echo ~/.bashrc); pytest > $LOG`) or a variable that `read` sets (a fresh `mktemp` path is known); or piped into any `sudo` command (`sudo tee`, `sudo dd of=`, `sudo cat`), it blocks the evidence; a download written as root into a system folder, such as `curl … \| sudo tee /etc/apt/keyrings/…`, stays setup) | They would delete your caches and images, install system packages, rewrite your settings, or fill your home folder; a Mac has no use for a Linux runner's system caches. Each skipped step gets a line that says why. devkit also reads the script a step hands to a shell with `-c` (`xvfb-run bash -c …`) |
-| Steps that need CI secrets or write CI plumbing (`$GITHUB_ENV`, `$GITHUB_OUTPUT`) | They only make sense on the runner |
-| Jobs that deploy or publish, run on Windows, or only on other events | They are not part of the check of a change |
-
-A step that only sets up the runner is skipped whole. A step that sets up a tool and then runs it keeps the check:
-devkit cuts the step's script at its top-level commands (`&&`, `||`, `;`, `&`, a newline), leaves out the runner's
-setup commands (the ones in the table, a download piped into a shell such as `curl … | sh`, and dependency installs),
-and runs the rest as if the setup had succeeded. In `brew install gitleaks && gitleaks detect`, `gitleaks detect`
-runs. When gitleaks is not installed on your Mac, the step fails with exit code 127, so the missing tool fails the
-evidence instead of passing unseen. A script run with `source` or `.` is a check, and so is a command or process
-substitution (`test -z "$(gofmt -l .)"`, `cat <(gitleaks detect)`), so it runs here without the install. A
-substitution that only feeds a setup command (`apt-get install "linux-headers-$(uname -r)"`) stays setup.
-
-A step that could be a real check but cannot run here (an unknown condition, an unresolved `${{ }}` expression, a
-shell other than bash, a reusable workflow, a missing working directory) means no evidence is recorded. So does a
-check that devkit cannot separate from its setup, because both sit inside a nested shell, a subshell, a substitution,
-a heredoc, or a `case` statement (`bash -c 'brew install gitleaks && gitleaks detect'`), and a check that runs as
-root with `sudo`. Under `sudo`, a test (`sudo test -f …`, `sudo [ … ]`) and a reporting command with a substitution
-(`sudo echo "$(…)"`) are such root checks, not setup. A here-string (`<<<`) is not a heredoc, so
-`brew install jq && jq . <<< "$X"` runs `jq . <<< "$X"`.
-Run it yourself, then record the result with `dev ci --mark-passed --note "<command>: <result>"`.
-
-A step that names a Docker context (`DOCKER_CONTEXT=`, `docker --context`, `docker context use`, or a program's
-`--docker-context`) runs only when this Mac's Docker CLI has a context of that name. Otherwise it is one of these
-checks that cannot run here, and no evidence is recorded: the `default` context on a runner is the runner's own
-engine, and running the step against your current context would test another engine.
-
-`dev ci --commands` and the test gate that `dev delivery` detects leave out the same runner-only setup, so the three
-agree on what runs here: they list a step that installs and runs a scanner as the scan alone. Dependency installs
-such as `npm ci` stay listed.
-
-**The evidence follows the files, not the commit.** It is recorded for the tree that was tested, including
-uncommitted files, in `~/.local/state/devkit/ci/<repo>@<commit>.json` (kept 30 days). Commit exactly what you tested
-and the evidence holds; change anything else and it no longer matches, and the refusal lists the files that changed
-since the last run. When files change while the suite runs, nothing is recorded.
-
-If the full suite passed in this session in another way, `dev push --ci-passed` (and the same option on
-`dev pr create` and `dev release`) records an attestation for HEAD instead.
+`dev ci --run` runs the `run:` steps of the GitHub Actions workflows that run on pushes and pull requests, skips what
+only makes sense on a runner (setup, installs, secrets, deploys), and says why for each. The evidence follows the
+files, not the commit: commit exactly what you tested and it holds. If the full suite passed in this session in
+another way, `dev push --ci-passed` (and the same option on `dev pr create` and `dev release`) records an attestation
+for HEAD instead. [Run CI on your Mac](local-ci.md) has the steps, what is skipped and why, what blocks the evidence,
+and what to do on other hosts.
 
 ## Push once
 
@@ -472,11 +426,22 @@ It uses the method you ask for (`--squash`, `--merge`, `--rebase`) when the repo
 allowed method, otherwise your default. A squash commit gets the PR title and the "What and why" paragraph with the
 `Closes #n` lines, never attribution. The merge applies only to the commit you checked (`--match-head-commit`).
 Afterward devkit deletes the remote branch (unless `--keep-branch`; after an auto-merge, GitHub deletes it only when
-the repository deletes merged branches, and `dev branch prune --apply` does the rest). When the merge test finds the
-branch merged, it
-also removes the branch's worktree if that is clean and idle, or switches this checkout to the default branch and
-fast-forwards it, and deletes the local branch; uncommitted changes, a commit the PR did not carry, or ignored files
-that no tool rebuilds keep it, and a warning line of its own says why. Run inside the branch's own worktree, it leaves that worktree and names `dev wt rm <branch>`.
+the repository deletes merged branches, and `dev branch prune --apply` does the rest). It says the remote branch was
+deleted only once `origin` no longer has it:
+
+| The output says | Means |
+| --- | --- |
+| `remote branch deleted` | `origin` no longer has the branch |
+| `remote branch not deleted yet` | An auto-merge GitHub completed at once: devkit gave GitHub a moment to delete the branch, and it is still there. `dev branch prune` lists it |
+| `remote branch kept on GitHub` | The branch is still there after the merge; a branch protection rule can keep it |
+| `remote branch not checked` | `origin` could not be read |
+| `<branch> kept: a long-lived branch the delivery policy's release_flow names` | A long-lived branch (see [Close merged branches](#close-merged-branches)): it stays here and on GitHub |
+
+When the merge test finds the branch merged, it also removes the branch's worktree if that is clean and idle, or
+switches this checkout to the default branch and fast-forwards it, and deletes the local branch; uncommitted
+changes, a commit the PR did not carry, or ignored files that no tool rebuilds keep it, and a warning line of its
+own says why. Run inside the branch's own worktree, it leaves that worktree and names `dev wt rm <branch>`.
+`--keep-branch` keeps both sides and does not wait on `origin` for an answer it would not use.
 See [Close merged branches](#close-merged-branches). `--dry-run` shows the method and the squash message.
 
 ## CI runs
@@ -564,7 +529,8 @@ Put git options before the subcommand after `--` (`dev git -- -c core.pager=cat 
 
 | Command | GitHub | GitLab, Bitbucket, Azure, other hosts |
 | --- | --- | --- |
-| `dev branch`, `dev commit`, `dev rebase`, `dev push`, `dev ci --run` | Yes | Yes (`dev branch ls` and `clean` show PR states only on GitHub) |
+| `dev branch`, `dev commit`, `dev rebase`, `dev push` | Yes | Yes (`dev branch ls` and `clean` show PR states only on GitHub) |
+| `dev ci --run` | Yes | No: it reads only `.github/workflows/`. Run your suite, then record it with `dev ci --mark-passed --note "<command>: <result>"`, which `dev push` accepts |
 | `dev run ls` | Yes | Yes |
 | `dev pr`, `dev run view`, `dev run rerun`, `dev issue` | Yes | No: refused with the CLI to use instead (`glab` for GitLab) |
 | `dev release` | Tag, push, and GitHub release | Tag and push |

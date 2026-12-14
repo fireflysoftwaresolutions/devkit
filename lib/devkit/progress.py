@@ -305,12 +305,16 @@ def nested(sess: dict) -> bool:
     (`claude -p`, `codex exec`, or any entrypoint set on a command line), whatever surface it recorded, and its
     prompts are that session's text. A parent counts when another session's record holds its pid and it is an agent
     process (core.is_agent_process), or devkit could not read its command line: a pid an ended session left behind
-    that now names a shell or a terminal is no session. Codex threads of one process share its pid, never a parent."""
+    that now names a shell or a terminal is no session. Codex threads of one process share its pid, never a parent.
+    The application the session runs in never counts (_host_app): Claude Desktop starts each Code-tab conversation
+    itself, and a Code-tab session recorded before devkit read the tab's agent path whole holds Claude.app's pid."""
     pid = (sess or {}).get("pid")
     if not isinstance(pid, int) or pid <= 1:
         return False
     above, args = _parents_of(pid)
     cands = {p for p in above if p > 1 and (p not in args or core.is_agent_process(args[p]))}
+    if cands:
+        cands.discard(_host_app(above, args))
     if not cands:
         return False
     me = ((sess or {}).get("agent"), (sess or {}).get("session"))
@@ -319,6 +323,25 @@ def nested(sess: dict) -> bool:
         if isinstance(s, dict) and s.get("pid") in cands and (s.get("agent"), s.get("session")) != me:
             return True
     return False
+
+
+SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "tcsh", "csh")
+
+
+def _host_app(above: list, args: dict):
+    """The application a process runs in, when the application started it with no shell between them -> its pid,
+    else None: the topmost of its parents below launchd (`above`, nearest first), when its real executable is an
+    application's own (_app_main), and each parent between it and the process is one devkit read (`args`) and none
+    of them a shell. Claude Desktop starts each Code-tab conversation's Claude Code this way, through its helper; a
+    session an agent's shell started has that shell between, and the agent itself is no application started by
+    launchd."""
+    top = [p for p in above if isinstance(p, int) and p > 1]
+    if not top or not _app_main(_exe_path(top[-1])):
+        return None
+    if any(p not in args or os.path.basename(str(args[p]).split(" ", 1)[0]).lstrip("-") in SHELLS
+           for p in top[:-1]):
+        return None
+    return top[-1]
 
 
 def _terminal_of(pid):
@@ -2299,10 +2322,14 @@ def _lane_checkout(run: dict, aid: str) -> str:
     return next((x.get("checkout") for x in coord.held(run, aid) if x.get("checkout")), "")
 
 
-def lane_home(run: dict, aid: str) -> str:
+def lane_home(run: dict, aid: str, top: str | None = None) -> str:
     """The checkout lane `aid`'s scope counts in, a helper's from the member above it (lane_chain): '' when its
-    scope names none, and counts in every checkout of the repository."""
-    return next((h for h in (_lane_checkout(run, k) for k in lane_chain(run, aid)) if h), "")
+    scope names none, and counts in every checkout of the repository. A lane whose steps count in two checkouts (its
+    reviews) has a home in each: with `top`, that checkout when one of its steps counts there, else the first one
+    its steps count in, where `dev commit` says its scope counts."""
+    homes = [x["checkout"] for k in lane_chain(run, aid) for x in coord.held(run, k) if x.get("checkout")]
+    here = core.real(str(top)) if top else ""
+    return next((h for h in homes if here and core.real(h) == here), homes[0] if homes else "")
 
 
 def _scope_clash(run: dict, aid: str, lane: dict, clash: list, globs: list, checkout: str, top: str) -> str:
@@ -2365,12 +2392,14 @@ def _tell_unqueued(run: dict, s: dict, lanes: list, label: str, now: float):
 def _route_to_lane(run: dict, s: dict, label: str, live: list, now: float):
     """Step `s`, just assigned to `label` or reopened, goes to its member by an intent kept on the step
     (coord.set_intent): bound to one lane when `label` is the launch description of exactly one of the member's
-    lanes, live or ended, or when it is reopened for the live lane that held it (its owner on entry); else to the
-    member, whichever of its lanes claims it first. Then each live lane of the member (`live`: working_agents) that
-    is free claims (_claim_lane), so the step runs now when one is free and its dependencies are done. Otherwise it
-    waits in its intent, which outlives the member's lanes: the lane that frees first, a resume, or a new launch that
-    names it takes it, oldest intent first. A closed step goes to no lane: reopening it gives it back. A blocked step
-    keeps waiting for its decision. Morpheus and the member are told why it waits. -> the lane that took it, or None."""
+    lanes, live or ended (the tech lead is told when it ended: its resume or the member's next launch takes it), or
+    when it is reopened for the live lane that held it (its owner on entry); else to the member, whichever of its lanes
+    claims it first. Then each live lane of the member (`live`: working_agents) that is free claims (_claim_lane), so
+    the step runs now when one is free and its dependencies are done. Otherwise it waits in its intent, which outlives
+    the member's lanes: the lane that frees first, a resume, or a new launch of the member takes it, oldest intent
+    first (_release_ended_lanes, for a step bound to a lane that ended); a follow-up launch, only a step given to its
+    member after it started. A closed step goes to no lane: reopening it gives it back. A blocked step keeps waiting
+    for its decision. Morpheus and the member are told why it waits. -> the lane that took it, or None."""
     from . import crew
     s["assignment_revision"] = (s.get("assignment_revision") or 0) + 1
     agents = run.get("agents") or {}
@@ -2393,7 +2422,18 @@ def _route_to_lane(run: dict, s: dict, label: str, live: list, now: float):
         return owner  # its member's lane works on it already
     named = [k for k, v in agents.items() if ":" in label and (v.get("parent") or "main") == "main"
              and label.strip().lower() == (v.get("label") or "").strip().lower() and _label_matches(label, v)]
+    if len(named) == 1 and named[0] not in lanes and owner not in lanes and coord.member_of(label):
+        # the launch description names a lane that ended or went stale: the step stays bound to it, for its resume
+        # (that exact agent), and the member's next launch takes it too (_release_ended_lanes)
+        _post(run, "devkit", "main", f"the lane “{agents[named[0]].get('label')}” has ended, so “{s['name']}” "
+              f"waits for that lane's resume (SendMessage, or Codex's send_input), or "
+              f"{crew.who(coord.member_of(label))}'s next launch takes it", now, from_name="devkit")
     bound = owner if owner in lanes else named[0] if len(named) == 1 else None
+    if bound is None and len(lanes) == 1 and (agents.get(lanes[0]) or {}).get("follow_up") \
+            and not coord.busy(run, lanes[0], s, review=is_review_step):
+        # a follow-up of finished work takes none of the steps that waited at its launch; one given to its member
+        # since, while it is the member's only lane and free, is its own
+        bound = lanes[0]
     coord.set_intent(run, s, coord.member_of(label) or label, bound, now)
     for k in ([bound] if bound in lanes else []) + [k for k in lanes if k != bound]:
         _claim_lane(run, k, now)
@@ -2510,8 +2550,10 @@ def _launch_names(run: dict, aid: str, lane: dict) -> list:
     of them, or two equally but not fully. Steps it names fully (every word of the name, or the whole name) are each
     named, so one launch for `review-api and review-ui` takes both as its own. The steps the lane took as named count
     too: a launch that names one of them better, or as well but not fully, names no step still waiting (one word left
-    in common, such as "review" once "review-ui" is taken, names no "review-api"); a step that only joined the lane
-    never counts."""
+    in common, such as "review" once "review-ui" is taken, names no "review-api"). Once the lane closed a step it
+    took as named (`assigned_steps`), its launch names a waiting step only fully: "Tank: build the api" names no
+    "api-orders" once "api" is done, while one launch for two steps still names the second once the first closes. A
+    step that only joined the lane never counts."""
     task = _task_text(lane.get("label") or "")
     scored = [(_name_score(task, x["name"]), x["name"]) for x in _queued_for(run, aid)]
     if not scored:
@@ -2521,6 +2563,10 @@ def _launch_names(run: dict, aid: str, lane: dict) -> list:
     fully = best[0] or (best[1] and best[2] == 1.0)
     took = [_name_score(task, x["name"]) for x in coord.held(run, aid) if x.get("joined") != aid]
     if any(sc > best or (sc == best and not fully) for sc in took):
+        return []
+    taken = set(lane.get("assigned_steps") or [])
+    if not fully and any(x.get("owner") == aid and x["name"] in taken and x.get("joined") != aid
+                         and x.get("state") in DONE for x in run.get("plan") or []):
         return []
     return top if best[1] and (len(top) == 1 or fully) else []
 
@@ -3128,12 +3174,14 @@ def _member_lanes(run, ref: str, now: float | None = None) -> tuple:
     return [(k, v) for k, v, g in marks if not g], [(k, v, g) for k, v, g in marks if g]
 
 
-def _holder(run: dict, aid: str, lane: dict, globs, facts, now: float, alive, own: bool) -> dict:
+def _holder(run: dict, aid: str, lane: dict, globs, facts, now: float, alive, own: bool, step=None) -> dict:
+    """Who holds a path, for scope_holders: `step`, the lane's step whose scope holds it (its name and checkout),
+    else its first open step and the lane's home."""
     from . import crew
     m = crew._for_lane(lane)
     who = crew.who(m) if m else (lane.get("persona") or lane.get("label") or "a crew member")
-    st = next((s for s in run.get("plan") or [] if isinstance(s, dict) and s.get("owner") == aid
-               and s.get("state") not in DONE), None)
+    st = step or next((s for s in run.get("plan") or [] if isinstance(s, dict) and s.get("owner") == aid
+                       and s.get("state") not in DONE), None)
     lv = lane_state(run, aid, lane, facts, now, alive, own)
     to = m["id"] if m else shlex.quote(lane.get("label") or who)
     do = {"working": f"wait until they finish, or ask: dev crew ask --to {to} \"…\"",
@@ -3142,7 +3190,24 @@ def _holder(run: dict, aid: str, lane: dict, globs, facts, now: float, alive, ow
     return {"who": who, "member": m["id"] if m else None, "lane": aid, "agent": run.get("agent") or "claude",
             "session": str(run.get("session") or ""), "run": run.get("goal") or "",
             "step": (st or {}).get("name") or "", "scope": sorted(g for g in globs if isinstance(g, str)),
-            "checkout": lane_home(run, aid), "own": own, "to": to, "do": do, **lv}
+            "checkout": (step.get("checkout") or "") if step else lane_home(run, aid), "own": own, "to": to, "do": do,
+            **lv}
+
+
+def _scoped_steps(run: dict, aid: str, lane: dict, owned: bool = False) -> list:
+    """The scopes lane `aid` holds, one per step -> [(step or None, checkout, globs)]: each step it runs (coord.held)
+    that has a scope, with the checkout that step's scope was given in ('' for every checkout). With `owned`, as
+    another session's run is read (lanescope.scope_owner_across): each open step it owns, and the globs of the
+    lane's own scope that none of them gives (a scope given to the lane, not to a step), where the lane counts it. A
+    lane holds a step's files only in that step's checkout, so a reviewer whose reviews count in two worktrees holds
+    neither's files in the other."""
+    steps = [s for s in (run or {}).get("plan") or [] if isinstance(s, dict) and s.get("owner") == aid
+             and s.get("state") not in DONE] if owned else coord.held(run, aid)
+    out = [(s, s.get("checkout") or "", [g for g in s.get("scope") or [] if isinstance(g, str) and g])
+           for s in steps if s.get("scope")]
+    given = {g for _, _, globs in out for g in globs}
+    own = [g for g in (lane.get("scope") or [] if owned else []) if isinstance(g, str) and g and g not in given]
+    return out + ([(None, lane.get("checkout") or "", own)] if own else [])
 
 
 def scope_holders(path, agent: str, sid: str, cwd: str | None = None, me: str = "main", now: float | None = None,
@@ -3174,10 +3239,13 @@ def scope_holders(path, agent: str, sid: str, cwd: str | None = None, me: str = 
         for aid, lane in (run.get("agents") or {}).items():
             if not isinstance(lane, dict) or lane.get("state") != "running":
                 continue
-            # a scope given in one checkout (_scope_checkout) counts there, else in the checkout its session works in
-            if lanescope.scope_owner_across(ap, runs=[dict(run, agents={aid: lane})], me_session=sid,
-                                            checkout_of=lambda r, lane=lane: lane.get("checkout") or top(r)):
-                out.append(_holder(run, aid, lane, coord.scope(run, aid), facts, now, alive, own=False))
+            # each step's scope counts in the checkout it was given in (_scope_checkout), else in the checkout its
+            # session works in: given one step at a time, so a step's globs never count in another step's checkout
+            hit = next((x for x in _scoped_steps(run, aid, lane, owned=True) if lanescope.scope_owner_across(
+                ap, runs=[dict(run, plan=[], agents={aid: dict(lane, scope=x[2])})], me_session=sid,
+                checkout_of=lambda r, c=x[1]: c or top(r))), None)
+            if hit:
+                out.append(_holder(run, aid, lane, hit[2], facts, now, alive, own=False, step=hit[0]))
     if isinstance(mine, dict) and mine.get("state") != "done":
         run = normalize(mine)
         expire_stale(run, now)
@@ -3185,11 +3253,12 @@ def scope_holders(path, agent: str, sid: str, cwd: str | None = None, me: str = 
         for aid, lane in (run.get("agents") or {}).items():
             if aid == me or not isinstance(lane, dict) or lane.get("state") != "running":
                 continue
-            # a scope given in one checkout counts there: the same relative files of another checkout are not its
-            home = _lane_checkout(run, aid)
-            here = lanescope.scope_rel(path, cwd, home) if home else rel
-            if _in_globs(here, coord.scope(run, aid)):
-                out.append(_holder(run, aid, lane, coord.scope(run, aid), facts, now, alive, own=True))
+            # a step's scope given in one checkout counts there: the same relative files of another checkout are not
+            # its, nor are the files of the checkout another step of the lane counts in
+            hit = next((x for x in _scoped_steps(run, aid, lane) if _in_globs(
+                lanescope.scope_rel(path, cwd, x[1]) if x[1] else rel, x[2])), None)
+            if hit:
+                out.append(_holder(run, aid, lane, hit[2], facts, now, alive, own=True, step=hit[0]))
     return out
 
 
@@ -5001,8 +5070,9 @@ def begin(which, cwd: str | None = None, now: float | None = None, from_agent: s
     """Mark a step as started now (parallel work the main agent does itself). The run remembers it (`begun`), so the
     tech lead's next `dev progress step` without --step closes that step or nothing (_refuse_other_than_begun).
     Refused for a step already done or skipped: there is nothing to begin, and the refusal says how to add evidence
-    to it or reopen it. A member's blocked step goes back as an answer returns it (coord.unblock): to its lane when
-    that lane is free, else first in that lane's or its member's queue, so a lane never runs it beside another."""
+    to it or reopen it; refused for a step blocked on a decision that still waits for the developer, with the commands
+    that answer or withdraw it. A member's blocked step goes back as an answer returns it (coord.unblock): to its lane
+    when that lane is free, else first in that lane's or its member's queue, so a lane never runs it beside another."""
     _main_only(from_agent, "starts the plan's steps", cwd)
     now = now or time.time()
     agent, sid = current_session(cwd)
@@ -5021,6 +5091,12 @@ def begin(which, cwd: str | None = None, now: float | None = None, from_agent: s
                             f"{'that is' if len(waiting) == 1 else 'they are'} done. If the order really changed, "
                             f"skip what it waits for: dev progress skip \"{waiting[0]}\" --why \"…\"")
         old, owner = s.get("state"), s.get("owner") or "main"
+        asked = next((d for d in pending_decisions(run) if old == "blocked" and d.get("id") == s.get("waiting")), None)
+        if asked:  # begun, it would run while the developer is still asked, and their answer would come too late
+            raise StepError(f"step “{s['name']}” waits for decision {asked['id']} ({asked['question'][:80]}), "
+                            f"which still waits for the developer, so devkit began nothing. Record their answer, which "
+                            f"gives the step back to its lane: dev crew decide {asked['id']} \"<answer>\"; or close "
+                            f"the decision if it no longer matters: dev crew withdraw {asked['id']} --why \"…\"")
         if old == "blocked" and owner != "main":
             lane = (run.get("agents") or {}).get(owner)
             live = isinstance(lane, dict) and lane.get("state") == "running"
@@ -5453,7 +5529,8 @@ def note(text: str, nxt: str = "", cwd: str | None = None, from_agent: str | Non
         if which not in (None, "") and not named:
             raise StepError(f"no step “{which}” in the plan: " + "; ".join(
                 f"{i}. {s['name']}" for i, s in enumerate(run.get("plan") or [], 1)))
-        u = {"ts": round(now), "kind": "note", "text": text.strip(), "next": nxt, "check": (check or "").strip()}
+        u = {"ts": round(now), "at": now, "kind": "note", "text": text.strip(), "next": nxt,
+             "check": (check or "").strip()}  # `at`: its exact time, which orders it against takes (_after)
         if named:
             u["step"] = named["name"]
             if u["check"] and (not from_agent or named.get("owner") == from_agent):
@@ -5652,7 +5729,8 @@ def step(text: str, nxt: str = "", cwd: str | None = None, kind: str = "step", c
                 if len(builds) > 1:
                     raise StepError("your lane runs several steps (" + ", ".join(x["name"] for x in builds) +
                                     "): say which with --step; devkit recorded nothing")
-                named = builds[0] if builds else None
+                reviews = [x for x in coord.held(run, from_agent) if is_review_step(x)]
+                named = builds[0] if builds else reviews[0] if len(reviews) == 1 else None  # one review: its own
             if kind == "step" and named and not implicit and str(check or "").strip():
                 _yield_for(run, named, from_agent, now)  # a step of its brief closes past steps that only joined
             refused = _member_close_refused(run, named, from_agent, check, running) \
@@ -5660,7 +5738,7 @@ def step(text: str, nxt: str = "", cwd: str | None = None, kind: str = "step", c
             if refused:
                 raise StepError(refused)
             lane = _lane(run, from_agent, now)
-            u = {"ts": round(now), "kind": kind, "text": text, "check": check}
+            u = {"ts": round(now), "at": now, "kind": kind, "text": text, "check": check}  # `at`: _after
             if named:  # the step this evidence is about: the lane's end closes it (_steps_about)
                 u["step"] = named["name"]
             lane["updates"] = (lane.get("updates") or [])[-19:] + [u]
@@ -5689,8 +5767,11 @@ def step(text: str, nxt: str = "", cwd: str | None = None, kind: str = "step", c
                     outcome = {"step": named["name"], "state": named.get("state"), "closed": False,
                                "why": f"“{named['name']}” is not a step your lane runs, so devkit blocked nothing"}
             if outcome is None and kind in ("step", "blocked"):
+                runs = [x["name"] for x in coord.held(run, from_agent)]
                 outcome = {"step": "", "state": "", "closed": False,
-                           "why": "recorded in your lane; it closes no step, since your lane runs none"}
+                           "why": f"recorded in your lane; it names none of your reviews ({', '.join(runs)}), which "
+                                  f"close with your report: name one with --step" if runs else
+                           "recorded in your lane; it closes no step, since your lane runs none"}
             if held:  # the command's line says why nothing is approved yet
                 outcome = dict(outcome or {"step": "", "state": "", "closed": False},
                                why="; ".join(x for x in ((outcome or {}).get("why"), held) if x))
@@ -6630,11 +6711,30 @@ def _bind_step(run: dict, aid: str, lane: dict, now: float):
         _log_change(run, st, "unverified", "running", aid, f"a new launch of {who}, “{label}”, names it: the new "
                     f"lane works on it again", now)
         return
+    _release_ended_lanes(run, lane, now)
     _claim_lane(run, aid, now)
     if st is not None and st.get("state") == "pending" and deps_open(run, st):
         w = ", ".join(deps_open(run, st))  # launched too early: the step keeps waiting for its dependencies
         _post(run, "devkit", "main", f"{who} started, but “{st['name']}” waits for {w}, not done yet: the step "
               f"stays pending, and this lane takes it once {w} is done if it is free then", now, from_name="devkit")
+
+
+def _release_ended_lanes(run: dict, lane: dict, now: float):
+    """A new launch of a member (`lane`, not a follow-up): each pending step bound to a lane of that member that has
+    ended goes to the member, keeping its place in the queue (front, time), so this launch takes it as the crew guide
+    says, oldest first; a resume of the ended lane would have taken it, and no launch that does not name it could.
+    A step that kept the ended lane's description as its label gets the member's name, which later lanes match."""
+    agents = run.get("agents") or {}
+    for s in run.get("plan") or []:
+        it = coord.intent(s) if s.get("state") == "pending" else None
+        old = (agents.get(it["lane"]) or {}) if it and it["lane"] else None
+        if old is None or old.get("state") == "running" or not _label_matches(it["member"], lane):
+            continue
+        coord.set_intent(run, s, it["member"], None, it["ts"] or now, front=it["front"])
+        if (s.get("label") or "").strip().lower() == (old.get("label") or "").strip().lower():
+            s["label"] = it["member"]
+        _log_change(run, s, "pending", "pending", "devkit", f"the lane “{old.get('label')}” it was given to has "
+                    f"ended: it goes to {it['member']}'s next lane", now)
 
 
 def _launch_on_its_way(lane: dict, sess, now: float) -> bool:
@@ -7259,22 +7359,29 @@ def lane_tools(run: dict, aid: str):
     return max((_lane_level(run["agents"][k]) for k in chain), key=TOOL_LEVELS.index)
 
 
-def lane_scope(run: dict, aid: str) -> list:
+def lane_scope(run: dict, aid: str, top: str | None = None) -> list:
     """The scope a lane edits in, as layers [[globs], …]: one per lane in its parent chain that has a scope, the
     globs of the steps it runs (coord.scope), never a stored copy. A path must match every layer, so a helper stays
     inside its member's files. A crew member's lane in a run with a plan that runs no step holds no file: its layer
     is empty ([]), so a blocked, closed or reassigned step's files are no longer its own. [] when nothing is scoped:
-    a lane that runs steps without a scope, a helper, or an agent outside the crew."""
+    a lane that runs steps without a scope, a helper, or an agent outside the crew. With `top`, a checkout: only the
+    globs of the steps that count in the lane's home there (lane_home: a step bound to it, or to no checkout), so a
+    lane whose reviews count in two checkouts holds each one's files only in its own; a member's lane whose steps
+    all count elsewhere holds no file of it."""
     plan = (run or {}).get("plan") or []
+    home = lane_home(run, aid, top) if top else None
     layers = []
     for k in lane_chain(run, aid):
         lane = run["agents"][k]
-        globs = coord.scope(run, k)
+        held = coord.held(run, k)
+        here = held if home is None else [x for x in held if _same_checkout(x.get("checkout") or "", home)]
+        globs = coord.scope(run, k) if home is None else \
+            sorted({g for x in here for g in x.get("scope") or [] if isinstance(g, str) and g})
         if not globs and not plan and lane.get("scope"):
             globs = sorted(lane["scope"])  # a run without a plan, recorded before scopes came from steps
         if globs:
             layers.append(globs)
-        elif plan and lane.get("persona") and (lane.get("parent") or "main") == "main" and not coord.held(run, k):
+        elif plan and lane.get("persona") and (lane.get("parent") or "main") == "main" and not here:
             layers.append([])
     return layers
 
@@ -8006,22 +8113,65 @@ def _verified_by_review(run: dict, st: dict, check: str, now: float, agent: str,
     return out, unseen
 
 
-def _steps_about(lane: dict, aid: str, report: str, mine: list) -> list:
+def _steps_about(run: dict, lane: dict, aid: str, report: str, mine: list, sid: str = "", stale=None) -> list:
     """Of the open steps a lane holds at its end (`mine`), those its evidence is about: the step its
     launch names (of the steps that did not join it by delegation, those its description's task text names best, as
     _bind_step chose), each step a `dev progress step --step` of the lane names, and each step whose name its
-    report's status block (task or Done) or one of its `dev progress step` texts spells out."""
+    report's status block (task or Done) or one of its `dev progress step` texts spells out.
+    Evidence counts for a step only from when the lane took it (_took_at): a record the lane gave before then is about
+    the work it did then (another step, or this one before a reopen), so it neither names nor spells the step out. A
+    step the lane took after it had given such a record (one that joined it from its member's queue, or came back to
+    it after a reopen) is about the launch's name and the report only when the lane worked on it since it took it
+    (_worked_on_since): a stop never closes work the lane did not do since. `stale`: a list that receives each step
+    left out although some of the lane's evidence names it, so the reason it stays open says so."""
     from . import canary
-    ups = [u for u in lane.get("updates") or [] if u.get("kind") == "step"]
-    named = {u.get("step") for u in ups if u.get("step")}
+    ups = [u for u in lane.get("updates") or [] if isinstance(u, dict) and u.get("kind") == "step"]
     task = _task_text(lane.get("label") or "")
     scored = [(_name_score(task, st["name"]), st) for st in mine if st.get("joined") != aid]
     best = max((sc for sc, _ in scored), default=(False, 0, 0.0))
     launched = [st for sc, st in scored if best[1] and sc == best]
     p = canary.parse_status(report or "") or {}
-    said = " ".join([p.get("task") or "", p.get("done") or ""] + [str(u.get("text") or "") for u in ups]).lower()
-    return [st for st in mine if st["name"] in named or any(st is x for x in launched)
-            or re.search(r"(?<!\w)" + re.escape(st["name"].lower()) + r"(?!\w)", said)]
+    head = " ".join([p.get("task") or "", p.get("done") or ""])
+    about = []
+    for st in mine:
+        since = _took_at(st)
+        later = [u for u in ups if _after(u, since)]
+        if any(u.get("step") == st["name"] for u in later):
+            about.append(st)
+            continue
+        named = any(st is x for x in launched) or _spells(st, [head] + [u.get("text") for u in later])
+        if named and (not _recorded_before(lane, since) or _worked_on_since(run, st, since, sid)):
+            about.append(st)
+        elif stale is not None and (named or any(u.get("step") == st["name"] for u in ups)
+                                    or _spells(st, [u.get("text") for u in ups])):
+            stale.append(st)
+    return about
+
+
+def _spells(st: dict, texts: list) -> bool:
+    """Does one of `texts` spell out step `st`'s name as a whole word?"""
+    said = " ".join(str(t or "") for t in texts).lower()
+    return bool(re.search(r"(?<!\w)" + re.escape(st["name"].lower()) + r"(?!\w)", said))
+
+
+def _took_at(st: dict) -> float:
+    """When its lane took step `st` (`taken`: its launch, a claim from its member's queue, a reopen that gave it
+    back); for a step recorded before steps kept that, when it started; 0 when neither is known."""
+    return next((t for t in (st.get("taken"), st.get("started")) if isinstance(t, (int, float))), 0)
+
+
+def _after(u: dict, ts: float) -> bool:
+    """Was lane update `u` recorded after time `ts`? By its exact time (`at`), so a record made in the call that
+    took a step comes before it and a record made since comes after; one recorded before updates kept it only
+    when more than a second later, since `ts` carries whole seconds."""
+    at = u.get("at")
+    return at > ts if isinstance(at, (int, float)) else (u.get("ts") or 0) > ts + 1
+
+
+def _recorded_before(lane: dict, ts: float) -> bool:
+    """Did the lane record anything (`dev progress step`, note or block) by time `ts`? Then the lane was at work
+    before it took a step it took at `ts`."""
+    return bool(ts) and any(isinstance(u, dict) and not _after(u, ts) for u in lane.get("updates") or [])
 
 
 def _end_lane_steps(run: dict, lane: dict, aid: str, report: str, now: float, agent: str, sid: str,
@@ -8039,7 +8189,8 @@ def _end_lane_steps(run: dict, lane: dict, aid: str, report: str, now: float, ag
         worker = _worked_on_since(run, st, st.get("finished") or 0, sid) if by else ""
         if worker:
             _unverify_reworked(run, st, worker, by, now)
-    about = _steps_about(lane, aid, report, mine)
+    stale = []
+    about = _steps_about(run, lane, aid, report, mine, sid, stale)
     who = lane.get("persona") or "the subagent"
     from . import approvals
     for st in mine:
@@ -8053,8 +8204,10 @@ def _end_lane_steps(run: dict, lane: dict, aid: str, report: str, now: float, ag
         st.update(owner="main", state="pending", started=None)
         st.pop("joined", None)
         coord.set_intent(run, st, coord.member_of(st.get("label")) or who, None, now)
-        _log_change(run, st, old, "pending", "devkit", f"{who} ended, and neither its launch, its report nor its dev "
-                    f"progress step names this step: it waits for its member's next lane", now)
+        why = (f"{who} ended without working on this step since it took it, so its earlier evidence closes nothing "
+               f"here" if any(st is x for x in stale) else
+               f"{who} ended, and neither its launch, its report nor its dev progress step names this step")
+        _log_change(run, st, old, "pending", "devkit", f"{why}: it waits for its member's next lane", now)
 
 
 def _closer(run: dict, st: dict) -> str:

@@ -826,6 +826,53 @@ class InitTests(unittest.TestCase):
         two = P.detect_stacks(repo(dict(STACKS["python"], **NODE_PROJECT)))
         self.assertEqual([s["prefix"] for s in two], ["python-", "node-"])
 
+    # Pinning markdownlint-cli2 in a workflow: unpinned-tool took the value of `--prefix "$dir"` and a line's
+    # trailing backslash for packages and missed a pin written as `pkg@${VERSION}`, and retry-masks-flakiness fired
+    # on `curl --retry 3` in a download step of a job that runs tests.
+    def test_npm_global_options_continued_lines_variable_pins_and_a_download_retry_read_as_the_shell_does(self):
+        wf = ("name: ci\non: [pull_request]\njobs:\n  docs:\n    runs-on: ubuntu-latest\n    steps:\n"
+              "      - run: |\n"
+              '          npm install -g --prefix "$HOME/tools" --registry https://registry.npmjs.org \\\n'
+              '            markdownlint-cli2@0.18.1 "lychee-tool@${LYCHEE_VERSION}"\n'
+              "      - run: curl -fsSL --retry 3 -o vale.tgz https://example.com/vale.tgz\n"
+              "      - run: npm test\n")
+
+        def found(text):
+            rep = run_audit(repo({".github/workflows/ci.yml": text, **NODE_PROJECT}))
+            return sorted((f["id"], f["message"]) for f in rep["findings"]
+                          if f["id"] in ("unpinned-tool", "retry-masks-flakiness"))
+        self.assertEqual(found(wf), [])
+        # still found: a package without a version after the same options, and a test runner's own retries
+        loose = wf.replace("markdownlint-cli2@0.18.1", "markdownlint-cli2") + "      - run: npx vitest run --retry 2\n"
+        self.assertEqual(found(loose), [
+            ("retry-masks-flakiness", "job `docs` re-runs failing tests"),
+            ("unpinned-tool", "`npm install -g markdownlint-cli2` installs whatever version is newest")])
+
+    # dev ci init put the reporter flags after `npm run test --`, so they followed the files of a script such as
+    # `node --test test/*.test.js`; node reads its options only before the first file, and wrote no JUnit file
+    def test_a_node_test_script_gets_the_reporter_flags_before_its_files(self):
+        flags = ("--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit "
+                 "--test-reporter-destination=test-results/junit.xml")
+
+        def test_step(script, **scripts):
+            pkg = {"name": "a", "scripts": dict({"test": script}, **scripts)}
+            st = P.detect_stacks(repo({"package.json": json.dumps(pkg), "package-lock.json": "{}"}))[0]
+            return st["test"], st["junit"]
+        junit = "test-results/junit.xml"
+        self.assertEqual(test_step("node --test test/*.test.js"),
+                         (["mkdir -p test-results", f"node --test {flags} test/*.test.js"], junit))
+        self.assertEqual(test_step("NODE_ENV=test node --import tsx --test 'test/**/*.test.ts'"),
+                         (["mkdir -p test-results", f"NODE_ENV=test node --import tsx --test {flags} "
+                                                    "'test/**/*.test.ts'"], junit))
+        # no file named: after `npm run test --` the flags are still node's options, and npm's hooks still run
+        self.assertEqual(test_step("node --test", pretest="tsc"),
+                         (["mkdir -p test-results", f"npm run test -- {flags}"], junit))
+        # node cannot be given the flags without skipping a hook or a second command: no JUnit file is promised
+        for script, hooks in (("node --test test/", {"pretest": "tsc"}), ("node --test a.js && node --test b.js", {}),
+                              ("c8 node --test test/", {})):
+            with self.subTest(script=script):
+                self.assertEqual(test_step(script, **hooks), (["npm run test"], None))
+
     def test_tag_triggers_follow_the_policy(self):
         r = repo(STACKS["go"])
         gh, _ = P.generate(r, "github", policy={"tag_format": "YY.MM.PATCH"})

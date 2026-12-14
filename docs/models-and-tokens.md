@@ -58,11 +58,24 @@ three:
 | Profile | Model | Reasoning effort | Use it for |
 | --- | --- | --- | --- |
 | `fast` | `gpt-6-luna` | low | Quick, mechanical sessions |
-| `deep` | `gpt-6-astra` | high (plan mode: xhigh) | Hard debugging, design, risky changes |
-| `review` | `gpt-6-astra`, also the `review_model` | high | Reviews, in a read-only sandbox |
+| `deep` | `gpt-6.3-astra` | high (plan mode: xhigh) | Hard debugging, design, risky changes |
+| `review` | `gpt-6.3-astra`, also the `review_model` | high | Reviews, in a read-only sandbox |
 
-`dev doctor` checks that the profile models are available on your account. Change or remove profiles with
-`codex.profiles` (see the next section).
+devkit writes only models your account lists. When it lacks `gpt-6.3-astra`, `dev install` writes the first model of
+`model_fallbacks` in `config/codex/config.json` that it lists (`gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.2-sol`, then
+`gpt-6-luna`), never a hidden one, and says what it wrote instead. When Codex's model list cannot be read, it writes
+the preferred models and says they were not checked.
+
+`dev doctor` compares Codex's models with what `dev install` writes on your account:
+
+| Row | Checks |
+| --- | --- |
+| `review model available` | The `review_model` in `config.toml` |
+| `profile models available` | The model of each profile in `~/.codex/<name>.config.toml` |
+| `model you chose` | Your own `model`, which devkit never writes: a warning, never a failure, when your account does not list it |
+
+`codex debug models` lists your account's models. Change or remove profiles with `codex.profiles` (see the next
+section).
 
 ### Codex subagent threads
 
