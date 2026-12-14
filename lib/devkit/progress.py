@@ -6061,14 +6061,27 @@ def notify(title: str, text: str, security: bool = False, event=None):
         pass
 
 
+def _recent_runs(pattern: str, max_age_h: float) -> list:
+    """The run files matching `pattern` written within the last `max_age_h` hours, sorted by name: their age comes
+    from the file, so a large run left idle for days costs a stat, not a parse of megabytes."""
+    out, now = [], time.time()
+    for f in sorted(RUNS.glob(pattern)) if RUNS.exists() else []:
+        try:
+            if now - f.stat().st_mtime < max_age_h * 3600:
+                out.append(f)
+        except OSError:
+            continue  # removed meanwhile
+    return out
+
+
 def active_runs(max_age_h: float = 12, first=None) -> list:
     """The live runs on this Mac, newest first. `first`: an (agent, session id) whose run comes ahead of every other
     one, so `dev progress` shows the caller's own run first however recently another session started one (a
     status block once took the step counts of the run listed first)."""
     out = []
-    for f in RUNS.glob("*.json") if RUNS.exists() else []:
+    for f in _recent_runs("*.json", max_age_h):  # an idle run is not parsed to learn that it is not live
         r = core.read_json(f, None)
-        if r and r.get("state") != "orphaned" and time.time() - f.stat().st_mtime < max_age_h * 3600:
+        if r and r.get("state") != "orphaned":
             out.append(r)  # an orphaned run (its session ended, approvals.reconcile) is not live
     out.sort(key=lambda r: -r.get("started", 0))
     if first:
@@ -7887,14 +7900,18 @@ def _passed_now(token, lane: dict, now: float) -> bool:
     return isinstance(since, (int, float)) and since <= token <= now
 
 
+LISTING_MAX_AGE_H = 24  # hours a run that lists a member may go unwritten and still be the one its stop frees
+
+
 def runs_listing(agent: str, aid: str, skip_sid: str) -> list:
     """The session ids of this agent's other live runs on this Mac that list agent `aid` as running: after a
     compaction gives the conversation a new session id, a member's stop comes under the new id while the run that
-    launched it still lists it under the old one."""
+    launched it still lists it under the old one. Only runs written within LISTING_MAX_AGE_H are read: a member's
+    stop comes within its lifetime, and an older run is not parsed at all."""
     if not AGENT_ID.fullmatch(str(aid or "")):
         return []
     out = []
-    for f in sorted(RUNS.glob(f"{_safe_name(agent)}-*.json")) if RUNS.exists() else []:
+    for f in _recent_runs(f"{_safe_name(agent)}-*.json", LISTING_MAX_AGE_H):
         r = core.read_json(f, None)
         if isinstance(r, dict) and r.get("state") in LIVE_RUN and r.get("agent", agent) == agent and \
                 str(r.get("session") or "") not in ("", str(skip_sid)) and \
