@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -63,6 +64,16 @@ case "$*" in
   *) exit 0 ;;
 esac
 """
+# Colima with several profiles: `df` inside a profile prints that profile's own df-<profile>.txt ($3 is the profile).
+COLIMA_PROFILES = """#!/bin/sh
+echo "colima $*" >> "{log}"
+case "$*" in
+  "list --json") cat "{dir}/colima.jsonl" ;;
+  *"-- df -k /var/lib/docker /") cat "{dir}/df-$3.txt" ;;
+  *"-- sudo fstrim -av") echo "/var/lib/docker: 1 GiB trimmed" ;;
+  *) exit 0 ;;
+esac
+"""
 TOOL = """#!/bin/sh
 echo "{name} $*" >> "{log}"
 """
@@ -104,7 +115,7 @@ class Sandbox(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         for k in ("HOMEBREW_CACHE", "PLAYWRIGHT_BROWSERS_PATH", "UV_CACHE_DIR", "PNPM_STORE_DIR", "COLIMA_HOME",
-                  "CLAUDE_CODE_TMPDIR"):  # the developer's own cache locations never reach a test
+                  "CLAUDE_CODE_TMPDIR", "DOCKER_HOST"):  # the developer's own locations never reach a test
             os.environ.pop(k, None)
 
     def tearDown(self):
@@ -129,6 +140,42 @@ class Sandbox(unittest.TestCase):
             {"name": "default", "status": status, "disk": 85899345920, "runtime": "docker"}) + "\n")
         write(self.home / ".colima" / "_lima" / "_disks" / "colima" / "datadisk", on_mac_kb)
         self.tool("colima", COLIMA.format(log=self.log, dir=self.root))
+
+    def docker_df(self, volumes=0):
+        return [{"Type": "Images", "TotalCount": "3", "Active": "1", "Size": "4.5MB", "Reclaimable": "3MB (66%)"},
+                {"Type": "Containers", "TotalCount": "1", "Active": "0", "Size": "0B", "Reclaimable": "0B"},
+                {"Type": "Local Volumes", "TotalCount": str(volumes), "Active": "0",
+                 "Size": "5GB" if volumes else "0B", "Reclaimable": "5GB" if volumes else "0B"},
+                {"Type": "Build Cache", "TotalCount": "0", "Active": "0", "Size": "0B", "Reclaimable": "0B"}]
+
+    def images(self):
+        return [{"Repository": "semgrep/semgrep", "Tag": "<none>", "ID": "4a34048c04fe", "Size": "2MB"},
+                {"Repository": "ghcr.io/gitleaks/gitleaks", "Tag": "<none>", "ID": "c00b6bd0aeb3", "Size": "1MB"},
+                {"Repository": "postgres", "Tag": "16", "ID": "aa11bb22cc33", "Size": "1.5MB"}]
+
+    def fake_profiles(self, *profiles):
+        # (name, status, limit in GiB, data disk KB, KB used inside or None) per profile, laid out as Colima 0.7 and
+        # later do: the virtual machine in _lima/<instance>, its data disk in _lima/_disks/<instance>, where the
+        # instance is colima for the default profile and colima-<profile> for the others
+        rows = []
+        for name, status, gib, data_kb, used_kb in profiles:
+            inst = "colima" if name == "default" else f"colima-{name}"
+            write(self.home / ".colima" / "_lima" / "_disks" / inst / "datadisk", data_kb)
+            write(self.home / ".colima" / "_lima" / inst / "disk", 8)
+            rows.append({"name": name, "status": status, "disk": gib * 1024 ** 3, "runtime": "docker"})
+            if used_kb is not None:
+                (self.root / f"df-{name}.txt").write_text(
+                    "Filesystem 1K-blocks Used Available Use% Mounted on\n"
+                    f"/dev/vdb1 81985944 {used_kb - 1000} 75359216 4% /var/lib/docker\n"
+                    "/dev/root 19221248 1000 18320236 5% /\n")
+        (self.root / "colima.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        self.tool("colima", COLIMA_PROFILES.format(log=self.log, dir=self.root))
+
+    def three_profiles(self):
+        # the developer's Mac: the default profile runs; two profiles another project made are stopped
+        self.fake_profiles(("default", "Running", 80, 6000, 3000),
+                           ("koinon-chroma-preflight", "Stopped", 96, 40000, None),
+                           ("koinon-link-a57a", "Stopped", 40, 20000, None))
 
     def repo(self, name="kit-consulting"):
         # a checkout whose origin is a bare repository, with one pushed commit and an ignore file
@@ -262,18 +309,6 @@ class MeasuringTests(Sandbox):
 
 
 class ColimaTests(Sandbox):
-    def docker_df(self, volumes=0):
-        return [{"Type": "Images", "TotalCount": "3", "Active": "1", "Size": "4.5MB", "Reclaimable": "3MB (66%)"},
-                {"Type": "Containers", "TotalCount": "1", "Active": "0", "Size": "0B", "Reclaimable": "0B"},
-                {"Type": "Local Volumes", "TotalCount": str(volumes), "Active": "0",
-                 "Size": "5GB" if volumes else "0B", "Reclaimable": "5GB" if volumes else "0B"},
-                {"Type": "Build Cache", "TotalCount": "0", "Active": "0", "Size": "0B", "Reclaimable": "0B"}]
-
-    def images(self):
-        return [{"Repository": "semgrep/semgrep", "Tag": "<none>", "ID": "4a34048c04fe", "Size": "2MB"},
-                {"Repository": "ghcr.io/gitleaks/gitleaks", "Tag": "<none>", "ID": "c00b6bd0aeb3", "Size": "1MB"},
-                {"Repository": "postgres", "Tag": "16", "ID": "aa11bb22cc33", "Size": "1.5MB"}]
-
     # Colima's disk takes far more on the Mac than Docker holds in it: dev du says how big the file can grow, what it
     # takes today, what Docker holds, and that the rest is free space inside the virtual machine that macOS has not
     # got back; returning it is plan item 1 and deletes nothing.
@@ -319,6 +354,92 @@ class ColimaTests(Sandbox):
         self.assertEqual(rc, 1)
         self.assertIn("dev docker up", out + err)
         self.assertFalse([c for c in self.calls() if "fstrim" in c])
+
+    # Only a running profile has space to return: its own disk on the Mac minus what its virtual machine uses. The
+    # stopped profiles' disks are their own data, not free space, so they are not measured inside and add nothing.
+    def test_only_running_profiles_have_space_to_return(self):
+        self.three_profiles()
+        self.fake_docker(self.docker_df(), self.images(), ps="postgres:16\n")
+        rep = self.measure()
+        c = rep["colima"]
+        self.assertLess(c["returnable_kb"], 7000)  # the default profile's 6 MB disk at most, not the stopped 60 MB
+        by = {p["name"]: p for p in c["by_profile"]}
+        self.assertEqual([(p["name"], p["status"]) for p in c["by_profile"]],
+                         [("default", "running"), ("koinon-chroma-preflight", "stopped"),
+                          ("koinon-link-a57a", "stopped")])
+        default = by["default"]
+        self.assertGreaterEqual(default["on_mac_kb"], 6008)  # its data disk and its virtual machine's disk
+        self.assertLess(default["on_mac_kb"], 6100)
+        self.assertEqual(default["vm_used_kb"], 3000)
+        self.assertEqual(default["returnable_kb"], default["on_mac_kb"] - 3000)
+        self.assertEqual(c["returnable_kb"], default["returnable_kb"])
+        for name, data_kb in (("koinon-chroma-preflight", 40000), ("koinon-link-a57a", 20000)):
+            self.assertGreaterEqual(by[name]["on_mac_kb"], data_kb + 8)
+            self.assertIsNone(by[name]["returnable_kb"])
+            self.assertEqual(by[name]["not_measured"], "stopped")
+        self.assertEqual([x for x in self.calls() if "-- df" in x],
+                         ["colima ssh -p default -- df -k /var/lib/docker /"])
+        self.assertEqual(item(rep, "trim")["kb"], c["returnable_kb"])
+        # what dev du --json gave before keeps its keys
+        self.assertEqual(c["profiles"], ["default", "koinon-chroma-preflight", "koinon-link-a57a"])
+        self.assertEqual(c["running"], ["default"])
+        self.assertEqual(c["vm_used_kb"], 3000)
+        self.assertEqual(c["logical_kb"], (80 + 96 + 40) * GB)
+        self.assertGreaterEqual(c["on_mac_kb"], sum(p["on_mac_kb"] for p in c["by_profile"]))
+
+    # Each stopped profile other than the default one is a `check first` item: it says that deleting the profile
+    # deletes its containers, images and volumes, and gives the command, which devkit never runs.
+    def test_a_stopped_profile_is_a_check_first_item_with_its_delete_command(self):
+        self.three_profiles()
+        rep = self.measure()
+        items = [i for i in rep["plan"] if i["kind"] == "profile"]
+        self.assertEqual([(i["what"], i["safety"], i["runs"], i["manual"]) for i in items],
+                         [("Colima profile koinon-chroma-preflight, stopped", "check first", None,
+                           "colima delete -p koinon-chroma-preflight --data"),
+                          ("Colima profile koinon-link-a57a, stopped", "check first", None,
+                           "colima delete -p koinon-link-a57a --data")])
+        self.assertGreaterEqual(items[0]["kb"], 40008)
+        self.assertIn("every container, image and volume in it", items[0]["risk"])
+        self.assertIn("docker --context colima-koinon-chroma-preflight volume ls", items[0]["risk"])
+        self.assertIn("colima delete -p koinon-link-a57a --data", self.text(rep))
+
+    # The Colima section names each profile with its status and disk on the Mac, says which profile Docker's numbers
+    # come from, says the stopped ones were not measured, and every plan item it points at is one the plan shows.
+    def test_colima_names_each_profile_and_points_only_at_items_the_plan_shows(self):
+        self.three_profiles()
+        self.fake_docker(self.docker_df(), self.images(), ps="postgres:16\n")
+        rep = self.measure()
+        text = self.text(rep, cols=120)
+        self.assertRegex(text, r"default \d+ MB running, can grow to 80 GB · 3 MB used inside · "
+                               r"3 MB to return to macOS")
+        self.assertRegex(text, r"koinon-chroma-preflight 39 MB stopped, can grow to 96 GB · not measured: stopped")
+        self.assertIn("Docker in the default profile holds", text)
+        self.assertNotIn("Docker holds", text)
+        trim, (chroma, link) = item(rep, "trim")["n"], [i["n"] for i in rep["plan"] if i["kind"] == "profile"]
+        self.assertIn(f"Returning it deletes nothing (plan item {trim})", text)
+        self.assertIn(f"(plan items {min(chroma, link)} and {max(chroma, link)})", text)
+        # once dev free ran the trim, its item leaves the plan and the text stops pointing at it
+        rep["freed"] = {str(trim): {"at": time.time(), "kb": 4}}
+        text = self.text(rep, cols=120)
+        shown = {str(i["n"]) for i in rep["plan"]} - set(rep["freed"])
+        pointed = {n for m in re.findall(r"plan items? ([\d, and]+)", text) for n in re.findall(r"\d+", m)}
+        self.assertTrue(pointed)
+        self.assertLessEqual(pointed, shown)
+        self.assertIn("dev free ran the trim after this measurement and macOS got back 4 KB", text)
+
+    # With two running profiles, each returns its own free space, and Docker's numbers belong to the profile
+    # DOCKER_HOST points at.
+    def test_each_running_profile_returns_its_own_space_and_docker_names_its_profile(self):
+        self.fake_profiles(("default", "Running", 80, 6000, 3000), ("work", "Running", 40, 9000, 1000))
+        os.environ["DOCKER_HOST"] = f"unix://{self.home}/.colima/work/docker.sock"
+        self.fake_docker(self.docker_df(), self.images(), ps="postgres:16\n")
+        rep = self.measure()
+        c = rep["colima"]
+        by = {p["name"]: p for p in c["by_profile"]}
+        self.assertEqual(by["work"]["returnable_kb"], by["work"]["on_mac_kb"] - 1000)
+        self.assertEqual(c["returnable_kb"], by["default"]["returnable_kb"] + by["work"]["returnable_kb"])
+        self.assertEqual(c["docker_profile"], "work")
+        self.assertIn("Docker in the work profile holds", self.text(rep, cols=120))
 
 
 # --------------------------------------------------------------------------- R7: agent data and caches
@@ -455,6 +576,29 @@ class CacheTests(Sandbox):
             run(disk.cmd_du, du_ns(refresh=True))
         m.assert_called_once()
 
+    # A cached report says in the Colima section when Colima was measured, and --refresh looks inside every running
+    # profile and asks Docker again, then saves that time.
+    def test_cached_colima_says_when_it_was_measured_and_refresh_measures_it_again(self):
+        self.three_profiles()
+        self.fake_docker(self.docker_df(), self.images())
+        rep = self.measure()
+        rep["measured"] = rep["colima"]["measured"] = time.time() - 180
+        disk.save(rep)
+        rc, out, _ = run(disk.cmd_du, du_ns())
+        self.assertEqual(rc, 0)
+        self.assertIn("Measured 3 min ago: dev du --refresh measures every profile and Docker again.",
+                      " ".join(out.split()))
+        self.log.write_text("")
+        with mock.patch.object(registry, "build", return_value={"projects": []}):
+            rc, out, _ = run(disk.cmd_du, du_ns(refresh=True))
+        self.assertEqual(rc, 0)
+        calls = self.calls()
+        self.assertIn("colima list --json", calls)
+        self.assertIn("colima ssh -p default -- df -k /var/lib/docker /", calls)
+        self.assertIn("docker system df --format {{json .}}", calls)
+        self.assertGreater(disk.load()["colima"]["measured"], time.time() - 60)
+        self.assertNotIn("Measured 3 min ago", out)
+
     # --json gives the dashboard the measurement time and the numbered plan, with full values.
     def test_du_json_has_the_time_and_the_plan(self):
         write(self.home / "Library" / "Caches" / "Homebrew" / "x", 20)
@@ -473,7 +617,7 @@ class CacheTests(Sandbox):
         copy = self.wt(r.parent / "kit-consulting-ci-with-a-long-name", "stray",
                        "fix/a-branch-name-that-is-much-too-long-for-a-row", ahead_default=9, modified=4)
         write(Path(copy["path"]) / "dist" / "big.js", 60)
-        self.fake_colima()
+        self.three_profiles()  # profile rows and the long delete commands in the plan
         rep = self.measure(self.project("acme/kit-consulting", r, [copy], canonical_ok=False))
         for cols, cells in ((80, 24), (120, 40)):
             lines = disk.render(rep, cols=cols)
@@ -710,6 +854,31 @@ class FreeTests(Sandbox):
         trim = calls.index("colima ssh -p default -- sudo fstrim -av")
         self.assertLess(prune, trim)
         self.assertFalse([c for c in calls if "volume" in c or "system prune" in c])
+
+    # dev free never deletes a Colima profile, even when asked by number: it runs nothing, asks nothing, and gives
+    # the command to run yourself; the other items asked for are still freed.
+    def test_free_never_deletes_a_colima_profile_and_gives_the_command(self):
+        self.three_profiles()
+        write(self.home / ".npm" / "_cacache" / "index", 40)
+        rep = self.measure()
+        disk.save(rep)
+        disk.mark_seen(rep)
+        profile = next(i for i in rep["plan"] if i["kind"] == "profile")
+        asked = []
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = disk.free([str(profile["n"])], ask=lambda prompt: asked.append(prompt) or "y")
+        text = " ".join(out.getvalue().split())
+        self.assertEqual(rc, 1)
+        self.assertEqual(asked, [])
+        self.assertIn("devkit never deletes a Colima profile", text)
+        self.assertIn("colima delete -p koinon-chroma-preflight --data", text)
+        self.assertFalse([c for c in self.calls() if "delete" in c or "fstrim" in c])
+        self.assertTrue((self.home / ".colima" / "_lima" / "_disks" / "colima-koinon-chroma-preflight").exists())
+        rc, out = self.free(profile["n"], item(rep, "cache")["n"])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("npm cache clean --force", self.calls())
+        self.assertFalse([c for c in self.calls() if "delete" in c])
 
     # A cache that a running program uses is refused at that moment, and its tool is not run; pnpm running does not
     # hold the npm cache.

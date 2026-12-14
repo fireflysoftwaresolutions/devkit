@@ -1060,7 +1060,7 @@ def _unroled(data: dict, transcript: str) -> list:
         return []
     try:
         from . import canary
-        text = data.get("last_assistant_message") or canary.last_assistant_text(data.get(transcript)) or ""
+        text = canary.final_message(data, transcript)
         return canary.bare_names(text)
     except Exception:
         _log(f"roles: {traceback.format_exc()[-300:]}")
@@ -1241,11 +1241,10 @@ def stop(agent: str):
                 if agent == "claude":
                     out["systemMessage"] = canary.miss_message(agent, sid)
                 if core.CFG.get("canary", {}).get("enforce", True):
-                    text_ = data.get("last_assistant_message") or canary.last_assistant_text(
-                        data.get("transcript_path")) or ""
+                    text_ = canary.final_message(data)
                     notes.append(("status", canary.status_reason(text_)))
         elif data.get("stop_hook_active"):
-            text = data.get("last_assistant_message") or canary.last_assistant_text(data.get("transcript_path")) or ""
+            text = canary.final_message(data)
             if canary.has_marker(text):  # the corrected reply after a reminder: keep it as the latest status
                 line = canary.status_text(text)
                 sess["status"] = line
@@ -3343,13 +3342,15 @@ def _scope_advice(agent: str, data: dict) -> list:
     if lane.get("binding") in BINDING_ADVICE:
         return [BINDING_ADVICE[lane["binding"]]]
     cwd = data.get("cwd") or os.getcwd()
-    # a scope given in one checkout counts from it (progress._scope_checkout); a helper's, from its member's
-    home = next((x.get("checkout") for x in ((run["agents"].get(k) or {}) for k in progress.lane_chain(run, aid))
-                 if x.get("checkout")), "")
+    edits = _edit_paths(agent, data)
+    # a step's scope given in one checkout counts from it (progress._scope_checkout); a helper's, from its member's:
+    # the checkout of the edit picks the steps whose files it can be (progress.lane_home and lane_scope with it)
+    here = next((t for t in (_repo_top_of(p if os.path.isabs(p) else os.path.join(cwd, p)) for p in edits) if t), "")
+    home = progress.lane_home(run, aid, here or None)
     top = home or lanescope.scope_base((run or {}).get("project"), cwd)
-    layers = progress.lane_scope(run, aid)
+    layers = progress.lane_scope(run, aid, here or None)
     member = _member_folder(run, aid)
-    paths = [p for p in _edit_paths(agent, data) if not _scope_free(agent, data, p, layers, member, run, top)]
+    paths = [p for p in edits if not _scope_free(agent, data, p, layers, member, run, top)]
     if not paths:
         return []
     chain = [run["agents"][k] for k in progress.lane_chain(run, aid)]

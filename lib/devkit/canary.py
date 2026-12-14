@@ -79,6 +79,21 @@ def last_assistant_text(transcript_path: str):
     return None
 
 
+NO_TEXT = "(the turn ended with no text)"  # a miss's excerpt when the final message was empty
+
+
+def final_message(data: dict, transcript_key: str = "transcript_path") -> str:
+    """The final message of a Stop or SubagentStop input. A field that is present is the answer even when it is empty
+    or null: since Claude Code 2.1.339 an empty `last_assistant_message` means the turn ended with no text, and Codex
+    declares the field required and nullable. Reading the transcript then would score text the turn said before a
+    tool call as its reply. Only a host that leaves the field out (an older Claude Code) falls back to the transcript
+    at `data[transcript_key]`."""
+    if "last_assistant_message" in data:
+        text = data.get("last_assistant_message")
+        return text if isinstance(text, str) else ""
+    return last_assistant_text(data.get(transcript_key)) or ""
+
+
 def _is_human_turn(e) -> bool:
     content = (e.get("message") or {}).get("content")
     if isinstance(content, str):
@@ -91,7 +106,10 @@ def _is_human_turn(e) -> bool:
 def miss_reason(text: str) -> str:
     """Why a final message failed the canary, in words the agent can act on at once."""
     lines = [ln for ln in (text or "").splitlines() if ln.strip()]
-    first = re.sub(r"\s+", " ", lines[0].strip())[:90] if lines else ""
+    if not lines:
+        return ("Your turn ended with no text, so it had no status block. Every development turn ends with a final "
+                "message that starts with it, including short answers and updates while background work runs.")
+    first = re.sub(r"\s+", " ", lines[0].strip())[:90]
     at = next((i for i, ln in enumerate(lines) if MARKER_RE.match(ln.strip())), None)
     if at:
         return (f"Your final message has the status block, but {at} line(s) come before it, starting with \"{first}\". "
@@ -324,8 +342,7 @@ def progress_gate(agent: str, data: dict, sess: dict, now=None) -> str:
     try:
         from . import progress
         run = progress.load_run(agent, data.get("session_id") or "")
-        text = data.get("last_assistant_message") or last_assistant_text(data.get("transcript_path")) or ""
-        why = progress_reason(text, run, now)
+        why = progress_reason(final_message(data), run, now)
     except Exception:
         return ""
     if why:
@@ -365,7 +382,7 @@ def language_gate(agent: str, data: dict, sess: dict) -> str:
         want, how = language.wanted(None, transcript)
         if not want:
             return ""
-        text = data.get("last_assistant_message") or last_assistant_text(transcript) or ""
+        text = final_message(data)
         got = language.other_language(text, want)
         if not got or (agent == "codex" and language.member_rollout(transcript)):
             return ""
@@ -424,7 +441,7 @@ def you_gate(agent: str, data: dict, sess: dict) -> str:
     if not (core.CFG.get("canary") or {}).get("enforce", True):
         return ""
     try:
-        text = data.get("last_assistant_message") or last_assistant_text(data.get("transcript_path")) or ""
+        text = final_message(data)
         you = (parse_status(text) or {}).get("you") or ""
         if not (_NAMES_DECISION.search(you) or _ASKS_DECISION.search(you)):
             return ""
@@ -586,10 +603,8 @@ def check(agent: str, data: dict):
         if not isinstance(top, str) or not top or not core.is_under(top, DEV) or not scope.decide(data, dict(sess)):
             return None
         cwd = top
-    text = data.get("last_assistant_message")
-    if not text:
-        text = last_assistant_text(data.get("transcript_path"))
-    if not text:
+    text = final_message(data)
+    if not text and "last_assistant_message" not in data:  # an older host whose transcript gave no text
         return None
     ok = has_marker(text)
     top = core.gitout(cwd, "rev-parse", "--show-toplevel")
@@ -607,8 +622,8 @@ def check(agent: str, data: dict):
         rec["format_ok"] = not issues
         if issues:
             rec["format"] = issues[:3]
-    else:
-        rec["excerpt"] = re.sub(r"\s+", " ", text.strip())[:120]
+    else:  # a turn that ended with no text is a miss of its own, recorded and reminded, never sent back
+        rec["excerpt"] = re.sub(r"\s+", " ", text.strip())[:120] or NO_TEXT
         rec["instructions_loaded"] = instructions_loaded(agent, data.get("session_id") or "")
     _append(rec)
     return ok, pid, line
@@ -734,7 +749,7 @@ def corrected(days: int = 7) -> int:
 def check_subagent(agent: str, data: dict, sess: dict, pid=None, member: str = "") -> bool:
     """SubagentStop: does the crew member's report start with its own status block (**[Firefly> DevKit · Neo]**)?
     Records the result next to the main sessions' results (kind "crew"). -> ok"""
-    text = data.get("last_assistant_message") or last_assistant_text(data.get("agent_transcript_path")) or ""
+    text = final_message(data, "agent_transcript_path")
     lines = [ln for ln in text.splitlines() if ln.strip()]
     ok = bool(lines) and bool(MARKER_RE.match(lines[0].strip()))
     rec = {"ts": round(time.time()), "agent": agent, "kind": "crew", "session": (data.get("session_id") or "")[:12],

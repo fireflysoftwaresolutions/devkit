@@ -60,6 +60,21 @@ class SplitTests(unittest.TestCase):
     def test_a_line_that_does_not_tokenize_is_none(self):
         self.assertIsNone(sp.split_commands("echo 'open"))
 
+    # How many subshells deep each command starts, for a caller that keeps a subshell's variables and folder in it:
+    # `$(…)`, `<(…)` and `( … )` count; a brace group, a case arm and an arithmetic `$((…))` do not. The commands
+    # are the same with or without the list.
+    def test_depths_say_how_many_subshells_deep_each_command_starts(self):
+        for cmd, want in (('LOG=a; X=$(LOG=b; echo); pytest > "$LOG"', [0, 0, 1, 1, 0]),
+                          ("(cd /opt && rm -rf ghc); pytest", [1, 1, 0]),
+                          ('echo x | (LOG=y; pytest > "$LOG")', [0, 1, 1]),
+                          ("diff <(sort a; sort b) c; n=$((1+2)); pytest", [0, 1, 0, 0, 0]),
+                          ("{ LOG=z; }; case $x in a) LOG=b ;; esac; pytest", [0, 0, 0, 0, 0, 0])):
+            with self.subTest(cmd=cmd):
+                for ops in (False, True):
+                    depths = []
+                    self.assertEqual(sp.split_commands(cmd, ops=ops, depths=depths), sp.split_commands(cmd, ops=ops))
+                    self.assertEqual(depths, want)
+
     def test_a_heredoc_body_is_data(self):
         self.assertEqual(sp.strip_heredocs("cat <<'EOF' > f\nrm -rf x\nEOF\necho done"), "cat <<'EOF' > f\necho done")
 
