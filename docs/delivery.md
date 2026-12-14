@@ -115,8 +115,9 @@ dev ci --run --dry-run # which of those steps run on your Mac, and why the other
 dev ci audit           # what makes the pipeline slow, unreliable, or unsafe, with the fixes
 ```
 
-Use the same tool versions as the setup steps (`setup-node`, `setup-java`, `setup-python`). To diagnose, fix, or set up
-the pipeline itself, see [CI/CD pipelines](ci-cd.md).
+Use the same tool versions as the setup steps (`setup-node`, `setup-java`, `setup-python`). What runs on your Mac and
+what is skipped is in [Run CI on your Mac](local-ci.md). To diagnose, fix, or set up the pipeline itself, see
+[CI/CD pipelines](ci-cd.md).
 
 ## 2. A single change
 

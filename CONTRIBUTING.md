@@ -49,8 +49,10 @@ and `~/.codex`. Do it only when you want devkit to manage your machine; see [Get
    `bin/dev test prove` checks that new tests fail without your change.
 3. Keep the design principles: the standard library only, Python 3.9 compatible, hooks that fail open without
    refusing a tool call, and a `dev` command refusal that always names the right way to do the thing.
-4. Update the documentation in the same branch, with a command in [Commands](docs/commands.md), and anything a user
-   notices in the `[Unreleased]` section of the [CHANGELOG](CHANGELOG.md).
+4. Update the documentation in the same branch, with a command in [Commands](docs/commands.md). Write anything a
+   user notices in a change fragment, `changes/<branch with / as ->.md`, under its Keep a Changelog heading (see
+   [changes/README.md](changes/README.md)). Never edit `CHANGELOG.md` on your branch: `dev ci --run` fails a branch
+   that does, and the release writes the fragments into it.
 5. To change a crew member, edit `config/crew.json` and run `bin/dev crew sync`. The files in `plugin/agents/` are
    generated: never edit them by hand.
 
@@ -64,7 +66,7 @@ Every check must pass before you open the pull request. CI runs the tests on Pyt
 | The code compiles | `python3 -m compileall -q lib bin` |
 | No test that cannot fail | `bin/dev test audit tests/` |
 | No unfinished work (stubs, placeholders, TODOs without a task) | `bin/dev stubs` |
-| The documentation | `bin/dev docs check` (markdownlint, lychee, and Vale) |
+| The documentation | `bin/dev docs check` (markdownlint, lychee, Vale, and the diagram check, on the files git shows) |
 | Everything CI runs, locally | `bin/dev ci --run` (the security job needs Docker) |
 
 ## Commits and pull requests

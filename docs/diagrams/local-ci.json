@@ -1,0 +1,92 @@
+{
+  "name": "local-ci",
+  "kind": "flow",
+  "title": "Local CI: what runs on your Mac before the one push",
+  "desc": "dev ci --run reads the run steps of the GitHub workflows that run on pushes and pull requests and sorts each one: a check runs here, in order; a runner's own setup, an install, or a step that needs CI secrets is skipped with the reason; a check it cannot run here records no evidence. When every check passes, it records evidence for the files it tested, which dev push, dev pr create, and dev release read. A check that cannot run here is run by hand and recorded with dev ci --mark-passed.",
+  "legend": [
+    {
+      "label": "run it yourself",
+      "style": "dashed"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "run",
+      "label": "dev ci --run",
+      "sub": "reads the GitHub workflows",
+      "col": 0,
+      "row": 1,
+      "family": "firefly"
+    },
+    {
+      "id": "check",
+      "label": "Runs here",
+      "sub": "checks, in order",
+      "col": 1,
+      "row": 0
+    },
+    {
+      "id": "skip",
+      "label": "Skipped, with why",
+      "sub": "setup · installs · secrets",
+      "col": 1,
+      "row": 1
+    },
+    {
+      "id": "block",
+      "label": "No evidence",
+      "sub": "a check it cannot run",
+      "col": 1,
+      "row": 2
+    },
+    {
+      "id": "evidence",
+      "label": "Local CI evidence",
+      "sub": "for the files tested",
+      "col": 2,
+      "row": 0,
+      "family": "slate",
+      "emphasis": true
+    },
+    {
+      "id": "push",
+      "label": "dev push",
+      "sub": "pr create · release",
+      "col": 2,
+      "row": 1
+    }
+  ],
+  "edges": [
+    {
+      "from": "run",
+      "to": "check",
+      "label": "a check"
+    },
+    {
+      "from": "run",
+      "to": "skip",
+      "label": "runner setup"
+    },
+    {
+      "from": "run",
+      "to": "block",
+      "label": "cannot run here"
+    },
+    {
+      "from": "check",
+      "to": "evidence",
+      "label": "all pass"
+    },
+    {
+      "from": "block",
+      "to": "evidence",
+      "label": "--mark-passed",
+      "style": "dashed"
+    },
+    {
+      "from": "evidence",
+      "to": "push",
+      "label": "files match"
+    }
+  ]
+}

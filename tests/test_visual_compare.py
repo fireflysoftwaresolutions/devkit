@@ -267,10 +267,12 @@ class PictureNotHere(unittest.TestCase):
             with self.assertRaises(compare.CompareError) as cm:
                 compare.compare_captures(self.records, self.store, BEFORE, AFTER, BOX)
             said[where] = str(cm.exception)
-        again = f"Capture it here: dev visual capture --again {BEFORE}"
-        self.assertEqual(said, {"m-test0001": f"The picture of {BEFORE} is no longer in this Mac's store. {again}",
+        # a new capture takes the page as it is now, so it never stands in for the picture before; verify needs none
+        then = ("so nothing was compared. To check a finding's fix, dev visual verify VF-… captures the page again here "
+                "and needs no picture before.")
+        self.assertEqual(said, {"m-test0001": f"The picture of {BEFORE} is no longer in this Mac's store, {then}",
                                 "m-studio01": f"The picture of {BEFORE} is not on this Mac: it was taken on another Mac "
-                                              f"(m-studio01). {again}"})
+                                              f"(m-studio01), {then}"})
 
 
 # ---------------------------------------------------------------- the elements that changed (R36)

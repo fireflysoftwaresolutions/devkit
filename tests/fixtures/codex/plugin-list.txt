@@ -1,0 +1,39 @@
+Marketplace `openai-primary-runtime`
+/Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime/.agents/plugins/marketplace.json
+
+PLUGIN                                   STATUS              VERSION        SOURCE
+documents@openai-primary-runtime         installed, enabled  26.1123.11515  /Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime/plugins/documents
+pdf@openai-primary-runtime               installed, enabled  26.1123.11515  /Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime/plugins/pdf
+spreadsheets@openai-primary-runtime      installed, enabled  26.1123.11515  /Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime/plugins/spreadsheets
+presentations@openai-primary-runtime     installed, enabled  26.1123.11515  /Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime/plugins/presentations
+template-creator@openai-primary-runtime  installed, enabled  26.1123.11515  /Users/devuser/.cache/codex-runtimes/codex-primary-runtime/plugins/openai-primary-runtime/plugins/template-creator
+
+Marketplace `openai-bundled`
+/Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled/.agents/plugins/marketplace.json
+
+PLUGIN                               STATUS              VERSION        SOURCE
+codex-app-tools@openai-bundled       installed, enabled  26.1120.50957  /Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled/plugins/codex-app-tools
+browser@openai-bundled               installed, enabled  26.1120.50957  /Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled/plugins/browser
+unified-computer-use@openai-bundled  installed, enabled  26.1120.50957  /Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled/plugins/unified-computer-use
+chrome@openai-bundled                not installed                      /Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled/plugins/chrome
+computer-use@openai-bundled          installed, enabled  1.0.1002056    /Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled/plugins/computer-use
+messages@openai-bundled              not installed                      /Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled/plugins/messages
+record-and-replay@openai-bundled     not installed                      /Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled/plugins/record-and-replay
+latex@openai-bundled                 not installed                      /Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled/plugins/latex
+visualize@openai-bundled             installed, enabled  1.0.114        /Users/devuser/.codex/.tmp/bundled-marketplaces/openai-bundled/plugins/visualize
+
+Marketplace `firefly-devkit`
+/Users/devuser/.local/share/devkit/codex-marketplace/.agents/plugins/marketplace.json
+
+PLUGIN                 STATUS              VERSION   SOURCE
+devkit@firefly-devkit  installed, enabled  26.11.28  /Users/devuser/.local/share/devkit/codex-marketplace/plugin
+
+Marketplace `openai-curated-remote`
+Remote catalog
+
+PLUGIN                                                                        STATUS              VERSION                                             SOURCE
+sites-preview@openai-curated-remote                                           not installed       0.1.1                                               plugin_connector_1p_97e9f5e4a6d481918b0dcc5f8278a8b7
+codex-security@openai-curated-remote                                          installed, enabled  0.1.34                                              Plugin_1e648473be9c8191a91ac3947151af55
+impeccable@openai-curated-remote                                              installed, enabled  4.13.8                                              plugins_6a5028ae047081918e3dfde753112690
+superpowers@openai-curated-remote                                             installed, enabled  7.1.0                                               plugins~Plugin_60aea7460bd4819199fd97a9553a5e12
+work-pets@openai-curated-remote                                               installed, enabled  0.1.6                                               plugin_connector_1p_bccf6c8660c08191ae4470d9ae4877fa

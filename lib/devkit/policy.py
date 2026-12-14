@@ -14,11 +14,14 @@ manages means changing devkit's configuration and running `dev install` (or
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -31,15 +34,20 @@ MISSING = object()
 
 
 class Drift:
-    __slots__ = ("target", "key", "current", "desired")
+    """One devkit-managed setting that differs. `fix`: (what to do, the command after it) for a difference neither
+    `dev config repair` nor `dev config edit` can settle, which `dev config` names instead of those two."""
+    __slots__ = ("target", "key", "current", "desired", "fix")
 
-    def __init__(self, target, key, current, desired):
-        self.target, self.key, self.current, self.desired = target, key, current, desired
+    def __init__(self, target, key, current, desired, fix=None):
+        self.target, self.key, self.current, self.desired, self.fix = target, key, current, desired, fix
 
     def as_dict(self):
-        return {"target": self.target, "key": self.key,
-                "current": None if self.current is MISSING else self.current, "desired": self.desired,
-                "missing": self.current is MISSING}
+        out = {"target": self.target, "key": self.key,
+               "current": None if self.current is MISSING else self.current, "desired": self.desired,
+               "missing": self.current is MISSING}
+        if self.fix:
+            out["fix"] = list(self.fix)
+        return out
 
 
 def _flatten(d: dict, prefix=()):
@@ -128,7 +136,9 @@ def diff_claude(settings=None):
     So is any disableAllHooks but false (hooks_off), which turns every hook off."""
     s = settings if settings is not None else (read_json(CLAUDE_HOME / "settings.json", {}) or {})
     if not isinstance(s, dict):  # JSON but no object (a list, a number): write_claude_settings leaves such a file as
-        return [Drift("claude", "settings.json", type(s).__name__, "a settings object")]  # it is, and repair names it
+        # it is, and repair names it; only the developer can make it an object
+        return [Drift("claude", "settings.json", type(s).__name__, "a settings object",
+                      fix=("Make it a settings object (a JSON object), then run:", "dev install --only claude"))]
     flat, hooks = claude_desired()
     out = [Drift("claude", _key(p), _get(s, p), v) for p, v in flat.items() if _get(s, p) != v]
     off = s.get("disableAllHooks", False)
@@ -228,10 +238,11 @@ def diff_git():
 
 # --------------------------------------------------------------------------- settings that switch devkit off
 
-# what a settings file says that turns devkit's hooks or plugin off: (pattern, what it does)
+# what a Claude settings file's disableAllHooks does when it is anything but false (hooks_off reads it)
+HOOKS_OFF_DOES = "disables every hook, including devkit's context, crew gates and canary"
+
+# what else a settings file says that turns devkit's hooks or plugin off: (pattern, what it does)
 DEVKIT_OFF = [
-    (re.compile(r'"disableAllHooks"\s*:\s*true'),
-     "disables every hook, including devkit's context, crew gates and canary"),
     (re.compile(r'"devkit@firefly-devkit"\s*:\s*false'), "disables the devkit plugin"),
     # TOML spells the key bare, quoted, dotted (features.hooks) or in an inline table ({ hooks = false })
     (re.compile(r'(?:^|[\n{,])[ \t]*(?:[\w"\'-]+[ \t]*\.[ \t]*)*["\']?(?:codex_)?hooks["\']?[ \t]*=[ \t]*false\b'),
@@ -314,7 +325,9 @@ def devkit_env(text: str, toml: bool = False, shell: bool = False) -> dict:
 
 
 def project_overrides(root=None) -> list:
-    """Project-level agent settings under ~/Development that switch devkit off: [(file, what)]."""
+    """Project-level agent settings under ~/Development that switch devkit off: [(file, what)]. A Claude settings
+    file's disableAllHooks is read as Claude Code reads it (hooks_off): any value but false at the top level, its key
+    spelled with escapes or not; one nested in another object turns nothing off."""
     root = Path(root or core.DEV)
     out = []
     for pattern in (".claude/settings.json", ".claude/settings.local.json", ".codex/config.toml"):
@@ -324,6 +337,9 @@ def project_overrides(root=None) -> list:
                     text = f.read_text(errors="ignore")
                 except OSError:
                     continue
+                off = hooks_off(text) if f.suffix == ".json" else None
+                if off is not None:
+                    out.append((str(f), f"disableAllHooks is {off}, which {HOOKS_OFF_DOES}"))
                 for rx, what in DEVKIT_OFF:
                     if rx.search(text):
                         out.append((str(f), what))
@@ -363,21 +379,72 @@ def _older_refuses(what: str, quiet: bool = False) -> bool:
 
 class Repaired(list):
     """What repair restored, a list of Drift, and `left`: why it left the others as they were (a writer that refused:
-    the user settings it cannot parse or write), each naming the file and the fix. The caller checks `left`."""
+    the user settings it cannot parse or write; another repair that kept the lock), each naming the file or the
+    process and the fix. The caller checks `left`."""
 
     def __init__(self, drifts=(), left=()):
         super().__init__(drifts)
         self.left = list(left)
 
 
+REPAIR_LOCK = "config-repair"  # core.Lock's name for repair_lock
+REPAIR_WAIT = 120  # seconds a repair waits for the one running: a skills step may fetch a source or an engine
+_REPAIRING = threading.local()  # per thread: how deep its holds of the repair lock go
+
+
+@contextlib.contextmanager
+def repair_lock(wait: float = None):
+    """One repair of devkit's managed agent settings at a time on this Mac. Two sessions that start together, the
+    ConfigChange hook of every session (a repair's own write fires it in each), the scheduled job, `dev install` and
+    `dev ext` otherwise compare at once, then delete and copy the same skill folders and rotate the same backups at
+    once. repair holds it from its comparison to its last write; the skills step holds it around its copies
+    (setup.install_skills), and takes it again inside a repair without waiting for itself (reentrant within a
+    thread). -> whether it is held: False after `wait` seconds (REPAIR_WAIT) while another devkit process keeps it."""
+    if getattr(_REPAIRING, "depth", 0):
+        _REPAIRING.depth += 1
+        try:
+            yield True
+        finally:
+            _REPAIRING.depth -= 1
+        return
+    with core.Lock(REPAIR_LOCK, wait=REPAIR_WAIT if wait is None else wait) as got:
+        if not got:
+            yield False
+            return
+        _REPAIRING.depth = 1
+        try:
+            yield True
+        finally:
+            _REPAIRING.depth = 0
+
+
+def repair_busy(what: str) -> str:
+    """Why `what` changed nothing: repair_lock stayed with another devkit process."""
+    return (f"another devkit process is repairing devkit's agent settings and kept at it for {REPAIR_WAIT} s, so "
+            f"{what} changed nothing. Run dev config repair again once it ends.")
+
+
 def repair(quiet=False, include_codex=True) -> list:
     """Restore every drifted managed key. Returns the Drift that was repaired (Repaired: its `left` says what was not,
     and why). A copy older than the pinned release repairs nothing: what it would restore are its own, older values.
-    The pinned release first retires the other pinned copies (core.retire_other_pins), so a session that still runs
-    one runs the pinned release instead."""
-    from . import setup
+    It compares and writes under repair_lock, so a repair that waited for another compares what that one left, and
+    one that could not get the lock changes nothing and says so in `left`. The pinned release first retires the other
+    pinned copies (core.retire_other_pins), so a session that still runs one runs the pinned release instead."""
     if _older_refuses("dev config repair", quiet):
         return []
+    with repair_lock() as held:
+        if not held:
+            why = repair_busy("this repair")
+            _log(f"left everything unrepaired: {why}")
+            return Repaired(left=[why])
+        return _repair(include_codex)
+
+
+def _repair(include_codex: bool) -> list:
+    """repair's comparison and writes, under repair_lock. A writer that wrote nothing (the settings already held
+    devkit's values: another writer restored them since the comparison) repaired nothing, so its drifts are neither
+    logged nor returned."""
+    from . import setup
     if core.is_current_pin():
         try:
             core.retire_other_pins()
@@ -391,11 +458,14 @@ def repair(quiet=False, include_codex=True) -> list:
     left = []
     if "claude" in targets:
         try:
-            setup.write_claude_settings()
+            wrote = setup.write_claude_settings()
         except setup.SettingsNotWritten as e:  # the user settings left as they are: their drifts stay unrepaired
             left.append(str(e))
             drifts = [d for d in drifts if d.target != "claude"]
             _log(f"left claude unrepaired: {e}")
+        else:
+            if not wrote:  # they already held devkit's values: nothing of this repair's to log
+                drifts = [d for d in drifts if d.target != "claude"]
     if "instructions" in targets:
         setup.write_agent_instructions(quiet=True)
     if "skills" in targets:
@@ -505,4 +575,11 @@ def unlock() -> int:
     rc = subprocess.call(["sudo", "rm", "-f", str(MANAGED_FILE)])
     if rc == 0:
         _log("lock off: managed-settings drop-in removed")
+    else:  # the password refused, sudo stopped: the hooks are in both tiers, as a lock that fails leaves them
+        import sys
+        rm = f"sudo rm -f {shlex.quote(str(MANAGED_FILE))}"
+        print(f"devkit's hooks are back in the user settings, but the managed-settings drop-in {MANAGED_FILE} is still "
+              f"installed: the lock is still on, and devkit's hooks are in both the user settings and the managed "
+              f"tier. Remove the drop-in: {rm}", file=sys.stderr)
+        _log(f"unlock left the managed-settings drop-in: devkit's hooks are in both tiers until {rm}")
     return rc

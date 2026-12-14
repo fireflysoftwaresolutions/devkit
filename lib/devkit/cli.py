@@ -40,7 +40,8 @@ COMMANDS = [
         ("note set k=v …", "Project status, priority, milestone, due date, tags"),
         ("plan new|revise|approve|ls", "Versioned plans and specs; every change records who and why"),
         ("team", "Who is working on what, on every machine; who holds which task"),
-        ("progress [start|step|done]", "Live progress of agent work with ETA; `dev time` for how long things take"),
+        ("progress [start|step|note|done]", "Live progress of agent work with ETA; note says what a running step "
+                                            "does; `dev time` for how long things take"),
         ("files [path]", "Compact, gitignore-aware tree with git status and sizes (token-light)"),
         ("find <pattern> · grep <regex>", "Find files and search code with capped, compact output"),
         ("diff [args]", "Token-light git diff: stat first, short hunks, lock and generated files folded"),
@@ -60,7 +61,9 @@ COMMANDS = [
         ("codex [query] [-w branch]", "Start Codex in a project (optionally in its own worktree)"),
         ("impeccable <verb> [args…]", "Run the impeccable design engine devkit installed (its digest checked, no shell)"),
         ("handoff [query] [--edit|--log …]", "Show, edit or append to the project's handoff note"),
-        ("session brief|carry", "What devkit kept through compaction, /clear and resume; carry moves the run here"),
+        ("session brief|carry|ls|tell|ask|answer|claim|escalate",
+         "What devkit kept through compaction, /clear and resume (carry moves the run here); talk to, claim with "
+         "and escalate between the agent sessions on this Mac"),
     ]),
     ("Worktrees", [
         ("wt new <branch>", "Create a managed worktree in ~/Development/.worktrees/<owner>/<repo>/<branch>"),
@@ -68,7 +71,7 @@ COMMANDS = [
         ("wt rm <branch|path>", "Remove a worktree safely (refuses if work would be lost)"),
     ]),
     ("Delivery", [
-        ("ci [--commands] · audit · init",
+        ("ci [--commands] · ci audit · ci init",
          "What CI runs (run it locally first); `ci audit [--fix]` diagnoses pipelines on any host; `ci init` sets one up"),
         ("branch new|rename|ls|clean", "Branches from an up-to-date main, with valid names; where each one lives "
                                        "(ls); tidy merged ones"),
@@ -91,9 +94,13 @@ COMMANDS = [
         ("sec scan [--history]", "Security: secrets (gitleaks), dependencies (osv-scanner), SAST (Semgrep), Trivy"),
         ("docs check [--online]", "Check docs: Markdown structure, links and anchors, prose (Vale), diagrams"),
         ("diagram render|check|new", "Branded, validated SVG diagrams (flow, C4, state, sequence, ER, timeline)"),
+        ("visual start|screen|capture|finding|verify|report",
+         "Visual diagnosis: traced captures, the product map, findings, verified fixes, the audit's report"),
     ]),
     ("Tracking and disk", [
         ("canary", "How often Claude/Codex replies carried the “[Firefly> DevKit]” instruction marker"),
+        ("bug ls|show|search|report|detour|top",
+         "devkit's own bugs: known detours, reports without project data, hotfix ranking"),
         ("sync", "Refresh the projects map and handoff notes, commit and push the handoff repo"),
         ("backup [<branch>…] [--all]", "Copy branches with commits only on this Mac to the remote (no CI run)"),
         ("du [<name>] [--plan|--refresh]", "What fills your disk, why, and the plan to free it safely"),
@@ -112,6 +119,7 @@ COMMANDS = [
         ("ext ls|outdated|update|add|remove|enable|disable|ack",
          "Third-party plugins, skills and MCP servers: pins, updates, drift, your own set"),
         ("desktop pack|status", "Claude Desktop extension: build the .mcpb bundle, check what is installed"),
+        ("mcp", "Serve devkit's tools over MCP on stdio (the Claude Desktop extension runs this)"),
         ("install [--only step]", "Pin the checkout read-only for the hooks, then apply the configuration"),
         ("update [--check]", "Move devkit to the newest release (or pull its branch), pin it and re-apply it; "
                              "--check only tells what is new"),
@@ -684,10 +692,10 @@ def _checks_cell(p: dict, offline: bool):
 def _ls_rows(reg: dict, offline: bool = True) -> list:
     amap = registry.alias_map(reg["projects"])
     here, _ = registry.split_local(reg["projects"])
+    checks = registry.in_parallel(lambda p: _checks_cell(p, offline), here)  # each may ask its CI host: all at once
     rows = []
-    for p in here:
+    for p, (g, word) in zip(here, checks):
         co = p.get("main") or {}
-        g, word = _checks_cell(p, offline)
         size = (p.get("size_kb") or 0) + sum(w.get("size_kb") or 0 for w in p.get("worktrees") or [])
         rows.append({"alias": amap.get(p["id"], p["id"]), "id": p["id"], "name": p.get("name") or "",
                      "working": _working_here(p, reg.get("sessions")), "layout": not p.get("canonical_ok", True),
@@ -699,17 +707,55 @@ def _ls_rows(reg: dict, offline: bool = True) -> list:
     return rows
 
 
+def _short_names(names, widths) -> list:
+    """Each of `names` in at most its width of `widths` (one per name, or one for all), no two alike: a name that
+    fits stays whole; one that does not keeps its repository name (after the last /) whole and loses the end of its
+    owner ("signature-…/devkit"), or else its own end; where two still read the same, they keep their end and less
+    of their start. Names that read the same however they are cut stay whole."""
+    e = ui.glyph("ellipsis")
+    widths = list(widths) if isinstance(widths, (list, tuple)) else [widths] * len(names)
+
+    def options(name, room):
+        if len(name) <= room:
+            return [name]
+        keep = max(1, room - len(e))
+        owner, sep, repo = name.rpartition("/")
+        if sep and owner and len(repo) + len(e) + 2 <= room:  # at least one letter of the owner, then …/repo
+            out = [owner[:room - len(repo) - len(e) - 1] + e + "/" + repo]
+        else:
+            out = [name[:keep] + e]
+        out += [name[:i] + e + name[len(name) - keep + i:] for i in range(1, keep)]  # more of the start each time
+        return out + [name]
+
+    opts = [options(n, w) for n, w in zip(names, widths)]
+    pick = [0] * len(names)
+    while True:
+        texts = [o[k] for o, k in zip(opts, pick)]
+        seen: dict = {}
+        for t in texts:
+            seen[t] = seen.get(t, 0) + 1
+        clash = [i for i, t in enumerate(texts) if seen[t] > 1 and pick[i] < len(opts[i]) - 1]
+        if not clash:
+            return texts
+        for i in clash:
+            pick[i] += 1
+
+
 def _project_table(rows: list, cols: int) -> list:
     """The projects on this Mac, one row each (Sati's `dev ls`): the alias you type, the branch, your changes,
-    checks, worktrees and last activity; at 100 columns and wider also the size and the repository name."""
+    checks, worktrees and last activity; at 100 columns and wider also the size and the repository name (unless the
+    alias already ends with it). A name too long for its column is shortened so that every row still reads
+    differently (_short_names)."""
     wide = cols >= 100
     W = ui.text_width(cols) if not wide else min(cols, 120)
     heads = ["NAME", "BRANCH", "YOUR CHANGES", "CHECKS", "WORKTREES" if wide else "WT", "LAST"] + (
         ["SIZE"] if wide else [])
-    cells = []
+    cells, names = [], []
     for r in rows:
-        name = r["alias"] + (f" ({r['name']})" if wide and r["name"] and r["name"].lower() != r["alias"] else "")
-        cells.append([name + (" !" if r["layout"] else ""), r["branch"], r["changes"] or ui.glyph("none"),
+        alias, repo = r["alias"], (r["name"] or "").lower()
+        names.append(alias + (f" ({r['name']})" if wide and repo and repo != alias and not alias.endswith("/" + repo)
+                              else ""))
+        cells.append([names[-1] + (" !" if r["layout"] else ""), r["branch"], r["changes"] or ui.glyph("none"),
                       r["checks"] + (" " + r["checks_word"] if wide and r["checks_word"] else ""), str(r["worktrees"]),
                       ui.rel_time(r["last"], short=not wide) if not r["working"] else "now"]
                      + ([ui.size_text(r["size_kb"])] if wide else []))
@@ -719,6 +765,10 @@ def _project_table(rows: list, cols: int) -> list:
         over = sum(widths) - room
         if over > 0:
             widths[i] = max(floor, widths[i] - over)
+    fitted = _short_names(names, [widths[0] - (2 if r["layout"] else 0) for r in rows])
+    for c, r, name in zip(cells, rows, fitted):
+        c[0] = name + (" !" if r["layout"] else "")
+    widths[0] = max([widths[0]] + [len(c[0]) for c in cells])  # names that read the same however they are cut
     right = {4} | ({6} if wide else set())
 
     def fmt(vals, style=None):
@@ -794,12 +844,13 @@ def cmd_ls(a):
         cw = (ui.text_width(cols) - 4) // ncol
         for owner, names in by_owner.items():
             print(f"  {ui.bold(owner or 'other')} {ui.dim('· ' + str(len(names)))}")
+            names = _short_names(names, cw - 2)
             per = -(-len(names) // ncol)
             for i in range(per):
                 cells = [names[i + k * per] for k in range(ncol) if i + k * per < len(names)]
-                print("    " + "".join(ui.fit_cell(c, cw - 2).ljust(cw) for c in cells).rstrip())
+                print("    " + "".join(c.ljust(cw) for c in cells).rstrip())
         print()
-        example = amap.get(away[0]["id"], away[0]["id"])
+        example = min((amap.get(p["id"], p["id"]) for p in away), key=len)  # the command fits on its line
         print(f"  Get one on this Mac, for example {example}:")
         print(ui.command(f"dev clone {example}", 4))
     elif away:
@@ -4505,8 +4556,11 @@ def _drift_lines(d, kind: str, hooks_conf: dict, cols: int) -> list:
         else:
             body += ui.row("devkit's value", _value(d.desired), cols, lw=17, indent=7)
             body += ui.row("installed now", _value(d.current), cols, lw=17, indent=7)
+    own = getattr(d, "fix", None)  # a difference neither repair nor dev config edit can settle names its own fix
+    if own:
+        fix_text, fix = own
     out += body + [" " * 5 + fix_text, ui.command(fix, 5)]
-    if kind == "changed" and d.target != "instructions":
+    if kind == "changed" and d.target != "instructions" and not own:
         out += ui.para("Or keep yours by adding it to your devkit config: dev config edit", cols, indent=5)
     return out
 
@@ -4576,15 +4630,58 @@ def _config_validate() -> int:
     return 1 if errors else 0
 
 
+def _validator_findings(report: dict, plugin: Path) -> tuple:
+    """The errors and warnings of `claude plugin validate --json` -> (errors, warnings), each "<file> <field>: <message>"
+    with the file relative to the plugin."""
+    found = {"errors": [], "warnings": []}
+    for part in [report.get("manifest")] + list(report.get("contents") or []):
+        if not isinstance(part, dict):
+            continue
+        where = str(part.get("file") or "")
+        with contextlib.suppress(ValueError, OSError):
+            where = Path(where).resolve().relative_to(plugin.resolve()).as_posix()
+        for kind, items in found.items():
+            for f in part.get(kind) or []:
+                if isinstance(f, dict):
+                    label = " ".join(str(x) for x in (where, f.get("path")) if x)
+                    items.append(f"{label}: {f.get('message') or ''}" if label else str(f.get("message") or ""))
+    return found["errors"], found["warnings"]
+
+
+def claude_validate(plugin: Path) -> tuple:
+    """Claude Code's validator on `plugin` -> (ok, detail). --strict fails on the warnings the runtime tolerates (an
+    unknown field, missing metadata) and --json lists them; the detail names the first three. A Claude Code older
+    than --strict refuses it as an unknown option: the plain validation runs then, and the detail says that warnings
+    were not checked."""
+    rc, o, e = core.sh(["claude", "plugin", "validate", "--strict", "--json", str(plugin)], timeout=120)
+    try:
+        report = core.load_json(o)
+    except ValueError:
+        report = None
+    if isinstance(report, dict):
+        errors, warnings = _validator_findings(report, plugin)
+        if rc == 0 and report.get("success") is True:
+            return True, "validation passed with --strict"
+        counts = [f"{len(x)} {word}{'s' if len(x) != 1 else ''}" for x, word in ((errors, "error"),
+                                                                                  (warnings, "warning")) if x]
+        shown = errors + warnings
+        more = f" (+{len(shown) - 3} more: claude plugin validate --strict {tilde(plugin)})" if len(shown) > 3 else ""
+        return False, (", ".join(counts) + ": " + "; ".join(shown[:3]) + more if shown
+                       else f"validation failed (exit {rc}): claude plugin validate --strict {tilde(plugin)}")
+    if rc != 0 and re.search(r"unknown option", o + e, re.I):
+        rc, o, e = core.sh(["claude", "plugin", "validate", str(plugin)], timeout=120)
+        if rc == 0 and "Validation passed" in o + e:
+            return True, "validation passed; this Claude Code has no --strict, so warnings were not checked"
+    return False, ((o + "\n" + e).strip().splitlines() or [f"failed (exit {rc})"])[-1]
+
+
 def plugin_checks(agents=None):
     """Validate the devkit plugin with Claude Code's validator and Codex's own manifest parser. -> [(name, ok, detail)]"""
     root = core.DEVKIT_HOME
     out = []
     agents = ("claude", "codex") if agents is None else agents
     if "claude" in agents and core.have("claude"):
-        rc, o, e = core.sh(["claude", "plugin", "validate", str(root / "plugin")], timeout=120)
-        out.append(("Claude Code validator", rc == 0 and "Validation passed" in o + e,
-                    "validation passed" if rc == 0 else (o + e).strip().splitlines()[-1:] or ["failed"]))
+        out.append(("Claude Code validator", *claude_validate(root / "plugin")))
     if "codex" in agents and core.have("codex"):
         from .codexrpc import CodexError, CodexRPC
         try:
