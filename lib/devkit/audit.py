@@ -563,9 +563,9 @@ COMMAND_ARGS = {
     "visual map remove": "item:name", "visual map show": "", "visual map state": "",
     "visual map state add": "node:name state:name", "visual marks": "capture:name",
     "visual pass": "record:name pass_name:name", "visual product": "source:text", "visual report": "audit:name?",
-    "visual screen": "source:text", "visual section": "url:text", "visual share": "record:name", "visual signal": "",
-    "visual signal dismiss": "signal:name?", "visual signal ls": "record:name?", "visual start": "question:text",
-    "visual verify": "record:name",
+    "visual screen": "source:text", "visual scrub": "", "visual section": "url:text", "visual share": "record:name",
+    "visual signal": "", "visual signal dismiss": "signal:name?", "visual signal ls": "record:name?",
+    "visual start": "question:text", "visual verify": "record:name",
     "watch": "", "watches": "",
     "wt": "", "wt ls": "", "wt new": "branch:name", "wt rm": "target:name",
 }
