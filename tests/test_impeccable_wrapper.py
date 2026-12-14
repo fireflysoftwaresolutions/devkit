@@ -190,16 +190,25 @@ class RefusalTests(WrapperCase):
 
 
 class OwnSettingsTests(WrapperCase):
-    # IMPECCABLE_HOOK_DISABLED and IMPECCABLE_NO_SWITCH_SYNC are on by default, and a developer's own value of them
-    # reaches the engine; telemetry, the update check and DO_NOT_TRACK stay devkit's.
-    def test_a_developers_own_hook_and_switch_sync_settings_reach_the_engine(self):
-        rc, err, got = self.dev("detect", "src", env={"IMPECCABLE_HOOK_DISABLED": "0", "IMPECCABLE_NO_SWITCH_SYNC": "0",
+    # IMPECCABLE_HOOK_DISABLED and IMPECCABLE_NO_SWITCH_SYNC are on by default. Only a developer's explicit 0 or false
+    # turns hook wiring or switch sync back on, and devkit then leaves the variable out, since the engine's switch sync
+    # reads any value that is set, 0 included, as off. An empty or any other value keeps devkit's opt-out. Telemetry,
+    # the update check and DO_NOT_TRACK stay devkit's.
+    KEYS = ("IMPECCABLE_HOOK_DISABLED", "IMPECCABLE_NO_SWITCH_SYNC", "IMPECCABLE_NO_TELEMETRY", "DO_NOT_TRACK")
+
+    def test_an_explicit_0_or_false_turns_hook_wiring_and_switch_sync_back_on(self):
+        rc, err, got = self.dev("detect", "src", env={"IMPECCABLE_HOOK_DISABLED": "0", "IMPECCABLE_NO_SWITCH_SYNC": "False",
                                                       "IMPECCABLE_NO_TELEMETRY": "0", "DO_NOT_TRACK": "0"})
         self.assertEqual(rc, 0, err)
-        self.assertEqual({k: got["env"].get(k) for k in ("IMPECCABLE_HOOK_DISABLED", "IMPECCABLE_NO_SWITCH_SYNC",
-                                                          "IMPECCABLE_NO_TELEMETRY", "DO_NOT_TRACK")},
-                         {"IMPECCABLE_HOOK_DISABLED": "0", "IMPECCABLE_NO_SWITCH_SYNC": "0",
+        self.assertEqual({k: got["env"].get(k) for k in self.KEYS},
+                         {"IMPECCABLE_HOOK_DISABLED": None, "IMPECCABLE_NO_SWITCH_SYNC": None,
                           "IMPECCABLE_NO_TELEMETRY": "1", "DO_NOT_TRACK": "1"})
+
+    def test_an_empty_or_other_value_keeps_devkits_opt_out(self):
+        rc, err, got = self.dev("detect", "src", env={"IMPECCABLE_HOOK_DISABLED": "", "IMPECCABLE_NO_SWITCH_SYNC": "no"})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual({k: got["env"].get(k) for k in self.KEYS[:2]},
+                         {"IMPECCABLE_HOOK_DISABLED": "1", "IMPECCABLE_NO_SWITCH_SYNC": "1"})
 
 
 class RefusedVerbTests(WrapperCase):
