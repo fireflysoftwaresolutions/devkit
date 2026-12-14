@@ -181,6 +181,12 @@ class StatesTests(ReaderCase):
         self.assertEqual(states["impeccable@openai-curated-remote"][0], "unchecked")
         self.assertIn("could not read `codex plugin list`", states["impeccable@openai-curated-remote"][1])
 
+    def test_a_codex_without_marketplace_filter_reads_devkit_from_the_whole_list(self):
+        usage = (2, "", "error: unexpected argument '-m' found")  # both -m calls, the JSON and the text one
+        states, fake = self.states([DEVKIT, "impeccable@openai-curated-remote"], own=usage, text=usage)
+        self.assertEqual(states[DEVKIT], ("enabled", ""))
+        self.assertIn(("codex", "full"), fake.lists())
+
     def test_offline_remote_plugins_are_not_checked_rather_than_missing(self):
         states, fake = self.states([DEVKIT, "impeccable@openai-curated-remote"] + WITHDRAWN, full=OFFLINE)
         for pid in ["impeccable@openai-curated-remote"] + WITHDRAWN:
