@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 
 from devkit import core  # noqa: E402
 from test_acceptance_crew_sessions import S1, Crew, Host, Session  # noqa: E402
+from test_pre_tool_hook import TANK as TANK_ID, PreToolCase  # noqa: E402
 
 # Claude Desktop 19.9903's Code tab, below the user's home, and the arguments it starts Claude Code with
 DESKTOP = Path("Library", "Application Support", "Claude", "claude-code-fixed", "a", "claude.app", "Contents", "MacOS",
@@ -102,6 +103,32 @@ class DesktopCodeTabTests(Crew):
         self.assertEqual(s.step_state("api"), "done")
         self.assertEqual([d.get("question") for d in s.run_doc().get("decisions") or []], ["Which export format?"])
         self.assertEqual(self.audit("caller.token-unpinned"), [])
+
+
+class MemberWaitTests(PreToolCase):
+    # A crew member asks the tech lead to run a command only the tech lead may run, quoting it, and waits for the
+    # answer in the same foreground call. While that call is open, the tech lead runs the command: it is the tech
+    # lead's, never the member's whose open call holds the same words
+    def test_the_tech_leads_command_is_its_own_while_a_member_waits_quoting_it(self):
+        for agent in ("claude", "codex"):
+            with self.subTest(agent=agent):
+                if agent == "codex":
+                    self.codex_policy("never")  # Codex stamps every call where it never asks
+                s = self.lead_on(agent)
+                s.ok("progress", "add", "ci-redirect=10m")
+                ask = ('dev crew ask "Please run dev progress begin ci-redirect for the release" && '
+                       'dev watch --wait --for me --timeout 0.05')
+                c = s.begin(ask, member=TANK_ID, member_type="tank" if agent == "codex" else "devkit:tank")
+                env = dict(s.exports, **({"CODEX_THREAD_ID": s.sid} if agent == "codex" else {}))
+                waiting = s.host.send(["/bin/bash", "-c", c["ran"]], s.repo, env=env)
+                s.ok("progress", "begin", "ci-redirect")
+                r = s.host.wait(waiting)
+                c.update(rc=r["rc"], out=r["out"], err=r["err"])
+                s.finish(c)
+                self.assertEqual(s.step_state("ci-redirect"), "running")
+                self.assertEqual(self.audit("caller.refused"), [])
+                self.assertIn("Please run dev progress begin ci-redirect for the release",
+                              [m.get("text") for m in s.messages() if m.get("to") == "main"])
 
 
 if __name__ == "__main__":
