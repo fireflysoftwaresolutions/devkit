@@ -209,5 +209,62 @@ class LoadOnceTests(unittest.TestCase):
         self.assertEqual(len(reads), 4)
 
 
+class SettledArchiveTests(unittest.TestCase):
+    # three days ago a member sent five reports, which the tech lead read, and a question still open; today, one more
+    # report the tech lead read
+    def setUp(self):
+        from test_progress import launch
+        self.state = TempState().__enter__()
+        self.addCleanup(self.state.__exit__, None, None, None)
+        pg.start("Export", plan=["api=30m"])
+        pg.assign("api", "Tank", why="the api")
+        launch("a_tank", "devkit:tank", "Tank: api")
+        old = time.time() - 3 * 86400
+        self.reports = [pg.crew_ask(f"Report {i}: the export handles {i} more cases. " * 6, from_agent="a_tank",
+                                    kind="notice", now=old + i)["id"] for i in range(5)]
+        self.question = pg.crew_ask("Which schema version should the export use?", from_agent="a_tank",
+                                    now=old + 10)["id"]
+        self.today = pg.crew_ask("Report: the export is reviewed. " * 6, from_agent="a_tank", kind="notice")["id"]
+        self.read(self.reports + [self.today])
+
+    def read(self, ids):
+        with pg._tx("claude", "s1"):  # the tech lead acknowledged them (dev crew ack)
+            run = pg.load_run("claude", "s1")
+            for m in run["messages"]:
+                if m["id"] in ids:
+                    m.setdefault("receipts", {})["main"] = {"digest": m["body_sha256"], "generation": 1}
+            pg._save(run)
+
+    def stored_ids(self):
+        from devkit import messaging
+        run_file = json.loads(pg.run_path("claude", "s1").read_text())
+        store = json.loads(pg._message_path(messaging.run_id(run_file)).read_text())
+        return [m["id"] for m in run_file["messages"]], [m["id"] for m in store["messages"]]
+
+    def test_messages_settled_for_a_day_leave_the_live_run_and_stay_readable(self):
+        live = [m["id"] for m in pg.load_run("claude", "s1")["messages"]]
+        self.assertEqual(live, [self.question, self.today])  # an open question and a fresh report stay
+        self.assertEqual(self.stored_ids(), (live, live))  # in the run file and the message store alike
+        run = pg.load_run("claude", "s1")
+        self.assertEqual([m["id"] for m in pg.settled_messages(run)], self.reports)
+        self.assertIn("Report 2", pg.crew_read(self.reports[2])["text"])  # read in full as before
+        self.assertEqual({m["id"] for m in pg.crew_inbox(all_=True)}, set(self.reports + [self.question, self.today]))
+        nxt = pg.crew_ask("Report: done.", from_agent="a_tank", kind="notice")["id"]
+        self.assertNotIn(nxt, self.reports + [self.question, self.today])
+
+    def test_the_newest_message_stays_live_so_an_older_devkit_never_reuses_an_id(self):
+        self.read([self.question])  # say the question was read and answered too, all three days ago
+        with pg._tx("claude", "s1"):
+            run = pg.load_run("claude", "s1")
+            for m in run["messages"]:
+                if m["id"] == self.question:
+                    m["answered"] = True
+                m["ts"] = m["created_at"] = time.time() - 3 * 86400
+                m.pop("notification_at", None)
+            pg._save(run)
+        live = [m["id"] for m in pg.load_run("claude", "s1")["messages"]]
+        self.assertEqual(live, [self.today])  # the highest id: an older copy numbers its next message after it
+
+
 if __name__ == "__main__":
     unittest.main()

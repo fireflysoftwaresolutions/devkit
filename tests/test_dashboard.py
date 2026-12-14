@@ -1072,6 +1072,22 @@ class DetailTests(unittest.TestCase):
         self.assertEqual(([q["id"] for q in runs[0]["questions"]], [x["id"] for x in runs[0]["decisions"]]), (["M1@s1"], ["D1@s1"]))  # ids name their run
         self.assertEqual(runs[0]["plan"][1]["after"], ["api"])
 
+    def test_a_run_view_lists_the_messages_settled_out_of_the_live_run(self):
+        from devkit import messaging, progress
+        progress.RUNS.mkdir()
+        now = time.time()
+        run = {"v": 2, "agent": "claude", "session": "s1", "goal": "Ship", "state": "running", "started": now - 4 * 86400,
+               "plan": [{"name": "api", "state": "running", "owner": "main"}], "agents": {},
+               "messages": [{"id": "M2", "from": "a1", "to": "main", "kind": "notice", "text": "the API is up"}]}
+        (progress.RUNS / "claude-s1.json").write_text(json.dumps(run))
+        settled = progress.RUNS.parent / "messaging-v2" / "settled" / messaging.run_id(run)
+        settled.mkdir(parents=True)
+        (settled / "1797000000000.json").write_text(json.dumps({"messages": [
+            {"id": "M1", "from": "a1", "to": "main", "kind": "notice", "text": "the schema is ready", "ts": now - 3 * 86400}]}))
+        d = dashboard.run_detail("claude-s1", now=now)
+        self.assertEqual([(q["id"], q["text"]) for q in d["questions"]],
+                         [("M1@s1", "the schema is ready"), ("M2@s1", "the API is up")])  # oldest first, as sent
+
     def settled_run(self, now):
         # a run whose lane ended after asking D1 (moot: no step waits on it), with D2 open, D3 decided, a notice, a question
         # answered, a question replied to, one question still waiting (from a member that works) and one moot (its asker

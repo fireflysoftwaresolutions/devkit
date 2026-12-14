@@ -1265,6 +1265,103 @@ def _archive_run(run):
         raise messaging.MessageError("persistence_uncertain", "archive verification failed; original run retained")
 
 
+SETTLE_AFTER = 86400  # seconds a settled message stays in the live run before it moves to its settled archive
+SETTLED_FILE_MAX = 4 * 1024 * 1024  # bytes of messages one settled archive file holds at most
+
+
+def _settled_dir(run) -> Path:
+    """messaging-v2/settled/<run id>/: the files of the messages _archive_settled moved out of the live run. gc
+    purges them as it purges the run's message store: never while the run is live."""
+    from . import messaging
+    return RUNS.parent / "messaging-v2" / "settled" / messaging.run_id(run)
+
+
+def _last_change(m: dict) -> float:
+    """The latest time a message records: sent, delivered, closed."""
+    return max((float(m[k]) for k in ("ts", "created_at", "notification_at", "closed")
+                if isinstance(m.get(k), (int, float)) and not isinstance(m.get(k), bool)), default=0.0)
+
+
+def _is_settled(m, now: float) -> bool:
+    """Is message `m` done with for good, and for SETTLE_AFTER: closed, an answered question, or a notice, report or
+    answer its addressee read (its receipt) or that an earlier devkit delivered before messages had receipts. None of
+    these is ever due again (_due) or waits for an answer."""
+    from . import messaging
+    if not isinstance(m, dict) or not isinstance(m.get("id"), str) or now - _last_change(m) < SETTLE_AFTER:
+        return False
+    if m.get("closed") or (_asks(m) and m.get("answered")):
+        return True
+    return not _asks(m) and (bool((m.get("receipts") or {}).get(m.get("to"))) or messaging.delivered_before_upgrade(m))
+
+
+def _id_number(item) -> int:
+    rest = str((item or {}).get("id") or "")[1:]
+    return int(rest) if rest.isdigit() else -1
+
+
+def _archive_settled(run: dict, now: float) -> int:
+    """Move the messages settled for SETTLE_AFTER (_is_settled) out of the live run, and so out of both the run file
+    and its message store, into its settled archive (settled_messages reads it). The newest message stays: an older
+    devkit that numbers a new message after the highest id it sees then never reuses an archived one. Each archive
+    file is written whole and durably and read back before the run drops its messages, so a failure leaves them in
+    the run and the next save tries again. -> how many moved."""
+    from . import messaging
+    msgs = [m for m in run.get("messages") or [] if isinstance(m, dict)]
+    newest = max(msgs, key=_id_number, default=None)
+    moving = [m for m in msgs if m is not newest and _is_settled(m, now)]
+    if not moving:
+        return 0
+    batches, batch, size = [], [], 0
+    for m in moving:
+        n = len(messaging.encoded(m))
+        if batch and size + n > SETTLED_FILE_MAX:
+            batches.append(batch)
+            batch, size = [], 0
+        batch.append(m)
+        size += n
+    batches.append(batch)
+    moved = []
+    for k, part in enumerate(batches):
+        doc = {"run_id": messaging.run_id(run), "messaging_schema": 2, "messages": part}
+        path = _settled_dir(run) / f"{int(now * 1000)}-{k}.json"
+        try:
+            state.replace(path, doc, durable=True, max_bytes=messaging.STORE_MAX)
+            if state.load_bounded(path, messaging.STORE_MAX) != doc:
+                break
+        except (OSError, ValueError):  # StateBusy is a ValueError: the rest stays live for the next save
+            break
+        moved += part
+    if moved:
+        gone = {id(m) for m in moved}
+        run["messages"] = [m for m in run.get("messages") or [] if id(m) not in gone]
+        kept = run.setdefault("settled", {})
+        kept["messages"] = int(kept.get("messages") or 0) + len(moved)
+        kept["max_id"] = max([int(kept.get("max_id") or 0)] + [_id_number(m) for m in moved])
+    return len(moved)
+
+
+def settled_messages(run) -> list:
+    """The messages _archive_settled moved out of `run`, by id: the history dev crew read, the inbox with --all and
+    the dashboard's run view show with the live ones. [] when there are none; a file that cannot be read is left
+    out."""
+    from . import messaging
+    try:
+        folder = _settled_dir(run)
+    except (messaging.MessageError, TypeError):
+        return []
+    out, seen = [], set()
+    for f in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            doc = state.load_bounded(f, messaging.STORE_MAX) or {}
+        except (OSError, ValueError):
+            continue
+        for m in doc.get("messages") or []:
+            if isinstance(m, dict) and m.get("id") not in seen:
+                seen.add(m.get("id"))
+                out.append(m)
+    return sorted(out, key=_id_number)
+
+
 def _tx(agent: str, sid: str):
     """The session's lock around `load_run → change → _save` (state.hold): the run is read and written inside one
     hold, so no other hook or command changes it in between. No git, subprocess or network call inside it."""
@@ -1304,6 +1401,7 @@ def _save(run: dict, touch_session: bool = True):
     p = run_path(run["agent"], run["session"])
     _READ.pop(str(p), None)
     with state.hold(p):
+        _archive_settled(run, time.time())
         from . import messaging
         canonical = messaging.migrate(run)
         try:
@@ -3626,9 +3724,10 @@ def _post(run, frm: str, to: str, text: str, now: float, from_name: str = "", ki
     body = messaging.validate_body(text, redact=devkits)
     msgs = run.get("messages", [])
     rid = messaging.run_id(run)
-    mid = _next_id(msgs, "M")
+    kept = run.get("settled") or {}
+    mid = _next_id(msgs + [{"id": f"M{int(kept.get('max_id') or 0)}"}], "M")  # after the archived ones too
     m = {"id": mid, "ref": mid + "@r-" + rid, "schema": 2, "run_id": rid,
-         "seq": len(msgs) + 1, "generation": 1, "receipts": {},
+         "seq": len(msgs) + int(kept.get("messages") or 0) + 1, "generation": 1, "receipts": {},
          "ts": round(now), "created_at": now, "from": frm, "to": to, **body,
          "delivered": False, "kind": kind or ("notice" if frm in NOTICE_SENDERS else "question")}
     if reply_to:
@@ -3898,7 +3997,8 @@ def crew_answer(msg_id: str, text: str, from_agent: str | None = None, cwd: str 
         target, elsewhere = own, ([] if from_agent else _waiting_elsewhere(bare, own, cwd))
     with _tx(*target):
         run = normalize(load_run(*target) or {})
-        q = next((m for m in run.get("messages") or [] if str(m.get("id") or "").lower() == bare.lower()), None)
+        q = next((m for m in run.get("messages") or [] if str(m.get("id") or "").lower() == bare.lower()), None) or \
+            next((m for m in settled_messages(run) if str(m.get("id") or "").lower() == bare.lower()), None)
         if elsewhere and (not q or q not in waiting_messages(run, q.get("to") or "main")):
             what = f"{bare} in this session's run is no question waiting for an answer" if q else \
                 f"this session's run has no message {bare}"
@@ -3971,7 +4071,8 @@ def _readable_message(ref, from_agent=None, cwd=None):
         run = load_run(*target)
     if not run or (run.get("agent"), run.get("session")) != (agent, sid):
         raise messaging.MessageError("not_recipient", "reference is outside this authenticated run")
-    item = next((m for m in run.get("messages", []) + run.get("decisions", []) if m.get("id") == bare), None)
+    item = next((m for m in run.get("messages", []) + run.get("decisions", []) if m.get("id") == bare), None) or \
+        next((m for m in settled_messages(run) if m.get("id") == bare), None)
     if not item:
         raise messaging.MessageError("not_found", "message is unavailable")
     if lane != "main" and lane not in (item.get("from"), item.get("to")):
@@ -3990,6 +4091,13 @@ def crew_ack(ref, *, digest, generation, from_agent=None, cwd=None):
     agent, sid = current_session(cwd)
     with _tx(agent, sid):
         run, item, lane = _readable_message(ref, from_agent, cwd)
+        if not any(m is item for m in run.get("messages", []) + run.get("decisions", [])):
+            # settled and moved out of the live run: read for good already, so the same checks and no write
+            if item.get("body_sha256") != digest or item.get("generation", 1) != generation:
+                raise messaging.MessageError("invalid_cursor", "digest or generation changed")
+            if item.get("to") != lane:
+                raise messaging.MessageError("not_recipient", "only the exact recipient may acknowledge")
+            return {"digest": digest, "generation": generation}
         result = messaging.acknowledge(run, item.get("ref", item["id"]), recipient=lane,
                                        digest=digest, generation=generation)
         # An archived run is updated only in the canonical namespace.
@@ -4007,7 +4115,8 @@ def crew_inbox(from_agent: str | None = None, cwd: str | None = None, mark: bool
     me = from_agent or "main"
     run = normalize(run)
     lane = (run.get("agents") or {}).get(me) or {}
-    return [dict(m, new=not bool(m.get("receipts"))) for m in run.get("messages") or []
+    history = settled_messages(run) if all_ else []  # settled ones are read or closed: only the history lists them
+    return [dict(m, new=not bool(m.get("receipts"))) for m in history + list(run.get("messages") or [])
             if _addressed_to(m, me, lane) and (all_ or not ((m.get("receipts") or {}).get(me) or m.get("closed")))]
 
 
