@@ -1440,17 +1440,22 @@ def impeccable_checks() -> list:
 
 def impeccable_account_check() -> tuple:
     """`dev doctor`'s row for an Impeccable sign-in on this Mac, whichever agent runs impeccable. A signed-in engine
-    starts background workers that write the agents' settings and upload DESIGN.md, and ~/.impeccable/account/ holds
-    the sign-in: red while that folder is there, unless its state.json says the account signed out (the folder stays
-    after `logout`). A state that cannot be read counts as signed in."""
-    folder, fix = HOME / ".impeccable" / "account", "dev impeccable logout"
-    if not (folder.exists() or folder.is_symlink()):
-        return "Agents", "impeccable sign-in", True, "not signed in (no ~/.impeccable/account/)", fix
-    state = read_json(folder / "state.json", None)
-    if isinstance(state, dict) and (state.get("signed_in") is False or state.get("signed_out_at")):
+    starts background workers that write the agents' settings and upload DESIGN.md. Engine 0.1.42 keeps one folder per
+    account service, ~/.impeccable/account/<16 hex digits>/, whose state.json says signed_in; its signed_out_at is the
+    generation of the last sign-out, which a later sign-in keeps, so only signed_in says whether this Mac is signed in
+    now. Red while any service's state says signed in or cannot be read."""
+    root, fix = HOME / ".impeccable" / "account", "dev impeccable logout"
+    states = [s for s in (sorted(root.glob("*/state.json")) if root.is_dir() else [])
+              if re.fullmatch(r"[0-9a-f]{16}", s.parent.name)]
+    signed = [s.parent.name for s in states
+              if not (isinstance(st := read_json(s, None), dict) and st.get("signed_in") is False)]
+    if signed:
+        more = f" (and {len(signed) - 1} more)" if len(signed) > 1 else ""
+        return ("Agents", "impeccable sign-in", False, f"~/.impeccable/account/{signed[0]}/ holds a sign-in{more}: a "
+                "signed-in engine starts background workers that write your agents' settings and upload DESIGN.md", fix)
+    if states:
         return "Agents", "impeccable sign-in", True, "signed out (~/.impeccable/account/ keeps the record)", fix
-    return ("Agents", "impeccable sign-in", False, "~/.impeccable/account/ holds a sign-in: a signed-in engine starts "
-            "background workers that write your agents' settings and upload DESIGN.md", fix)
+    return "Agents", "impeccable sign-in", True, "not signed in (no sign-in in ~/.impeccable/account/)", fix
 
 
 def claude_plugin_check(listed: str) -> tuple:

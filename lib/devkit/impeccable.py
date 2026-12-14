@@ -15,15 +15,17 @@ command does the launcher's job from devkit's own paths instead:
 3. The engine runs with an argument list (no shell), in the caller's folder, with the environment the launcher gives
    it: IMPECCABLE_SKILL_DIR, the skill folder, and IMPECCABLE_SELF, the name it prints in the commands it suggests
    (`dev impeccable`); plus devkit's SETTINGS: no update check, no telemetry, DO_NOT_TRACK, no hook wiring
-   (IMPECCABLE_HOOK_DISABLED) and no switch sync (IMPECCABLE_NO_SWITCH_SYNC), where the developer's own value of the
-   last two wins. IMPECCABLE_CRITIQUE_META, the critique's scores as JSON, passes through as data. Every other
-   IMPECCABLE_* variable is dropped: IMPECCABLE_BIN picks another engine, and the others move its downloads, caches
-   and plugins.
+   (IMPECCABLE_HOOK_DISABLED) and no switch sync (IMPECCABLE_NO_SWITCH_SYNC). Only an explicit 0 or false that the
+   developer sets in their own terminal turns either of the last two back on, and devkit then leaves that variable out;
+   in an agent's session the opt-out stays, and an empty value counts as unset.
+   IMPECCABLE_CRITIQUE_META, the critique's scores as JSON, passes through as data. Every other IMPECCABLE_* variable
+   is dropped: IMPECCABLE_BIN picks another engine, and the others move its downloads, caches and plugins.
 
-An engine that fails these checks is refused with the fix, `dev install --only skills`. So are the verbs that install
-or update impeccable, wire its hooks, sign in to its account, connect Loop or sync its switches (REFUSED), for every
-caller. Every other verb and its words are the caller's: the engine runs them for any caller, in the caller's
-folder."""
+An engine that fails these checks is refused with the fix, `dev install --only skills`. So is, for every caller, any
+first word that is no verb the impeccable skill runs (ALLOWED, plus logout), the skill's hooks and designer verbs
+(SKILL_REFUSED), and --trust-hooks on any verb: the other verbs install, update or link impeccable, wire its hooks,
+sign in, connect a service or sync its switches. The verbs the skill runs and their words are the caller's: the engine
+runs them for any caller, in the caller's folder."""
 from __future__ import annotations
 
 import argparse
@@ -41,12 +43,28 @@ SELF = "dev impeccable"
 # IMPECCABLE_NO_SWITCH_SYNC keeps it from syncing its switches with its account service
 SETTINGS = {"IMPECCABLE_NO_UPDATE_CHECK": "1", "IMPECCABLE_NO_TELEMETRY": "1", "IMPECCABLE_HOOK_DISABLED": "1",
             "IMPECCABLE_NO_SWITCH_SYNC": "1", "DO_NOT_TRACK": "1"}
-OWN_VARS = ("IMPECCABLE_HOOK_DISABLED", "IMPECCABLE_NO_SWITCH_SYNC")  # a developer's own value wins over SETTINGS
-# The verbs devkit runs for no caller: they install or update impeccable outside devkit's pinned copy, wire its hooks
-# into the agents' settings, sign in to its account, connect its Loop app, or sync its switches (`switches…`)
-REFUSED = ("install", "update", "hooks", "login", "loop")
-REFUSED_PREFIX = "switches"
-
+OWN_VARS = ("IMPECCABLE_HOOK_DISABLED", "IMPECCABLE_NO_SWITCH_SYNC")  # a developer's explicit 0 or false (OPT_BACK_IN)
+OPT_BACK_IN = ("0", "false")  # in the developer's own terminal (core.set_by_developer), turns that feature back on:
+#     devkit leaves the variable out (switch sync reads any value set, 0 included, as off); an empty or any other value,
+#     or any value in an agent's session, keeps devkit's 1
+# The engine verbs the impeccable skill runs (its SKILL.md and reference/ at the pinned commit), except the ones that wire
+# hooks or connect a service (SKILL_REFUSED), and `logout`, the way out of a sign-in that `dev doctor` names. devkit runs
+# no other verb for any caller: the others install, update or link
+# impeccable outside devkit's pinned copy (install, update, skills, link), wire hooks into the agents' settings (hooks,
+# hook-admin), sign in or connect a service (login, loop, designer), or sync switches and agent lines (switches…,
+# agent-lines-refresh). The engine takes its first word as the verb, and a path, URL or option there as a detect target;
+# the skill always names `detect`, so such a first word is refused too.
+ALLOWED = frozenset((
+    "audit-storage", "build-phase", "comp-diff", "comp-spec", "component-review", "concept-seed", "context",
+    "critique-storage", "design-compact", "detect", "detect-csp", "doctor", "embed-prompt", "first-viewport",
+    "font-fetch", "font-match", "generate-image", "ignores", "measure", "motion-capture", "pin", "serve-question",
+    "shot", "signals", "surface-brief", "world",
+    "live", "live-accept", "live-commit-manual-edits", "live-complete", "live-generate", "live-inject", "live-insert",
+    "live-poll", "live-resume", "live-server", "live-status", "live-wrap",
+    "logout", "--help", "-h", "--version", "-v"))
+TRUST_HOOKS = "--trust-hooks"  # lets the engine wire hooks into the agents' settings, on any verb that takes it
+SKILL_REFUSED = {"hooks": "wires hooks into your agents' settings",  # verbs the skill runs that devkit refuses anyway
+                 "designer": "connects a service (Impeccable's Loop app)"}
 
 class Refused(core.Refusal):
     """Why `dev impeccable` does not run the engine."""
@@ -108,19 +126,31 @@ DATA_VARS = ("IMPECCABLE_CRITIQUE_META",)
 
 def engine_env(skill, environ=None) -> dict:
     """The engine's environment (step 3 of the module's docstring): `environ` (default: this process's) without any
-    IMPECCABLE_* variable but the data ones (DATA_VARS), plus the launcher's two variables and devkit's settings, where
-    the developer's own value of OWN_VARS wins."""
+    IMPECCABLE_* variable but the data ones (DATA_VARS), plus the launcher's two variables and devkit's settings, without
+    an OWN_VARS variable the developer set to an explicit 0 or false (OPT_BACK_IN) in their own terminal."""
     src = os.environ if environ is None else environ
     env = {k: v for k, v in src.items() if not k.startswith("IMPECCABLE_") or k in DATA_VARS}
     env.update(IMPECCABLE_SKILL_DIR=str(skill), IMPECCABLE_SELF=SELF, **SETTINGS)
-    env.update({k: src[k] for k in OWN_VARS if k in src})
+    back_on = [k for k in OWN_VARS if str(src.get(k, "")).strip().lower() in OPT_BACK_IN]
+    if back_on and core.set_by_developer(environ):  # an agent's session keeps devkit's opt-out whatever it set
+        for k in back_on:
+            del env[k]
     return env
 
 
-def refused_verb(args) -> str:
-    """The verb of `args` (its first word that is no option) when devkit runs it for no caller, else ''."""
-    verb = next((a for a in args if not a.startswith("-")), "")
-    return verb if verb in REFUSED or verb.startswith(REFUSED_PREFIX) else ""
+def refusal(args) -> str:
+    """Why devkit runs the engine with `args` for no caller, or '' when it runs them: --trust-hooks on any verb, a verb
+    of the skill that devkit refuses anyway (SKILL_REFUSED), or a first word that is no verb the skill runs (ALLOWED)."""
+    if any(a == TRUST_HOOKS or a.startswith(TRUST_HOOKS + "=") for a in args):
+        return f"{TRUST_HOOKS} lets impeccable wire hooks into your agents' settings, so devkit runs no verb with it"
+    if args and args[0] in SKILL_REFUSED:
+        return (f"the impeccable skill runs `{args[0]}`, but devkit refuses it because it {SKILL_REFUSED[args[0]]}, for "
+                "every caller")
+    if args and args[0] not in ALLOWED:
+        return (f"`{args[0]}` is not one of the verbs the impeccable skill runs, so devkit runs it for no caller: the "
+                "others install, update or link impeccable outside devkit's pinned copy, wire its hooks, sign in, "
+                "connect a service, or sync its switches")
+    return ""
 
 
 def _wait(proc) -> int:
@@ -141,10 +171,9 @@ def run(args, cwd=None) -> int:
     """Run the verified engine with the words `args` in `cwd` (default: the current folder) -> its exit code, or 1
     when the verb is refused or the engine cannot be verified or started (the reason and the fix on stderr)."""
     args = [str(a) for a in args]
-    verb = refused_verb(args)
-    if verb:
-        ui.err(f"dev impeccable: `{verb}` installs or changes impeccable, its hooks, its account or its switches outside "
-               f"devkit, so devkit runs it for no caller. devkit installs and updates impeccable: run `{FIX}`.")
+    why = refusal(args)
+    if why:
+        ui.err(f"dev impeccable: {why}. devkit installs and updates impeccable: run `{FIX}`.")
         return 1
     try:
         here = cwd or os.getcwd()

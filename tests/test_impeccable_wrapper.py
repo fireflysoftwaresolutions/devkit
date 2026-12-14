@@ -190,16 +190,42 @@ class RefusalTests(WrapperCase):
 
 
 class OwnSettingsTests(WrapperCase):
-    # IMPECCABLE_HOOK_DISABLED and IMPECCABLE_NO_SWITCH_SYNC are on by default, and a developer's own value of them
-    # reaches the engine; telemetry, the update check and DO_NOT_TRACK stay devkit's.
-    def test_a_developers_own_hook_and_switch_sync_settings_reach_the_engine(self):
-        rc, err, got = self.dev("detect", "src", env={"IMPECCABLE_HOOK_DISABLED": "0", "IMPECCABLE_NO_SWITCH_SYNC": "0",
-                                                      "IMPECCABLE_NO_TELEMETRY": "0", "DO_NOT_TRACK": "0"})
-        self.assertEqual(rc, 0, err)
-        self.assertEqual({k: got["env"].get(k) for k in ("IMPECCABLE_HOOK_DISABLED", "IMPECCABLE_NO_SWITCH_SYNC",
-                                                          "IMPECCABLE_NO_TELEMETRY", "DO_NOT_TRACK")},
-                         {"IMPECCABLE_HOOK_DISABLED": "0", "IMPECCABLE_NO_SWITCH_SYNC": "0",
+    # IMPECCABLE_HOOK_DISABLED and IMPECCABLE_NO_SWITCH_SYNC are on by default. Only an explicit 0 or false that the
+    # developer sets in their own terminal (core.set_by_developer) turns hook wiring or switch sync back on, and devkit
+    # then leaves the variable out, since the engine's switch sync reads any value that is set, 0 included, as off. In an
+    # agent's session, and for an empty or any other value, devkit's opt-out stays. Telemetry, the update check and
+    # DO_NOT_TRACK stay devkit's.
+    KEYS = ("IMPECCABLE_HOOK_DISABLED", "IMPECCABLE_NO_SWITCH_SYNC", "IMPECCABLE_NO_TELEMETRY", "DO_NOT_TRACK")
+
+    def test_an_explicit_0_or_false_in_the_developers_terminal_turns_hook_wiring_and_switch_sync_back_on(self):
+        with mock.patch.dict(os.environ, {"FAKE_ENGINE_OUT": str(self.out), "IMPECCABLE_HOOK_DISABLED": "0",
+                                          "IMPECCABLE_NO_SWITCH_SYNC": "False", "IMPECCABLE_NO_TELEMETRY": "0",
+                                          "DO_NOT_TRACK": "0"}), \
+                mock.patch.object(core, "set_by_developer", return_value=True), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            rc = impeccable.run(["detect", "src"], cwd=str(self.project))
+        self.assertEqual(rc, 0, err.getvalue())
+        env = json.loads(self.out.read_text())["env"]
+        self.assertEqual({k: env.get(k) for k in self.KEYS},
+                         {"IMPECCABLE_HOOK_DISABLED": None, "IMPECCABLE_NO_SWITCH_SYNC": None,
                           "IMPECCABLE_NO_TELEMETRY": "1", "DO_NOT_TRACK": "1"})
+
+    def test_an_agents_0_or_false_keeps_devkits_opt_out(self):
+        with mock.patch.dict(os.environ, {"FAKE_ENGINE_OUT": str(self.out), "CLAUDECODE": "1",
+                                          "IMPECCABLE_HOOK_DISABLED": "0", "IMPECCABLE_NO_SWITCH_SYNC": "false"}), \
+                mock.patch.object(core, "set_by_developer", return_value=False), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            rc = impeccable.run(["detect", "src"], cwd=str(self.project))
+        self.assertEqual(rc, 0, err.getvalue())
+        env = json.loads(self.out.read_text())["env"]
+        self.assertEqual({k: env.get(k) for k in self.KEYS[:2]},
+                         {"IMPECCABLE_HOOK_DISABLED": "1", "IMPECCABLE_NO_SWITCH_SYNC": "1"})
+
+    def test_an_empty_or_other_value_keeps_devkits_opt_out(self):
+        rc, err, got = self.dev("detect", "src", env={"IMPECCABLE_HOOK_DISABLED": "", "IMPECCABLE_NO_SWITCH_SYNC": "no"})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual({k: got["env"].get(k) for k in self.KEYS[:2]},
+                         {"IMPECCABLE_HOOK_DISABLED": "1", "IMPECCABLE_NO_SWITCH_SYNC": "1"})
 
 
 class RefusedVerbTests(WrapperCase):
@@ -214,6 +240,34 @@ class RefusedVerbTests(WrapperCase):
                 self.assertEqual((rc, argv), (1, None), err)
                 self.assertIn(FIX, err)
 
+    def test_verbs_beyond_the_ones_the_skill_runs_are_refused(self):
+        # the engine's alias of hooks, the skills installer and its link (both take --trust-hooks), Loop's designer,
+        # the agent-lines sync, and a first word that is no verb of the skill: a path or an option runs detect
+        for args in (["hook-admin", "install-codex"], ["skills", "install"], ["skills", "update"], ["skills", "link"],
+                     ["link", "--providers=claude"], ["designer", "--wait"], ["agent-lines-refresh"], ["setup", "on"],
+                     ["whoami"], ["Install"], ["--json", "install"], ["src/"]):
+            with self.subTest(args=args):
+                rc, err, argv = self.run_as(args)
+                self.assertEqual((rc, argv), (1, None), err)
+                self.assertIn(FIX, err)
+
+    def test_the_skills_hook_and_designer_verbs_are_refused_with_their_reason(self):
+        # the skill runs `hooks …` and `designer --wait`, so their refusal says why instead of calling them foreign
+        for args, why in ((["hooks", "ignore-value", "overused-font"], "wires hooks into your agents' settings"),
+                          (["designer", "--wait"], "connects a service")):
+            with self.subTest(args=args):
+                rc, err, argv = self.run_as(args)
+                self.assertEqual((rc, argv), (1, None), err)
+                self.assertIn(f"the impeccable skill runs `{args[0]}`, but devkit refuses it because it {why}", err)
+                self.assertNotIn("is not one of the verbs", err)
+
+    def test_trust_hooks_is_refused_on_any_verb(self):
+        for args in (["doctor", "--trust-hooks"], ["context", "--trust-hooks=yes"], ["detect", "src", "--", "--trust-hooks"]):
+            with self.subTest(args=args):
+                rc, err, argv = self.run_as(args)
+                self.assertEqual((rc, argv), (1, None), err)
+                self.assertIn("--trust-hooks", err)
+
     def test_the_developers_own_shell_is_refused_too(self):
         for args in (["login"], ["hooks", "on"]):
             with self.subTest(args=args):
@@ -223,17 +277,17 @@ class RefusedVerbTests(WrapperCase):
 
 
 class AnyCallerTests(WrapperCase):
-    # The verb and its words are the caller's: once the engine is verified, an agent's call runs any verb the engine
-    # has but the ones devkit refuses for every caller (RefusedVerbTests), in any folder, with any path.
-    def test_an_agents_call_runs_any_verb(self):
-        for args in (["doctor", "--fix"], ["skills", "update"], ["polish"], ["concept-seed"], ["logout"], ["whoami"],
-                     ["build-phase", "advance", "--force", "--reason", "x"], []):
+    # The verb and its words are the caller's: once the engine is verified, any caller runs every verb the impeccable
+    # skill runs, and logout, in any folder, with any path; every other verb is refused (RefusedVerbTests).
+    def test_an_agents_call_runs_the_skills_verbs(self):
+        for args in (["doctor", "--fix"], ["concept-seed"], ["logout"], ["live-poll", "--timeout", "5"],
+                     ["pin", "pin", "polish"], ["build-phase", "advance", "--force", "--reason", "x"], []):
             with self.subTest(args=args):
                 rc, err, argv = self.run_as(args)
                 self.assertEqual((rc, argv), (0, args), err)
         # through bin/dev with Claude Code's marker: its parser drops one first `--`, and the rest reaches the engine
-        rc, err, got = self.dev("--", "--", "doctor", "--fix", env={"CLAUDECODE": "1"})
-        self.assertEqual((rc, got and got["argv"]), (0, ["--", "doctor", "--fix"]), err)
+        rc, err, got = self.dev("--", "doctor", "--fix", env={"CLAUDECODE": "1"})
+        self.assertEqual((rc, got and got["argv"]), (0, ["doctor", "--fix"]), err)
 
     def test_an_agents_call_runs_outside_a_project_checkout_and_with_paths_outside_it(self):
         claude = core.HOME / ".claude"
@@ -244,6 +298,19 @@ class AnyCallerTests(WrapperCase):
         rc, err, argv = self.run_as(["surface-brief", "read", away])
         self.assertEqual((rc, argv), (0, ["surface-brief", "read", away]), err)
 
+
+
+class SessionEnvironmentTests(unittest.TestCase):
+    # Claude Code and Codex sessions run the skill's launcher outside dev impeccable. Their environment turns switch
+    # sync off, and leaves IMPECCABLE_HOOK_DISABLED out: the engine's `hook` verb reads it as "skip the hooks already
+    # wired", so it would silence the hooks a developer wired on purpose.
+    def test_both_agents_sessions_turn_switch_sync_off_and_keep_wired_hooks_running(self):
+        claude = setup.load_conf("claude/settings.json")["env"]
+        codex = setup.load_conf("codex/config.json")["upsert"]["shell_environment_policy"]["set"]
+        for name, env in (("claude", claude), ("codex", codex)):
+            with self.subTest(name):
+                self.assertEqual(env.get("IMPECCABLE_NO_SWITCH_SYNC"), "1")
+                self.assertNotIn("IMPECCABLE_HOOK_DISABLED", env)
 
 if __name__ == "__main__":
     unittest.main()

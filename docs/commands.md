@@ -541,10 +541,11 @@ between. Before every run, the command checks the engine's SHA-256 against the i
 skills folder. A refusal runs nothing and names the fix, `dev install --only skills`. Otherwise the command exits
 with the engine's exit code.
 
-It refuses `install`, `update`, `hooks`, `login`, `loop`, and every verb that starts with `switches`, and exits with
-`1`; the refusal holds for you and for agents. These verbs install or update impeccable outside devkit's pinned copy,
-wire its hooks into the agents' settings, sign in to its account, connect its Loop app, or sync its switches. Every
-other verb runs for whoever calls it, from any folder. Agents and crew members run impeccable this way, never by the launcher's path,
+It runs only the skill's verbs, except the ones that wire hooks or connect a service, plus `logout`, and refuses
+`--trust-hooks` on any verb.
+Any other first word exits with `1`, for you and for agents: the other verbs install, update, or link impeccable
+outside devkit's pinned copy, wire its hooks into the agents' settings, sign in, connect a service, or sync its
+switches. The skill's verbs run for whoever calls them, from any folder. Agents and crew members run impeccable this way, never by the launcher's path,
 which runs whatever engine sits beside it unchecked. See
 [Skills and plugins › impeccable and its engine](skills-and-plugins.md#impeccable-and-its-engine).
 

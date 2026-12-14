@@ -281,36 +281,53 @@ class DoctorTests(EngineCase):
 
 class AccountRowTests(EngineCase):
     # `dev doctor`'s impeccable sign-in row: a signed-in engine starts background workers that write the agents'
-    # settings and upload DESIGN.md, so a sign-in kept in ~/.impeccable/account/ turns the row red with the way out.
+    # settings and upload DESIGN.md, so a sign-in turns the row red with the way out. Engine 0.1.42 keeps one folder per
+    # account service, ~/.impeccable/account/<the first 8 bytes of SHA-256(service URL), in hex>/state.json, and its
+    # signed_in flag says whether this Mac is signed in: login is the generation of the sign-in, and signed_out_at the
+    # generation of the last sign-out, which a later sign-in keeps.
+    PRODUCTION = "https://api.impeccable.style"
+
     def setUp(self):
         super().setUp()
         p = mock.patch.object(setup, "HOME", self.home)
         p.start()
         self.addCleanup(p.stop)
-        self.account = self.home / ".impeccable" / "account"
+
+    def sign_in_state(self, fields, service=PRODUCTION, raw=None):
+        folder = self.home / ".impeccable" / "account" / hashlib.sha256(service.encode()).hexdigest()[:16]
+        folder.mkdir(parents=True, exist_ok=True)
+        body = {"schema": 1, "issuer": service, "backend": "file", "token_endpoint": f"{service}/oauth/token", **fields}
+        (folder / "state.json").write_text(raw if raw is not None else json.dumps(body))
 
     def test_no_account_folder_passes(self):
         _, name, ok, detail, _ = setup.impeccable_account_check()
         self.assertEqual((name, ok), ("impeccable sign-in", True), detail)
 
-    def test_an_account_folder_turns_the_row_red_with_the_sign_out_fix(self):
-        self.account.mkdir(parents=True)
-        (self.account / "state.json").write_text(json.dumps({"signed_in": True}))
+    def test_a_sign_in_turns_the_row_red_with_the_sign_out_fix(self):
+        self.sign_in_state({"generation": 1, "signed_in": True, "login": 1, "signed_out_at": 0})
         _, _, ok, detail, fix = setup.impeccable_account_check()
         self.assertFalse(ok)
         self.assertIn("~/.impeccable/account", detail)
         self.assertEqual(fix, "dev impeccable logout")
 
-    def test_an_account_folder_whose_state_cannot_be_read_stays_red(self):
-        self.account.mkdir(parents=True)
-        (self.account / "state.json").write_text("{not json")
-        self.assertFalse(setup.impeccable_account_check()[2])
-
-    def test_an_account_that_signed_out_passes(self):
-        self.account.mkdir(parents=True)
-        (self.account / "state.json").write_text(json.dumps({"signed_in": False, "signed_out_at": 1797000000}))
+    def test_a_sign_out_passes(self):
+        self.sign_in_state({"generation": 2, "signed_in": False, "login": 0, "signed_out_at": 2})
         _, _, ok, detail, _ = setup.impeccable_account_check()
         self.assertTrue(ok, detail)
+
+    def test_a_sign_in_after_a_sign_out_is_red(self):
+        self.sign_in_state({"generation": 3, "signed_in": True, "login": 3, "signed_out_at": 2})
+        self.assertFalse(setup.impeccable_account_check()[2])
+
+    def test_a_sign_in_to_another_service_is_red(self):
+        self.sign_in_state({"generation": 2, "signed_in": False, "login": 0, "signed_out_at": 2})
+        self.sign_in_state({"generation": 1, "signed_in": True, "login": 1, "signed_out_at": 0},
+                   service="https://api.impeccable-staging.style")
+        self.assertFalse(setup.impeccable_account_check()[2])
+
+    def test_a_state_that_cannot_be_read_stays_red(self):
+        self.sign_in_state({}, raw="{not json")
+        self.assertFalse(setup.impeccable_account_check()[2])
 
 
 if __name__ == "__main__":

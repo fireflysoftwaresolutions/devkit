@@ -330,16 +330,24 @@ fix that path's owner or permissions, or move away a folder that sits where the 
 
 Claude Code and Codex sessions set `IMPECCABLE_NO_UPDATE_CHECK=1`, so the engine does not check the network for a
 newer version (devkit moves impeccable by its pinned commit instead, below), `IMPECCABLE_NO_TELEMETRY=1`, so it sends
-no telemetry, and `IMPECCABLE_NO_SWITCH_SYNC=1`, so it does not sync its switches with its account service.
+no telemetry, and `IMPECCABLE_NO_SWITCH_SYNC=1`, so it does not sync its switches with its account service. They leave
+`IMPECCABLE_HOOK_DISABLED` out: the engine's `hook` verb reads it as an order to skip the hooks already wired, so it
+would silence hooks you wired yourself. `dev impeccable` sets it for its own runs (below).
 
 #### How `dev impeccable` runs the engine
 
 `dev impeccable <verb> [args…]` does the launcher's job from devkit's own paths, without a shell:
 
-1. It refuses `install`, `update`, `hooks`, `login`, `loop`, and every verb that starts with `switches`, for every
-   caller, your own shell included: they install or update impeccable outside devkit's pinned copy, wire its hooks
-   into the agents' settings, sign in to its account, connect its Loop app, or sync its switches. It prints why and
-   exits with `1`; devkit installs and updates impeccable with `dev install --only skills`.
+1. It runs only the skill's verbs, except the ones that wire hooks or connect a service, plus `logout`: `context`,
+   `detect`, `doctor`, `shot`, `live` and the other `live-…` verbs, `critique-storage`, `pin`, and the rest. It refuses
+   `--trust-hooks` on any verb. The skill also runs `hooks` and `designer`, and devkit refuses both and says why:
+   `hooks` wires hooks into the agents' settings, and `designer` connects a service (Impeccable's Loop app). Every
+   other first word is refused for every caller, your own shell included: the other verbs install, update, or link
+   impeccable outside devkit's pinned copy (`install`, `update`, `skills`, `link`), wire hooks into the agents'
+   settings (`hook-admin`), sign in or connect a service (`login`, `loop`), or sync switches
+   (`switches…`, `agent-lines-refresh`). A path, URL, or option as the first word, which the engine would scan with
+   `detect`, is refused too: name `detect`. It prints why and exits with `1`; devkit installs and updates impeccable
+   with `dev install --only skills`.
 2. It takes the engine from devkit's skills folder,
    `~/.local/share/devkit/skills/impeccable/scripts/bin/<os>-<arch>/impeccable`, and refuses a path that goes
    through a symbolic link. It never takes the engine's path from the current folder, an argument, or the
@@ -350,8 +358,11 @@ no telemetry, and `IMPECCABLE_NO_SWITCH_SYNC=1`, so it does not sync its switche
    shell reads them. For an agent, that folder must be in a project checkout of the workspace (below). The engine gets `IMPECCABLE_SKILL_DIR` (the skill folder) and `IMPECCABLE_SELF`
    (`dev impeccable`, the name it prints in the commands it suggests), as the launcher sets them, plus
    `IMPECCABLE_NO_UPDATE_CHECK=1`, `IMPECCABLE_NO_TELEMETRY=1`, `DO_NOT_TRACK=1`, `IMPECCABLE_HOOK_DISABLED=1`, so
-   `context` does not wire the engine's hooks into `~/.claude/settings.json`, and `IMPECCABLE_NO_SWITCH_SYNC=1`. Your
-   own `IMPECCABLE_HOOK_DISABLED` and `IMPECCABLE_NO_SWITCH_SYNC` win over devkit's. `IMPECCABLE_CRITIQUE_META`, the scores the
+   `context` does not wire the engine's hooks into `~/.claude/settings.json`, and `IMPECCABLE_NO_SWITCH_SYNC=1`. In
+   your own terminal, set `IMPECCABLE_HOOK_DISABLED` or `IMPECCABLE_NO_SWITCH_SYNC` to `0` or `false` to turn hook
+   wiring or switch sync back on: devkit then leaves that variable out, since the engine reads any value of
+   `IMPECCABLE_NO_SWITCH_SYNC`, `0` included, as off. In an agent's session, devkit's `1` stays whatever the session
+   sets, and so does it for an empty or any other value. `IMPECCABLE_CRITIQUE_META`, the scores the
    skill's critique step passes to `critique-storage write` as JSON, passes through as data. Every other
    `IMPECCABLE_*` variable is dropped: `IMPECCABLE_BIN` would pick another engine, and the others move its
    downloads, caches, and plugins.
@@ -360,7 +371,7 @@ no telemetry, and `IMPECCABLE_NO_SWITCH_SYNC=1`, so it does not sync its switche
 
 Agents and crew members run impeccable with `dev impeccable`, never by the launcher's path: the launcher runs
 whatever engine sits beside the path it was run by, while `dev impeccable` runs only the engine devkit installed and
-checked. Every other verb runs for whoever calls it, from any folder. Some verbs reach the internet, cost money,
+checked. The skill's verbs run for whoever calls it, from any folder. Some of them reach the internet, cost money,
 write outside the project, skip one of the skill's gates, or change the agents' settings (`detect` on a remote URL,
 `generate-image`, `doctor --fix`): in
 guided mode, the global instructions have the agent ask you first, as for any decision about risk.
@@ -379,7 +390,7 @@ unless the developer asks (see [Settings that tame the plugins](#settings-that-t
 | --- | --- | --- |
 | Agents · impeccable skill (Claude) | `~/.claude/skills/impeccable` links to devkit's copy | `dev install --only skills` |
 | Agents · impeccable engine | The engine for this platform is in place and its SHA-256 matches `engine-checksums.txt` | `dev install --only skills` |
-| Agents · impeccable sign-in | `~/.impeccable/account/` is absent, or its `state.json` says the account signed out; checked for both agents, since a signed-in engine starts background workers that write your agents' settings and upload DESIGN.md | `dev impeccable logout` |
+| Agents · impeccable sign-in | No account service under `~/.impeccable/account/` says signed in: each keeps its `state.json` in a folder of its own, and `signed_in` is what counts (a sign-in keeps the generation of the last sign-out in `signed_out_at`); a state that cannot be read counts as signed in; checked for both agents, since a signed-in engine starts background workers that write your agents' settings and upload DESIGN.md | `dev impeccable logout` |
 | Codex · impeccable plugin | `codex plugin list --json` shows `impeccable@openai-curated-remote` installed and enabled; a list that could not be read, or a catalog that was unreachable, is a warning (see [Codex plugins](#codex-plugins)) | `dev install --only codex` |
 
 To move to a newer impeccable, change its `ref` in `config/skills.json` after review and run
