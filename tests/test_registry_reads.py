@@ -9,6 +9,7 @@ import contextlib
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -138,18 +139,49 @@ class CachedReadTests(RepoSandbox):
         self.assertEqual(self.read("rev-parse", "HEAD")[1], new)
 
 
-class PruneTests(RepoSandbox):
-    def test_a_map_drops_the_kept_answers_of_a_repository_no_longer_on_this_mac(self):
+class BuildTests(RepoSandbox):
+    def layout(self):
+        """A dev root holding one clone, acme/widget; the map's discovery reads it."""
         dev = self.root / "Development"
         git(self.root, "clone", "-q", str(self.origin), str(dev / "acme" / "widget"))
+        for patch in (mock.patch.object(registry, "DEV", dev), mock.patch.object(registry, "LOCAL", dev / "_local"),
+                      mock.patch.object(registry, "WT_ROOT", dev / ".worktrees")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return dev
+
+    def test_the_scan_of_working_folders_ends_before_the_map_runs_git_so_its_own_git_is_no_session(self):
+        self.layout()
+        started = threading.Event()
+        during = []
+
+        def scan():  # as lsof does, it sees every process that runs while it runs; once per process, as core keeps it
+            if not during:
+                during.append(started.wait(0.5))
+            return []
+        with self.processes() as ran, mock.patch.object(core, "active_cwds", scan), \
+                mock.patch.object(core, "sh", self.watching(started)):
+            registry.build(with_prs=False)
+        self.assertEqual(during, [False])
+        self.assertIn("status", [r[0] for r in ran])
+
+    def watching(self, started):
+        real = core.sh
+
+        def sh(args, *a, **kw):
+            if [str(x) for x in args[:1]] == ["git"]:
+                started.set()
+            return real(args, *a, **kw)
+        return sh
+
+    def test_a_map_drops_the_kept_answers_of_a_repository_no_longer_on_this_mac(self):
+        dev = self.layout()
         cache = registry.STATE / "cache" / "git"
         cache.mkdir(parents=True)
         gone = cache / "0123456789abcdef01234567.json"
         gone.write_text('{"version": 1, "reads": {}}')
         os.utime(gone, (1_700_000_000, 1_700_000_000))
-        with mock.patch.object(registry, "DEV", dev), mock.patch.object(registry, "LOCAL", dev / "_local"), \
-                mock.patch.object(registry, "WT_ROOT", dev / ".worktrees"):
-            reg = registry.build(with_prs=False)
+        reg = registry.build(with_prs=False)
         self.assertEqual([p["path"] for p in reg["projects"] if p.get("path")], [str(dev / "acme" / "widget")])
         self.assertFalse(gone.exists())
         self.assertEqual(len(list(cache.glob("*.json"))), 1)

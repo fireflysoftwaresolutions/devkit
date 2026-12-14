@@ -845,14 +845,13 @@ def remember_sizes(measured: dict, now: float = None):
 # --------------------------------------------------------------------------- registry
 
 
-def inspect_repo(main: Path, with_prs=True, refresh_prs=False, pr_max_age=900, pool=None, active=None,
-                 fresh=None) -> dict:
+def inspect_repo(main: Path, with_prs=True, refresh_prs=False, pr_max_age=900, pool=None, fresh=None) -> dict:
     """One repository as the projects map holds it: identity, default branch, cached pull requests, its checkouts
     (on `pool`, a ThreadPoolExecutor, or a pool of its own), the branch map, stack and commands. Its git reads go
-    through the repository's GitReads; `fresh` (default: `refresh_prs`) reads them all from git again. `active`:
-    whether a process works in a folder (core.is_active)."""
+    through the repository's GitReads; `fresh` (default: `refresh_prs`) reads them all from git again. Whether a
+    process works in a worktree comes from the one scan of working folders (core.active_cwds), which build() runs
+    before any git command; run alone, the scan starts once the checkouts' git commands ended."""
     g = GitReads(main, fresh=refresh_prs if fresh is None else fresh)
-    active = active or is_active
     remote = g.out(main, "config", "--get", "remote.origin.url")
     pid, owner, name = project_identity(main, remote)
     has_remotes = bool(g.out(main, "remote"))
@@ -871,7 +870,7 @@ def inspect_repo(main: Path, with_prs=True, refresh_prs=False, pr_max_age=900, p
             wts.append({"path": str(p), "branch": w.get("branch"), "missing": True, "location": "missing"})
             continue
         wi = by_path[p]
-        wi.update(location=classify_location(p, main), locked=bool(w.get("locked")), active=active(p))
+        wi.update(location=classify_location(p, main), locked=bool(w.get("locked")), active=is_active(p))
         pr = pr_for_branch(pr_list, wi.get("branch"))
         wi["pr"] = {"number": pr["number"], "state": pr["state"], "updatedAt": pr.get("updatedAt"),
                     "title": pr.get("title")} if pr else None
@@ -942,27 +941,20 @@ def _main_active(main: Path, wts) -> bool:
 def build(with_prs=True, refresh_prs=False, with_sizes=False, refresh_sizes=False, pr_max_age=900) -> dict:
     """The projects map of this Mac. The repositories are inspected at once, INSPECT_WORKERS at a time, and their
     checkouts on a second pool of as many (a repository waits for its checkouts, never the other way round), in
-    their discover() order; the scan of every process's working folder (core.active_cwds) runs beside them. A
-    refresh of the pull requests or the sizes reads every git answer again (GitReads)."""
+    their discover() order. A refresh of the pull requests or the sizes reads every git answer again (GitReads)."""
+    core.active_cwds()  # first and alone: the scan sees every process's folder, and the map's own git must not be one
     projects = []
+    mains, plain, issues = discover()
     with ThreadPoolExecutor(max_workers=INSPECT_WORKERS) as checkouts, \
             ThreadPoolExecutor(max_workers=INSPECT_WORKERS) as repos:
-        cwds = checkouts.submit(core.active_cwds)
-
-        def active(p) -> bool:
-            cwds.result()  # one scan for every folder
-            return is_active(p)
-
-        mains, plain, issues = discover()
         jobs = [repos.submit(inspect_repo, m, with_prs=with_prs, refresh_prs=refresh_prs, pr_max_age=pr_max_age,
-                             pool=checkouts, active=active, fresh=refresh_prs or refresh_sizes) for m in mains]
+                             pool=checkouts, fresh=refresh_prs or refresh_sizes) for m in mains]
         for m, job in zip(mains, jobs):
             try:
                 pr = job.result()
             except Exception as e:  # one broken repo must not break the map
                 issues.append(("error", f"{tilde(m)}: {e}"))
                 continue
-            cwds.result()
             pr["main"]["active"] = _main_active(m, pr["worktrees"])
             projects.append(pr)
     _prune_reads(mains)
