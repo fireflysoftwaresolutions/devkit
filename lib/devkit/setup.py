@@ -110,7 +110,7 @@ def backup(path: Path, keep: int = 10):
     else:
         raise OSError(f"no free backup name for {path.name} in {d}")
     for _, _, o in copies()[:-keep]:
-        o.unlink()
+        o.unlink(missing_ok=True)  # another devkit process rotating the same file's copies may have removed it first
     return dest
 
 
@@ -941,8 +941,17 @@ def setup_handoff():
             if rc == 0:
                 core.git(HANDOFF, "fetch", "-q", "origin", timeout=120)
                 core.git(HANDOFF, "reset", "-q", "--soft", "origin/main")
-            core.git(HANDOFF, "add", "-A")
-            core.git(HANDOFF, "commit", "-q", "-m", "Initialise handoff repository")
+            from . import cli, work
+            # the handoff's one committer, as every dev sync: a team policy file no Mac could load and a file over the
+            # size a handoff file may have stay out, on this Mac
+            with work._repo_lock() as free:
+                if free:
+                    st = cli._push_state(HANDOFF)
+                    cli._commit_handoff(HANDOFF, st, quiet=False)
+                    cli._save_push_state(st)
+                else:
+                    fail("another devkit process kept the handoff repository busy, so nothing was committed; "
+                         "dev sync commits and pushes it")
             rc3, _, err = core.git(HANDOFF, "push", "-q", "-u", "origin", "main", timeout=120)
             done("initialised and pushed") if rc3 == 0 else fail(f"push failed: {err}")
     else:
@@ -1033,7 +1042,14 @@ def _fetch_source(src: dict) -> Path:
 
 
 def install_skills(quiet=False):
-    with quiet_mode(quiet):
+    """The skills step under policy.repair_lock: a repair, `dev install` and `dev ext` on this Mac copy and link the
+    skills one at a time (a repair, which holds the lock already, runs it without waiting for itself). When another
+    devkit process keeps the lock, it changes nothing and says so."""
+    from . import policy
+    with quiet_mode(quiet), policy.repair_lock() as held:
+        if not held:
+            fail(f"skills: {policy.repair_busy('the skills step')}")
+            return
         _install_skills()
 
 
@@ -1452,8 +1468,67 @@ def local_skills(home: Path) -> dict:
     return {d.name: d for d in sorted(root.iterdir()) if (d / "SKILL.md").exists()}
 
 
+_SKILLS_STAGING = ".skills-staging"  # beside the shared skills folder: where each skill copy is built, then renamed
+
+
+def _staged_skill(src: Path, name: str) -> Path:
+    """A copy of the skill folder `src`, built in a new private folder beside the shared skills folder (the same
+    volume, so a rename puts it in place): another devkit process that deletes, copies or pins the installed folder
+    meanwhile never touches it, and no session reads it half-built. -> <private folder>/<name>."""
+    import tempfile
+    root = SKILLS_SHARE.parent / _SKILLS_STAGING
+    root.mkdir(parents=True, exist_ok=True)
+    own = Path(tempfile.mkdtemp(prefix=f"{name}.", dir=root))
+    try:
+        shutil.copytree(src, own / name, symlinks=True)
+    except BaseException:
+        shutil.rmtree(own, ignore_errors=True)
+        raise
+    return own / name
+
+
+def _put_aside(out: Path, dest: Path) -> None:
+    """Rename what is at `out` to `dest` in a private folder; nothing when another process removed it first."""
+    try:
+        os.rename(out, dest)
+    except FileNotFoundError:
+        pass
+
+
+def _place_skill(new: Path, out: Path) -> None:
+    """Rename the finished copy `new` (_staged_skill) to the installed folder `out`. What is at `out` is first renamed
+    into the copy's private folder and removed with it, so the installed folder is never deleted or filled in place,
+    where another process may be reading, deleting or copying it. A folder another process puts at `out` in between
+    (a devkit copy that still copies in place) is moved aside the same way, a few times at most."""
+    import errno
+    own = new.parent
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        for n in range(5):
+            _put_aside(out, own / f"replaced-{n}")
+            try:
+                os.rename(new, out)
+                return
+            except OSError as e:
+                if e.errno not in (errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR, errno.EISDIR):
+                    raise
+        raise OSError(errno.EEXIST, "another process kept putting a folder in its place", str(out))
+    finally:
+        shutil.rmtree(own, ignore_errors=True)
+
+
+def _drop_skill(new: Path, out: Path) -> None:
+    """Remove the copy `new` and the installed folder `out`, for a skill that is not installed: `out` is renamed
+    into the copy's private folder first, so nothing is deleted in place."""
+    try:
+        _put_aside(out, new.parent / "replaced")
+    finally:
+        shutil.rmtree(new.parent, ignore_errors=True)
+
+
 def _install_skills():
     step("Skills (shared by Claude Code and Codex)")
+    shutil.rmtree(SKILLS_SHARE.parent / _SKILLS_STAGING, ignore_errors=True)  # what a stopped step left half-built
     from . import ext
     manifest = {"sources": ext.effective_skill_sources()}  # skills.json, then the dev ext overlay
     wanted = local_skills(DEVKIT_HOME)  # name -> directory to link
@@ -1488,12 +1563,10 @@ def _install_skills():
                 fail(f"{name!r} from {src['repo']}: not a folder name inside {tilde(SKILLS_SHARE)}, so it is skipped "
                      f"and nothing is deleted; rename the skill in skills.json, on a branch of the devkit checkout")
                 continue
-            if out.exists():
-                shutil.rmtree(out)
-            shutil.copytree(s, out, symlinks=True)
+            new = _staged_skill(s, name)  # copied and pinned where no other process writes, then renamed into place
             pinned = ""
             if pins:  # a pin that cannot hold installs nothing, as an invalid one does: the copy would run unpinned
-                found = pin_npx(out, pins)
+                found = pin_npx(new, pins)
                 pinned = "".join(f" pinned={pkg}@{ver}" for pkg, ver in pins.items())
                 missed = [pkg for pkg, n in found["replaced"].items() if not n]
                 for pkg in missed:
@@ -1504,10 +1577,11 @@ def _install_skills():
                     fail(f"{name}: calls left unpinned, so {name} is not installed: "
                          + "; ".join(found["unpinned"][:3]) + (" …" if len(found["unpinned"]) > 3 else ""))
                 if missed or found["unpinned"]:
-                    shutil.rmtree(out)
+                    _drop_skill(new, out)
                     continue
-            (out / ".devkit-source").write_text(f"{src['repo']}@{src['ref']} {rel} license={src.get('license')}"
+            (new / ".devkit-source").write_text(f"{src['repo']}@{src['ref']} {rel} license={src.get('license')}"
                                                 f"{pinned}\n")
+            _place_skill(new, out)
             if name == "impeccable":  # its launcher would download the engine at its first run, inside a session
                 install_impeccable_engine(out, src["repo"])
             wanted[name] = out
@@ -1516,6 +1590,14 @@ def _install_skills():
     pw = SKILLS_SHARE / "playwright-cli"  # installed by the packages step from `playwright-cli install --skills`
     if (pw / "SKILL.md").exists():
         wanted["playwright-cli"] = pw
+    held_back = set()  # skill folders Claude Code would load as a plugin: linked to no agent, and unlinked
+    for name, target in sorted(wanted.items()):
+        if os.path.lexists(Path(target) / ".claude-plugin"):  # it loads as <name>@skills-dir, past devkit's catalog
+            note(f"{tilde(target)} holds .claude-plugin/, so Claude Code would load it as the plugin "
+                 f"{name}@skills-dir with its own hooks and MCP servers: devkit does not link it")
+            del wanted[name]
+            only.pop(name, None)
+            held_back.add(str(target))
     managed_f = STATE / "skills-managed.json"
     previous = set(read_json(managed_f, []) or [])  # a list, or {name: [agents]} since 26.11.0
     for agent, home in (("claude", CLAUDE_HOME / "skills"), ("codex", AGENTS_HOME / "skills")):
@@ -1525,7 +1607,8 @@ def _install_skills():
         mine = {n: tg for n, tg in wanted.items() if agent in only.get(n, {"claude", "codex"})}
         for name in previous - set(mine):
             link = home / name
-            if link.is_symlink() and str(os.readlink(link)).startswith(str(SKILLS_SHARE)):
+            if link.is_symlink() and (str(os.readlink(link)).startswith(str(SKILLS_SHARE))
+                                      or str(os.readlink(link)) in held_back):
                 link.unlink()
         for name, target in mine.items():
             link = home / name

@@ -500,8 +500,9 @@ def _picture(store: Path, rec: dict) -> bytes:
         data = (store / "blobs" / f"{sha}.png").read_bytes()
     except OSError:
         from . import store as vstore  # store.py imports this module first, so it is imported when it is needed
-        raise CompareError(f"{vstore.not_here(rec, 'picture')}. Capture it here: dev visual capture --again {cid}") \
-            from None
+        # a new capture takes the page as it is now, so it never stands in for this one; verify needs no picture before
+        raise CompareError(f"{vstore.not_here(rec, 'picture')}, so nothing was compared. To check a finding's fix, dev "
+                           "visual verify VF-… captures the page again here and needs no picture before.") from None
     if hashlib.sha256(data).hexdigest() != sha:
         raise CompareError(f"The picture of {cid} in the store does not match its record (SHA-256 {sha[:12]}…). "
                            "Nothing was compared.")

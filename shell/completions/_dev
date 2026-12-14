@@ -2714,6 +2714,7 @@ _dev__visual() {
         'compare:Two captures of one recipe compared'
         'report:The audit'\''s report'
         'share:Copy the pictures a finding or audit uses into the handoff repository…'
+        'scrub:Name each Mac in older visual records by its machine id, never its…'
         'ls:The project'\''s audits, with open findings by severity'
       )
       _describe -t commands 'dev visual command' cmds && ret=0 ;;
@@ -2739,6 +2740,7 @@ _dev__visual() {
         (compare) _dev__visual__compare && ret=0 ;;
         (report) _dev__visual__report && ret=0 ;;
         (share) _dev__visual__share && ret=0 ;;
+        (scrub) _dev__visual__scrub && ret=0 ;;
         (ls) _dev__visual__ls && ret=0 ;;
       esac ;;
   esac
@@ -3495,6 +3497,14 @@ _dev__visual__share() {
     '(- *)'{-h,--help}'[show this help message and exit]' \
     '(--project -p)'{-p+,--project=}'[the project, owner/repo]:project: _dev_live projects -' \
     ':record: '
+}
+
+_dev__visual__scrub() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '(--project -p)'{-p+,--project=}'[the project, owner/repo]:project: _dev_live projects -' \
+    '--apply[write the records]' \
+    '--all[every project the handoff repository holds visual records of, instead…]'
 }
 
 _dev__visual__ls() {

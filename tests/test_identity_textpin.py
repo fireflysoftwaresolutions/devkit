@@ -2284,9 +2284,9 @@ class LedgerFolderTests(TextPinCase):
             got = real(p)
             return Counted(got) if p == pg.CALLS else got
         with mock.patch.object(identity, "_ROOT_MAX", 5), mock.patch.object(os, "scandir", scandir), \
-                mock.patch.object(identity, "_root_offset", lambda: 4, create=True):
+                mock.patch.object(identity, "_root_offset", lambda n: 4, create=True):
             identity.sweep_gone()
-        self.assertEqual(len(listed), 9)  # the names before its window's random start, then the window
+        self.assertEqual(len(listed), 9)  # at most twice its window less one
 
     # a session folder listed after 30 names flooded into the ledger's root is still swept, though the root's window
     # holds 20 names: each sweep's window starts at a random name, and one that runs past the listing's end wraps
@@ -2321,11 +2321,83 @@ class LedgerFolderTests(TextPinCase):
             return Last(got) if p == pg.CALLS else got
         offsets, left = iter([0, 5, 12]), []
         with mock.patch.object(identity, "_ROOT_MAX", 20), mock.patch.object(os, "scandir", scandir), \
-                mock.patch.object(identity, "_root_offset", lambda: next(offsets), create=True):
+                mock.patch.object(identity, "_root_offset", lambda n: next(offsets), create=True):
             for _ in range(3):
                 identity.sweep_gone()
                 left.append(os.path.lexists(flag))
         self.assertEqual(left, [True, True, False])
+
+    # in a ledger root flooded past what a sweep lists, the session folders listed first, in the middle and last are
+    # each swept by as many of the windows a sweep can draw: no folder waits thousands of sweeps for its turn
+    def test_a_flooded_roots_window_reaches_every_listed_folder_alike(self):
+        import random
+        sids = ("s-first", "s-middle", "s-last")
+        for sid in sids:
+            (pg.CALLS / sid).mkdir(parents=True)
+        for i in range(40):
+            (pg.CALLS / f".junk{i:03d}").write_text("")
+        junk = sorted(n for n in os.listdir(pg.CALLS) if n.startswith(".junk"))
+        order = ["s-first", *junk[:3], "s-middle", *junk[3:6], "s-last", *junk[6:]]  # listed 1st, 5th and 9th
+        real = os.scandir
+
+        class Ordered:
+            def __init__(self, it):
+                self.it = it
+
+            def __enter__(self):
+                self.it.__enter__()
+                return self
+
+            def __exit__(self, *a):
+                return self.it.__exit__(*a)
+
+            def __iter__(self):
+                by = {d.name: d for d in self.it}
+                return iter([by[n] for n in order])
+
+        def scandir(p=None):
+            got = real(p)
+            return Ordered(got) if p == pg.CALLS else got
+
+        def flags():
+            old = time.time() - 10 * identity.FLAG_GRACE_S
+            for sid in sids:
+                flag = identity.contest_path(sid, "toolu_q")
+                flag.write_text("")
+                os.utime(flag, (old, old))
+        drawn, reached = [], dict.fromkeys(sids, 0)
+        with mock.patch.object(identity, "_ROOT_MAX", 5), mock.patch.object(os, "scandir", scandir):
+            flags()
+            with mock.patch.object(random, "randrange", lambda n: drawn.append(n) or 0):
+                identity.sweep_gone()
+            for start in range(drawn[0]):  # every start the window's draw can give (the sweep's first draw)
+                flags()
+                draws = iter([start])
+                with mock.patch.object(random, "randrange", lambda n: next(draws, 0)):
+                    identity.sweep_gone()
+                for sid in sids:
+                    reached[sid] += not os.path.lexists(identity.contest_path(sid, "toolu_q"))
+        self.assertEqual(len(set(reached.values())), 1, reached)
+        self.assertGreater(reached["s-first"], 0)
+
+    # a reader of the session's background records that looks while a call's record is being written never takes it
+    # for an unreadable record and removes it: the record appears whole, or not at all
+    def test_a_background_record_read_while_it_is_written_is_kept(self):
+        (pg.CALLS / "s1").mkdir(parents=True)
+        now = time.time()
+        entry = json.loads(self.kept_record("s1", "toolu_k", now))
+        real, looked, busy = os.fdopen, [], []
+
+        def fdopen(fd, *a, **k):
+            if not busy:  # the writer holds its file open and has written nothing yet: a reader looks now
+                busy.append(fd)
+                looked.append(identity._kept_background("s1", now))
+            return real(fd, *a, **k)
+        with mock.patch.object(os, "fdopen", fdopen):
+            identity.keep_background(entry)
+        self.assertEqual(looked, [[]])
+        self.assertEqual([e.get("tool_use_id") for e in identity._kept_background("s1", now)], ["toolu_k"])
+        self.assertEqual([n for n in os.listdir(pg.CALLS / "s1") if n.endswith(".tmp")], [])
 
 
 if __name__ == "__main__":

@@ -1171,9 +1171,11 @@ setInterval(() => {}, 1000);
 
 
     def test_a_stopped_capture_leaves_a_process_whose_folder_only_starts_like_its_own(self):
-        # the capture's folder is found on a command line as a path, as noderun.stop finds it: a process of another
-        # run whose folder's name only starts with it keeps running. The driver starts that process through a shell
-        # that exits at once, so it is no child of the driver: noderun.stop also stops the driver's own children
+        # the capture's folder is found on a command line or in an environment as a path, as noderun.stop finds it: a
+        # process of another run whose folder's name only starts with it keeps running. The driver starts that
+        # process through a shell that exits at once, so it is no child of the driver (noderun.stop also stops the
+        # driver's own children), with the other run's TMPDIR, as that run would give it (a process that inherits
+        # this run's TMPDIR is this run's, and is stopped)
         driver = self.tmp / "driver.cjs"
         pids = self.tmp / "pids.json"
         driver.write_text(r"""
@@ -1185,7 +1187,8 @@ const browser = spawn(process.execPath, [...forever, '--user-data-dir=' + path.j
   { stdio: 'ignore', detached: true });
 spawn('/bin/sh', ['-c', '"$@" &', 'sh', process.execPath, '-e',
   "require('fs').writeFileSync(process.env.OTHER_UP, String(process.pid)); setInterval(() => {}, 1000)", '--',
-  '--user-data-dir=' + process.env.TMPDIR + '-other/profile'], { stdio: 'ignore', detached: true });
+  '--user-data-dir=' + process.env.TMPDIR + '-other/profile'],
+  { stdio: 'ignore', detached: true, env: { ...process.env, TMPDIR: process.env.TMPDIR + '-other' } });
 fs.writeFileSync(process.env.PIDS_FILE, JSON.stringify([browser.pid]));
 setInterval(() => {}, 1000);
 """)

@@ -33,11 +33,11 @@
     },
     {
       "repo": "GoogleChrome/modern-web-guidance",
-      "ref": "64a6d708f5a43f2cd3fde5d4d7db3905ba1bdf65",
+      "ref": "583b65a74d801452949eee62242c1e432b804b1e",
       "license": "Apache-2.0",
-      "why": "The Chrome team's web platform guidance (tag v1.0.1): modern HTML, CSS and JavaScript, Core Web Vitals, accessibility, security and browser support; its searches run the npm package (SLSA provenance) pinned below instead of @latest, and its guides are in the skill folder",
+      "why": "The Chrome team's web platform guidance (tag v1.0.4): modern HTML, CSS and JavaScript, Core Web Vitals, accessibility, security and browser support; its searches run the npm package (SLSA provenance) pinned below instead of @latest, and its guides are in the skill folder",
       "pin_npx": {
-        "modern-web-guidance": "1.0.1"
+        "modern-web-guidance": "1.0.4"
       },
       "skills": {
         "modern-web-guidance": "skills/modern-web-guidance"
@@ -45,7 +45,7 @@
     },
     {
       "repo": "mattpocock/skills",
-      "ref": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+      "ref": "dc4eb4d7e5e8c7a6720fb10d7823984ad11b49bf",
       "license": "MIT",
       "why": "Design vocabulary: alignment interviews, domain models, deep modules, architecture reviews",
       "skills": {
@@ -81,7 +81,7 @@
     },
     {
       "repo": "vercel-labs/agent-skills",
-      "ref": "1a2c79d4e6c4a2283dc2c614b6538cbe1ed5ca62",
+      "ref": "18e8440f8e9eebe072fe1617bf19af957e942a97",
       "license": "MIT (SKILL.md frontmatter)",
       "why": "React and Next.js performance and composition patterns",
       "skills": {
@@ -91,7 +91,7 @@
     },
     {
       "repo": "angular/skills",
-      "ref": "aa7775d9679246b690045c0a2bf4fca0b35e4939",
+      "ref": "dc7f943cf55ccc7bb8bf8abe88ca0ecd2a53afde",
       "license": "MIT (SKILL.md frontmatter, Google LLC)",
       "why": "Angular code, architecture and new applications, from the Angular team",
       "skills": {
@@ -154,9 +154,9 @@
     },
     {
       "repo": "android/skills",
-      "ref": "c72942584fff970dac86ced78b367fce0c441e52",
+      "ref": "be1f7881aa19e20341208930ef7527eaca102d83",
       "license": "Apache-2.0 (LICENSE.txt, Google LLC)",
-      "why": "Google's Android skills (tag v1.0.23): permissions and IPC security, Jetpack Compose performance",
+      "why": "Google's Android skills (tag v1.0.27): permissions and IPC security, Jetpack Compose performance",
       "skills": {
         "android-permissions-security": "security/android-permissions-security",
         "jetpack-compose-performance": "jetpack-compose/jetpack-compose-performance"
@@ -185,7 +185,7 @@
     },
     {
       "repo": "dash0hq/agent-skills",
-      "ref": "120c2a9f0bfd143ee9ccd911b95626ece33c37fe",
+      "ref": "de1f0ab9f4ede91af782afa5a4aeba337c08af89",
       "license": "Apache-2.0",
       "why": "OpenTelemetry instrumentation and semantic conventions",
       "skills": {
@@ -228,7 +228,7 @@
     },
     {
       "repo": "dash0hq/agent-skills",
-      "ref": "120c2a9f0bfd143ee9ccd911b95626ece33c37fe",
+      "ref": "de1f0ab9f4ede91af782afa5a4aeba337c08af89",
       "license": "Apache-2.0",
       "why": "The OpenTelemetry Collector",
       "group": "observability",

@@ -538,7 +538,8 @@ def _arith_words(line: str) -> str:
 
 
 def split_commands(cmd: str, ops: bool = False, newline: str = ";", inputs: list | None = None,
-                   stripped: bool = False, heredocs: list | None = None, modes: list | None = None):
+                   stripped: bool = False, heredocs: list | None = None, modes: list | None = None,
+                   depths: list | None = None):
     """-> list of (argv, redirect_targets). None when the command cannot be tokenised. With `ops`, each entry is
     (argv, redirect_targets, the operator after the segment ('|', '&&', ';', … or ''), its here-strings (<<< …)).
     `newline`: the operator a newline outside quotes becomes (`&` for tmux_list_refusal only). `inputs`: a list that
@@ -546,7 +547,10 @@ def split_commands(cmd: str, ops: bool = False, newline: str = ";", inputs: list
     already without its heredoc bodies (strip_heredocs); stripping it again would read the line after a `<<EOF` as
     a body and hide it. `heredocs`: a list that gets, for each segment, whether a heredoc is its input. `modes`: a
     list that gets, for each segment, how each of its redirect targets is opened, in order: "truncate" (`>`, `&>`),
-    "append" (`>>`, `&>>`) or "overwrite" (`<>`, which keeps what it does not write over)."""
+    "append" (`>>`, `&>>`) or "overwrite" (`<>`, which keeps what it does not write over). `depths`: a list that
+    gets, for each segment, how many subshells deep it starts (`$(…)`, `<(…)`, `>(…)` and `( … )`; a brace group, a
+    case arm and `$((…))` are no subshell), so a caller can keep the variables and the folder a subshell sets in it.
+    None of these lists changes the segments."""
     try:
         line = _arith_words(_newlines_to_semicolons(cmd if stripped else strip_heredocs(cmd), newline))
         lex = shlex.shlex(line, posix=True, punctuation_chars=_PUNCT)
@@ -568,6 +572,7 @@ def split_commands(cmd: str, ops: bool = False, newline: str = ";", inputs: list
     # and never runs; skip: the index of the `)` that ends the pattern being passed over
     bare = _bare_tokens(line, tokens) if "case" in tokens else None
     skip = -1
+    depth = 0  # the subshells the segment being read started in (`depths`)
     for k, t in enumerate(tokens):
         ended = None
         if k < skip:
@@ -603,8 +608,12 @@ def split_commands(cmd: str, ops: bool = False, newline: str = ";", inputs: list
                     heredocs.append(hd)
                 if modes is not None:
                     modes.append(opened)
+                if depths is not None:
+                    depths.append(depth)
             argv, redirs, here, ins, hd, opened = [], [], [], [], False, []
             into = [*ended, False] if ended else None
+            if depths is not None:  # where the next segment starts
+                depth = sum(1 for f in frames if f[0] in ("subst", "proc", "group"))
             continue
         if t and (set(t) <= set("<>") or t == ">|"):  # `>|` truncates like `>`, even where noclobber is set
             herestr = t == "<<<"
@@ -649,6 +658,8 @@ def split_commands(cmd: str, ops: bool = False, newline: str = ";", inputs: list
             heredocs.append(hd)
         if modes is not None:
             modes.append(opened)
+        if depths is not None:
+            depths.append(depth)
     return segs
 
 

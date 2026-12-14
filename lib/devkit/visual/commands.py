@@ -620,6 +620,35 @@ def cmd_share(a):
                  f"{a.record} names who shared them"))
 
 
+@_refusing
+def cmd_scrub(a):
+    """dev visual scrub: each Mac in older visual records named by its machine id, never by its hostname; a dry run
+    unless --apply."""
+    if a.all and getattr(a, "project", None):
+        raise store.VisualError("Give a project (-p) or --all, not both.")
+    projects = store.visual_projects() if a.all else [_project(a)]
+    with _reading():
+        out = store.scrub_hosts(projects, apply=a.apply)
+    for project in projects:
+        n = out["projects"][project]
+        if not n["records"]:
+            print(f"{ui.OK} {project}: no record names a Mac by its hostname")
+            continue
+        verb = "named" if out["applied"] else ("names" if n["records"] == 1 else "name")
+        line = (f"{project}: {_count(n['records'], 'record')} {verb} a Mac by its hostname → this Mac ({out['mac']}): "
+                f"{n['this Mac']} · the Mac of its session: {n['session']} · no Mac: {n['none']}")
+        print(f"{ui.OK} {line}" if out["applied"] else f"▸ {line}")
+    if out["busy"]:
+        ui.warn(f"{_count(len(out['busy']), 'record')} ({', '.join(out['busy'])}) changed meanwhile in another devkit "
+                "command and kept its hostname. Run this again when that command ends.")
+    if not out["applied"] and out["records"]:
+        where = "--all" if a.all else f"-p {projects[0]}"
+        print(f"Nothing was written. Write it: dev visual scrub --apply {where}")
+    elif out["applied"] and out["records"]:
+        print(ui.dim("  The handoff repository syncs the records; their history in git still holds the old text."))
+    return 1 if out["busy"] else 0
+
+
 # --------------------------------------------------------------------------- the map
 
 def _by_why(a) -> dict:
@@ -1099,6 +1128,11 @@ def register(add):
     p.add_argument("--open", action="store_true", help="open the HTML report")
     p = cmd(sub, "share", cmd_share, "Copy the pictures a finding or audit uses into the handoff repository as WebP")
     p.add_argument("record", help="VF-… or VA-…")
+    p = cmd(sub, "scrub", cmd_scrub, "Name each Mac in older visual records by its machine id, never its "
+                                     "hostname; a dry run unless --apply")
+    p.add_argument("--apply", action="store_true", help="write the records (default: say what would change)")
+    p.add_argument("--all", action="store_true", help="every project the handoff repository holds visual records "
+                                                      "of, instead of one")
     p = cmd(sub, "ls", cmd_ls, "The project's audits, with open findings by severity")
     p.add_argument("--json", action="store_true", help="the audits as JSON")
     return top

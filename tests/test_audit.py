@@ -1977,7 +1977,9 @@ class RetentionTests(AuditCase):
         core.CFG["audit"]["retention"]["local_months"] = 1
         self.months(["2026-05", "2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"])
         out = audit.prune(now=NOV6)
-        self.assertEqual(sorted(f.stem for f in audit.AUDIT.glob("*.jsonl")),
+        # prune plans from `now`, but its own audit.prune record is written at the real time, into the real month's
+        # file: compare only the months up to the simulated one, so the test holds in any month after November 2026
+        self.assertEqual(sorted(f.stem for f in audit.AUDIT.glob("*.jsonl") if f.stem <= "2026-11"),
                          ["2026-08", "2026-09", "2026-10", "2026-11"])
         self.assertEqual(out["removed"], ["2026-05", "2026-06", "2026-07"])
         rec = audit.query(action="audit.prune")[-1]

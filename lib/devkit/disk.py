@@ -228,24 +228,63 @@ def colima_profiles() -> list:
     return _json_lines(out) if rc == 0 else []
 
 
+def colima_instance(profile: str) -> str:
+    """The name of a Colima profile's virtual machine, its folders under `_lima` and its Docker context: colima for
+    the default profile, colima-<profile> for the others."""
+    return "colima" if profile in ("", "default") else f"colima-{profile}"
+
+
+def _profile_paths(ch: Path, name: str) -> list:
+    """A profile's own files in Colima's home: its virtual machine (the system disk), its data disk (Docker's images,
+    containers and volumes; Colima 0.7 and later keep it apart) and its settings."""
+    inst = colima_instance(name)
+    return [ch / "_lima" / inst, ch / "_lima" / "_disks" / inst, ch / name]
+
+
+def _vm_used_kb(name: str):
+    """KB in use inside a running profile's virtual machine (`df` of Docker's disk and the system disk), or None
+    when devkit cannot look inside."""
+    rc, out, _ = core.sh(["colima", "ssh", "-p", name, "--", "df", "-k", "/var/lib/docker", "/"], timeout=30)
+    used, seen = None, set()
+    for ln in out.splitlines()[1:] if rc == 0 else []:
+        parts = ln.split()
+        if len(parts) >= 3 and parts[2].isdigit() and parts[0] not in seen:
+            seen.add(parts[0])
+            used = (used or 0) + int(parts[2])
+    return used
+
+
+def docker_profile(running: list):
+    """The running Colima profile the docker command talks to: the only one running, else the one DOCKER_HOST
+    points at, else the one of Docker's current context; None when none of them says."""
+    if len(running) < 2:
+        return running[0] if running else None
+    host = os.environ.get("DOCKER_HOST") or ""
+    if host:
+        return next((n for n in running if host.rstrip("/").endswith(f"/{n}/docker.sock")), None)
+    ctx = core.sh(["docker", "context", "show"], timeout=10)[1].strip()
+    return next((n for n in running if colima_instance(n) == ctx), None)
+
+
 def colima_info(home=None):
-    """Colima's disk on the Mac and inside its virtual machine, or None when Colima is not set up."""
+    """Colima's disk on the Mac, each profile's own share of it, and what each running profile's virtual machine
+    uses inside, or None when Colima is not set up. A stopped profile is not looked inside."""
     ch = colima_home(home)
     if not core.have("colima") or not ch.exists():
         return None
-    profiles = colima_profiles()
-    running = [str(p.get("name") or "default") for p in profiles if str(p.get("status", "")).lower() == "running"]
-    used, seen = None, set()
-    for name in running:
-        rc, out, _ = core.sh(["colima", "ssh", "-p", name, "--", "df", "-k", "/var/lib/docker", "/"], timeout=30)
-        for ln in out.splitlines()[1:] if rc == 0 else []:
-            parts = ln.split()
-            if len(parts) >= 3 and parts[2].isdigit() and (name, parts[0]) not in seen:
-                seen.add((name, parts[0]))
-                used = (used or 0) + int(parts[2])
-    return {"home": str(ch), "on_mac_kb": core.du_kb(ch, timeout=120) or 0,
-            "logical_kb": sum(int(p.get("disk") or 0) for p in profiles) // 1024,
-            "profiles": [str(p.get("name") or "default") for p in profiles], "running": running, "vm_used_kb": used}
+    listed = [(str(p.get("name") or "default"), str(p.get("status") or "unknown").lower(), int(p.get("disk") or 0))
+              for p in colima_profiles()]
+    paths = {name: [str(x) for x in _profile_paths(ch, name) if x.exists()] for name, _, _ in listed}
+    sizes = du_many([x for xs in paths.values() for x in xs], timeout=300)
+    profiles = [{"name": name, "status": status, "on_mac_kb": sum(sizes.get(x, 0) for x in paths[name]),
+                 "logical_kb": disk_bytes // 1024, "vm_used_kb": _vm_used_kb(name) if status == "running" else None}
+                for name, status, disk_bytes in listed]
+    running = [p["name"] for p in profiles if p["status"] == "running"]
+    used = [p["vm_used_kb"] for p in profiles if p["vm_used_kb"] is not None]
+    return {"home": str(ch), "measured": time.time(), "on_mac_kb": core.du_kb(ch, timeout=120) or 0,
+            "logical_kb": sum(p["logical_kb"] for p in profiles), "profiles": [p["name"] for p in profiles],
+            "running": running, "vm_used_kb": sum(used) if used else None, "by_profile": profiles,
+            "docker_profile": docker_profile(running)}
 
 
 def docker_info():
@@ -465,15 +504,37 @@ def _project_items(p: dict) -> list:
     return items
 
 
+def profile_returnable_kb(p: dict, colima: dict, docker: dict):
+    """Space freed inside a running profile's virtual machine that macOS has not got back: that profile's own disk
+    on the Mac minus what its virtual machine uses (or, for the profile Docker talks to when devkit cannot look
+    inside, minus what Docker reports). None for a stopped profile: its disk holds its own containers, images and
+    volumes, not free space."""
+    if p.get("status") != "running":
+        return None
+    used = p.get("vm_used_kb")
+    if used is None and p.get("name") == colima.get("docker_profile") and (docker or {}).get("reachable"):
+        used = docker.get("total_kb")
+    return None if used is None else max(0, (p.get("on_mac_kb") or 0) - used)
+
+
 def returnable_kb(colima: dict, docker: dict) -> int:
-    """Space freed inside Colima's virtual machine that macOS has not got back: the disk on the Mac minus what the
-    virtual machine uses (or, when devkit cannot look inside it, minus what Docker reports)."""
+    """The space every running profile can return to macOS (the trim), in all."""
     if not colima:
         return 0
-    used = colima.get("vm_used_kb")
-    if used is None:
-        used = (docker or {}).get("total_kb") or 0
-    return max(0, (colima.get("on_mac_kb") or 0) - used)
+    return sum(profile_returnable_kb(p, colima, docker) or 0 for p in colima.get("by_profile") or [])
+
+
+def settle_colima(colima: dict, docker: dict):
+    """Each profile's space to return, or why it was not measured, then the sum: once Docker is measured too."""
+    for p in colima.get("by_profile") or []:
+        p["returnable_kb"] = profile_returnable_kb(p, colima, docker)
+        p["not_measured"] = None if p["returnable_kb"] is not None else \
+            p["status"] if p["status"] != "running" else "devkit could not look inside"
+    colima["returnable_kb"] = returnable_kb(colima, docker)
+
+
+def _names(names: list) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def plan(report: dict) -> list:
@@ -483,14 +544,28 @@ def plan(report: dict) -> list:
     for p in report.get("projects") or []:
         items += _project_items(p)
     col, dock = report.get("colima"), report.get("docker") or {}
-    if col:
-        ret = col.get("returnable_kb") or 0
-        running = bool(col.get("running"))
-        items.append({"key": "trim", "kind": "trim", "kb": ret, "what": "Return Colima's free space to macOS",
-                      "safety": "safe" if running else "check first",
-                      "risk": "Deletes nothing; Docker keeps running." if running
-                      else "Colima is not running. Start it first: dev docker up", "runs": "dev docker trim",
-                      "project": None, "targets": [{"path": col["home"], "kb": ret}]})
+    profiles = (col or {}).get("by_profile") or []
+    returning = [p for p in profiles if p.get("returnable_kb") is not None]
+    if returning:
+        names = [p["name"] for p in returning]
+        where = "" if len(profiles) == 1 else \
+            f" in Colima's {names[0]} profile" if len(names) == 1 else f" in Colima's {_names(names)} profiles"
+        items.append({"key": "trim", "kind": "trim", "kb": col.get("returnable_kb") or 0,
+                      "what": f"Return the free space{where} to macOS" if where else
+                      "Return Colima's free space to macOS", "safety": "safe",
+                      "risk": "Deletes nothing; Docker keeps running.", "runs": "dev docker trim", "project": None,
+                      "targets": [{"path": col["home"], "profile": p["name"], "kb": p["returnable_kb"]}
+                                  for p in returning]})
+    for p in profiles:  # the default profile is the one dev docker up starts: it is never offered for deletion
+        if p["status"] != "running" and p["name"] != "default":
+            inst = colima_instance(p["name"])
+            items.append({"key": f"profile:{p['name']}", "kind": "profile", "kb": p["on_mac_kb"],
+                          "what": f"Colima profile {p['name']}, {p['status']}", "safety": "check first",
+                          "risk": "Deleting it removes its virtual machine and every container, image and volume in "
+                                  f"it, for good. To look first: colima start -p {p['name']}, then docker --context "
+                                  f"{inst} ps -a and docker --context {inst} volume ls.",
+                          "runs": None, "manual": f"colima delete -p {p['name']} --data", "project": None,
+                          "targets": [{"path": col["home"], "profile": p["name"], "kb": p["on_mac_kb"]}]})
     if dock.get("reachable"):
         unused = [im for im in dock.get("images") or [] if not im["in_use"]]
         kb = sum(im["kb"] for im in unused)
@@ -528,7 +603,7 @@ def measure(reg: dict, home=None, tmp=None, now=None) -> dict:
         agents = ex.submit(agent_data, home, tmp)
         (projs, away), col, dock, data = projects.result(), colima.result(), docker.result(), agents.result()
     if col:
-        col["returnable_kb"] = returnable_kb(col, dock)
+        settle_colima(col, dock)
     report = {"version": 1, "measured": now or time.time(), "projects": projs, "portfolio_only": away,
               "colima": col, "docker": dock, "agent_data": data, "freed": {}}
     report["plan"] = plan(report)
@@ -544,8 +619,13 @@ def save(report: dict):
 
 
 def load():
+    """The saved report, or None. A report saved before Colima was measured profile by profile counts as missing,
+    so it is measured again rather than shown with one profile's numbers for all of them."""
     rep = core.read_json(cache_file(), None)
-    return rep if isinstance(rep, dict) and rep.get("version") == 1 and "plan" in rep else None
+    if not (isinstance(rep, dict) and rep.get("version") == 1 and "plan" in rep):
+        return None
+    col = rep.get("colima")
+    return None if isinstance(col, dict) and "by_profile" not in col else rep
 
 
 def measure_now(refresh_prs: bool = False) -> dict:
@@ -734,26 +814,70 @@ def _with_folders(lines: list, c: dict, small: bool, indent: int, cols: int) -> 
     return lines + [ui.dim(x) for x in ui.para(ft, cols, indent=indent)]
 
 
-def _colima_lines(rep: dict, cols: int, plan_n: dict) -> list:
+def _profile_state(p: dict) -> str:
+    """A profile's row: its status, how big its disk can grow, and what devkit measured inside it."""
+    s = p["status"] + (f", can grow to {_approx(p['logical_kb'])}" if p.get("logical_kb") else "")
+    if p.get("returnable_kb") is None:
+        return s + f" · not measured: {p.get('not_measured') or p['status']}"
+    if p.get("vm_used_kb") is not None:
+        s += f" · {ui.size_text(p['vm_used_kb'])} used inside"
+    return s + f" · {ui.size_text(p['returnable_kb'])} to return to macOS"
+
+
+def _items_text(ns: list) -> str:
+    return f"plan item {ns[0]}" if len(ns) == 1 else f"plan items {_names([str(n) for n in ns])}"
+
+
+def _colima_lines(rep: dict, cols: int, plan_n: dict, now=None) -> list:
+    """Colima's section. `plan_n`: the number of each plan item the plan shows, by key; a freed item is not in it."""
     col, dock = rep.get("colima"), rep.get("docker") or {}
     if not col:
         return []
+    profiles = col.get("by_profile") or []
+    by_name = {p["name"]: p for p in profiles}
     out = ["", ui.rule_title(f"Colima, the program that runs Docker · {ui.size_text(col['on_mac_kb'])}", cols)]
-    text = "Colima keeps Docker in a small Linux virtual machine. Its disk is one file"
-    text += (f" that can grow to {_approx(col['logical_kb'])}; today it takes {ui.size_text(col['on_mac_kb'])} on "
-             f"your Mac." if col.get("logical_kb") else f"; today it takes {ui.size_text(col['on_mac_kb'])} on your Mac.")
+    if len(profiles) > 1:
+        text = (f"Colima keeps Docker in small Linux virtual machines, one for each of its {len(profiles)} profiles. "
+                f"Each profile's disk is a file that grows up to its own limit; together they take "
+                f"{ui.size_text(col['on_mac_kb'])} on your Mac.")
+    else:
+        text = "Colima keeps Docker in a small Linux virtual machine. Its disk is one file"
+        text += (f" that can grow to {_approx(col['logical_kb'])}; today it takes {ui.size_text(col['on_mac_kb'])} "
+                 f"on your Mac." if col.get("logical_kb") else
+                 f"; today it takes {ui.size_text(col['on_mac_kb'])} on your Mac.")
+    rel = ui.rel_time(col.get("measured") or rep.get("measured"), now)
+    if rel != "now":
+        text += f" Measured {rel}: dev du --refresh measures every profile and Docker again."
     out += ui.para(text, cols)
+    if len(profiles) > 1:
+        for p in profiles:
+            out += _row(p["name"], p["on_mac_kb"], _profile_state(p), cols, indent=4)
+    stopped = [p for p in profiles if p["status"] != "running"]
+    deletable = sorted(plan_n[k] for k in (f"profile:{p['name']}" for p in stopped) if k in plan_n)
+    stopped_text = ""
+    if stopped and len(profiles) > 1:
+        stopped_text = (("Stopped profiles were not" if len(stopped) > 1 else
+                         f"The {stopped[0]['name']} profile was not") +
+                        " measured inside: a stopped profile's disk holds its own containers, images and volumes, "
+                        "not free space.")
+        if deletable:
+            stopped_text += f" If you no longer need one, deleting it frees its disk ({_items_text(deletable)})."
     if not col.get("running"):
-        out += ui.para("Colima is not running, so devkit can't look inside it. Start it to measure:", cols)
+        out += ui.para(("No Colima profile is running, so devkit can't look inside any of them." if len(profiles) > 1
+                        else "Colima is not running, so devkit can't look inside it.") + " Start it to measure:", cols)
         out.append("  " + _cmd("dev docker up"))
-        return out
+        return out + (ui.para(stopped_text, cols) if stopped_text else [])
     lines = []
     if dock.get("reachable"):
         df = dock.get("df") or {}
         imgs = dock.get("images") or []
         busy = sum(1 for im in imgs if im["in_use"])
-        only = " only" if dock["total_kb"] < col["on_mac_kb"] / 2 else ""
-        s = f"Docker holds{only} {ui.size_text(dock['total_kb'])} in it: {_plural(len(imgs), 'image')}"
+        own = by_name.get(col.get("docker_profile") or "") or {}
+        only = " only" if dock["total_kb"] < (own.get("on_mac_kb") or col["on_mac_kb"]) / 2 else ""
+        who = "Docker" if len(profiles) < 2 else f"Docker in the {own['name']} profile" if own else \
+            "Docker, in the profile the docker command talks to,"
+        s = f"{who} holds{only} {ui.size_text(dock['total_kb'])}" + (" in it" if len(profiles) < 2 else "") + \
+            f": {_plural(len(imgs), 'image')}"
         s += ", none in use" if imgs and not busy else f", {busy} in use" if imgs else ""
         empty = [w for k, w in (("containers", "containers"), ("volumes", "volumes"), ("build_cache", "build cache"))
                  if not (df.get(k) or {}).get("count") and not (df.get(k) or {}).get("kb")]
@@ -769,10 +893,22 @@ def _colima_lines(rep: dict, cols: int, plan_n: dict) -> list:
         if vol.get("count"):
             lines.append(f"Volumes hold your containers' data ({ui.size_text(vol['kb'])}); devkit never deletes them.")
     ret = col.get("returnable_kb") or 0
-    if ret >= MIN_ITEM_KB or col["on_mac_kb"] > (dock.get("total_kb") or 0) + 2 * 1024 * 1024:  # Sati: over 2 GB
-        n = plan_n.get("trim")
-        lines.append(f"About {_approx(ret)} more is space Docker already freed in the virtual machine, which macOS "
-                     f"has not got back. Returning it deletes nothing" + (f" (plan item {n})." if n else "."))
+    returning = [p["name"] for p in profiles if p.get("returnable_kb")]
+    if ret >= MIN_ITEM_KB:
+        where = "" if len(profiles) < 2 else f" in the {returning[0]} profile" if len(returning) == 1 else \
+            f" in the {_names(returning)} profiles"
+        s = (f"About {_approx(ret)} more{where} is space Docker already freed in the virtual machine, which macOS "
+             f"has not got back. ")
+        trim = next((i for i in rep.get("plan") or [] if i["key"] == "trim"), None)
+        done = trim and (rep.get("freed") or {}).get(str(trim["n"]))
+        if done:
+            s += (f"dev free ran the trim after this measurement and macOS got back {ui.size_text(done.get('kb'))}: "
+                  f"dev du --refresh measures again.")
+        else:
+            s += "Returning it deletes nothing" + (f" ({_items_text([plan_n['trim']])})." if "trim" in plan_n else ".")
+        lines.append(s)
+    if stopped_text:
+        lines.append(stopped_text)
     out += ui.para(" ".join(lines), cols) if lines else []
     out += _image_lines(dock.get("images") or [], cols)
     return out
@@ -846,8 +982,9 @@ def _plan_lines(rep: dict, cols: int, only=None) -> list:
         safety = ui.green(i["safety"]) if i["safety"] == "safe" else ui.amber(i["safety"])
         out.append(f"  {str(i['n']):<3}{ui.size_text(i['kb']):<9}" + what[0].ljust(s_col - 14) + safety)
         out += [lead + x for x in what[1:]]
-        cmd = f"dev free {i['n']}"
-        runs = f"(runs {i['runs']})" if i.get("runs") else ""
+        cmd = i.get("manual") or f"dev free {i['n']}"
+        runs = "(run it yourself; dev free never does)" if i.get("manual") else \
+            f"(runs {i['runs']})" if i.get("runs") else ""
         risk = ui.wrap(i["risk"][:1].upper() + i["risk"][1:], w - 14 - 1)
         tail = _cmd(cmd) + ("  " + ui.dim(runs) if runs else "")
         tail_len = len(cmd) + (2 + len(runs) if runs else 0)
@@ -901,7 +1038,7 @@ def render(rep: dict, cols: int = None, now=None, project: str = None, plan_only
     now = now or time.time()
     if plan_only:
         return _plan_lines(rep, cols) + [""]
-    plan_n = {i["kind"]: i["n"] for i in rep.get("plan") or []}
+    plan_n = {i["key"]: i["n"] for i in rep.get("plan") or [] if str(i["n"]) not in (rep.get("freed") or {})}
     projects = rep.get("projects") or []
     if project is not None:
         p = next((x for x in projects if x["alias"] == project), None)
@@ -911,7 +1048,7 @@ def render(rep: dict, cols: int = None, now=None, project: str = None, plan_only
         out += _project_lines(p, cols, now)
     if not projects:
         out += ["", "  No projects on this Mac yet. Get one:", ui.command("dev clone <name>", 4)]
-    out += _colima_lines(rep, cols, plan_n) + _agent_lines(rep, cols) + _plan_lines(rep, cols)
+    out += _colima_lines(rep, cols, plan_n, now) + _agent_lines(rep, cols) + _plan_lines(rep, cols)
     away = rep.get("portfolio_only") or 0
     if away:
         out += ["", f"  {_plural(away, 'more project')} in your portfolio {'is' if away == 1 else 'are'} not on this "
@@ -1180,6 +1317,14 @@ def free(numbers, safe_all: bool = False, yes: bool = False, ask=None, cols: int
         print(f"  {ui.glyph('none')} Nothing to free: {'those items were' if len(wanted) != 1 else 'that item was'} "
               f"freed already. Measure again: dev du --refresh")
         return 0
+    manual = [i for i in chosen if i.get("manual")]
+    for it in manual:  # a Colima profile: only the developer deletes it, with its own command
+        print("\n".join(ui.para(f"Not freed: {it['what']}. devkit never deletes a Colima profile, because its "
+                                f"containers, images and volumes go with it. If you no longer need it, run it "
+                                f"yourself: {it['manual']}", cols, first=f"  {ui.red(ui.glyph('fail'))} {it['n']}  ")))
+    chosen = [i for i in chosen if not i.get("manual")]
+    if not chosen:
+        return 1
     print("\n" + ui.rule_title("What dev free deletes", cols))
     for it in chosen:
         print("\n".join(_describe(it)))
@@ -1225,7 +1370,7 @@ def free(numbers, safe_all: bool = False, yes: bool = False, ask=None, cols: int
     if len(results) > 1:
         print(f"  Freed {ui.size_text(total)} in all.")
     save(rep)
-    return 1 if failed else 0
+    return 1 if failed or manual else 0
 
 
 def cmd_free(a) -> int:

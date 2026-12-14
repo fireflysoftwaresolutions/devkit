@@ -805,28 +805,26 @@ def sweep_gone(now: float | None = None) -> int:
     (_end_call, "session-gone"), so a state change that ran under it is audited (calls.text-use-without-result); a
     call past its time ends there as expired (progress.open_calls). A call whose agent pid another process took since
     waits for its time. Then the contest flags the ended calls left behind go (_sweep_flags). The work is bounded by
-    the names listed, not the entries read: in the ledger's root, a window of _ROOT_MAX names that starts at a random
-    one among the first _ROOT_MAX (_root_offset), so at most 2 * _ROOT_MAX - 1 names are listed there and no session
-    folder among them is always past the cap; and at most _LIST_MAX across the session folders, each name listed
-    taking one, dot-files and names that are no ledger entry too; the rest waits for the next sweep. Run at every
-    session start and by `dev sync`. -> the calls it ended"""
+    the names listed, not the entries read: in the ledger's root, at most 2 * _ROOT_MAX - 1 names are listed, and a
+    window of _ROOT_MAX of them, a run that starts at a random one and goes round the listing's end (_root_offset),
+    is swept, so each listed session folder is in as many of the windows a sweep can draw as any other; and at most
+    _LIST_MAX across the session folders, each name listed taking one, dot-files and names that are no ledger entry
+    too; the rest waits for the next sweep. Run at every session start and by `dev sync`. -> the calls it ended"""
     from . import progress
     reads = [_LIST_MAX]  # the names a sweep lists in the session folders (every name, dot-files too), shared by all
-    skip = _root_offset()
-    head, sids, listed = [], [], 0
+    folders, listed = [], 0
     try:  # a session folder that is a link is never one: nothing it points to is read or removed
         with os.scandir(progress.CALLS) as found:  # the root's names take none of `reads`: they have their own cap
             for d in found:
                 if d.is_dir(follow_symlinks=False) and not d.name.startswith("."):
-                    (head if listed < skip else sids).append((listed, d.name))
+                    folders.append((listed, d.name))
                 listed += 1
-                if listed >= skip + _ROOT_MAX:
+                if listed >= 2 * _ROOT_MAX - 1:
                     break
     except OSError:
         return 0
-    # a listing that ends before its window is full wraps round: the window takes the names it skipped at its start
-    wrap = skip + _ROOT_MAX - listed
-    sids = sorted([name for _, name in sids] + [name for i, name in head if i < wrap])
+    skip = _root_offset(listed) if listed > _ROOT_MAX else 0
+    sids = sorted(name for i, name in folders if (i - skip) % max(listed, 1) < _ROOT_MAX)
     if sids:  # each sweep starts at another folder, so one flooded folder never starves the ones after it
         at = _sweep_start(len(sids)) % len(sids)
         sids = sids[at:] + sids[:at]
@@ -844,11 +842,10 @@ def sweep_gone(now: float | None = None) -> int:
     return n
 
 
-def _root_offset() -> int:
-    """Where a sweep's window of the ledger root's names starts (sweep_gone): a random name among the first
-    _ROOT_MAX listed."""
+def _root_offset(n: int) -> int:
+    """Where a sweep's window of the ledger root's names starts (sweep_gone): a random one of the `n` it listed."""
     import random
-    return random.randrange(_ROOT_MAX)  # nosemgrep: python.lang.security.audit.insecure-random  (an order, no secret)
+    return random.randrange(n)  # nosemgrep: python.lang.security.audit.insecure-random  (an order, no secret)
 
 
 def _sweep_start(n: int) -> int:
@@ -1582,7 +1579,10 @@ def ledger_folder(sid: str) -> int:
 def keep_background(entry: dict):
     """The PostToolUse of a background shell call (it closes as soon as it starts), text-pinned or carrying its token:
     its entry is kept for BACKGROUND_KEEP_S so the dev command it starts can still name its caller for a read or a
-    wait (never a state change). Written in the session's folder opened without following a link (ledger_folder)."""
+    wait (never a state change). Written in the session's folder opened without following a link (ledger_folder),
+    whole under a name of its own that no reader takes, then renamed onto the record's name: a reader never sees a
+    record half written (it would take it for an unreadable one and remove it), and a file or link already at that
+    name is replaced, never written through."""
     if entry.get("pin_by") not in ("text", "shell", "dev") or not entry.get("background"):
         return
     name = background_path("-", str(entry.get("tool_use_id") or "")).name
@@ -1590,21 +1590,21 @@ def keep_background(entry: dict):
         folder = ledger_folder(str(entry.get("session") or ""))
     except OSError:
         return
+    tmp = f"{name}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
     try:
-        for _ in range(2):  # a file or link already there is removed, never written through
-            try:
-                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
-            except FileExistsError:
-                try:
-                    os.unlink(name, dir_fd=folder)
-                except OSError:
-                    return
-                continue
-            except OSError:
-                return
-            with os.fdopen(fd, "w") as fh:
-                fh.write(json.dumps(entry))
-            return
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+    except OSError:
+        os.close(folder)
+        return
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(entry))
+        os.replace(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
+    except OSError:
+        try:
+            os.unlink(tmp, dir_fd=folder)
+        except OSError:
+            pass
     finally:
         os.close(folder)
 
