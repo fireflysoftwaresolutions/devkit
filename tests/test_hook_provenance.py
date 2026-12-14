@@ -10,6 +10,8 @@
 # tester's probes (2026-12-14), one test each, on real processes (tests/test_acceptance_crew_sessions.py).
 # Tests carry comments, not docstrings (`dev test prove` leaves out tests with one).
 # Run: python3 -m unittest tests.test_hook_provenance -v (and with /usr/bin/python3, for Python 3.9)
+import contextlib
+import io
 import json
 import os
 import shlex
@@ -102,6 +104,23 @@ class ForgedHookTests(PreToolCase):
         self.assertFalse((self.state / "sessions" / f"claude-{FORGED}.json").exists())
         self.assertTrue(self.s.has_run())
         self.assertFalse((self.state / "runs" / f"claude-{FORGED}.json").exists())
+
+
+class RefusedHookTests(unittest.TestCase):
+    # A hook that acts as no session does nothing in a session's name: it stamps no call and retries no member's
+    # binding that a busy record dropped earlier
+    def test_a_refused_hook_stamps_nothing_and_retries_no_binding(self):
+        from devkit import hooks
+        retried, out = [], io.StringIO()
+        payload = {"session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "toolu_r",
+                   "tool_input": {"command": "dev watch --wait"}, "permission_mode": "bypassPermissions"}
+        with mock.patch.object(hooks, "_provenance", lambda *a: "it runs inside a tool call"), \
+                mock.patch.object(hooks, "_retry_binds", lambda agent: retried.append(agent)), \
+                mock.patch("sys.stdin", io.StringIO(json.dumps(payload))), contextlib.redirect_stdout(out):
+            hooks.run("pre-tool", "claude")
+        self.assertEqual(retried, [])
+        self.assertNotIn("DEVKIT_SPEAKER", out.getvalue())
+        self.assertNotIn("updatedInput", out.getvalue())
 
 
 class CallPinLifeTests(unittest.TestCase):

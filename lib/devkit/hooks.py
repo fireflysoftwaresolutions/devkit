@@ -3669,6 +3669,8 @@ def _stamp_session(agent: str, data: dict):
 
 def _pre_tool(agent: str, data: dict):
     from . import progress
+    if _NO_SESSION:  # a call its host did not make: no ledger entry, no route, and no stamp in any session's name
+        return
     tool = data.get("tool_name")
     try:
         progress.tool_started(data)
@@ -5079,6 +5081,7 @@ def _capture_stdin(event: str, agent: str):
 
 
 def run(event: str, agent: str) -> int:
+    global _NO_SESSION
     if capture_enabled():  # DEVKIT_HOOK_CAPTURE=1: unknown events are captured too (spikes register them)
         _capture_stdin(event, agent)
     fn = HANDLERS.get(event)
@@ -5106,7 +5109,8 @@ def run(event: str, agent: str) -> int:
                 saved = _own_identity(event, agent)  # in the try: a hook with no stdin fails open like any error
                 if marked:
                     _bug_marks_session(event, agent)
-                _retry_binds(agent)
+                if not _NO_SESSION:  # a hook that acts as no session retries no member's binding either
+                    _retry_binds(agent)
                 fn(agent)
             except SystemExit:
                 raise
@@ -5115,6 +5119,7 @@ def run(event: str, agent: str) -> int:
                 _bug_hook_error(event, e)
             finally:
                 _restore_identity(saved)
+                _NO_SESSION = False  # what one run found never holds for the next one in this process
     finally:
         ran = _end_budget(event, agent)
         if marked:
