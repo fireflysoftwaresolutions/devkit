@@ -2510,6 +2510,31 @@ def _run_ref(run: dict) -> str:
         return str(run.get("goal") or "")
 
 
+_READS = {}  # path -> ((inode, size, mtime), value): the session and run records _context last parsed in this process
+_READS_MAX = 8
+
+
+def _read_unchanged(path, default):
+    """core.read_json(path, default), parsed again only when the file changed: another inode (every devkit write
+    replaces the file), size or mtime. A hook writes several audit records and the run can be megabytes, so each
+    record would otherwise parse it again. The value is shared between callers: read it, never change it."""
+    key = str(path)
+    try:
+        st = os.stat(key)
+    except OSError:
+        _READS.pop(key, None)
+        return default
+    seen = (st.st_ino, st.st_size, st.st_mtime_ns)
+    hit = _READS.get(key)
+    if hit is not None and hit[0] == seen:
+        return hit[1]
+    value = core.read_json(path, default)
+    if len(_READS) >= _READS_MAX:
+        _READS.clear()
+    _READS[key] = (seen, value)
+    return value
+
+
 def _context(agent_id: str = "", *, native: bool = False) -> dict:
     """Where a record belongs: project, branch, run and step from the session and its run, and the
     crew member when one acts. A caller that named no lane is found (_caller): a member's record carries its own
@@ -2524,11 +2549,11 @@ def _context(agent_id: str = "", *, native: bool = False) -> dict:
     if ":" in sess:
         from . import progress
         agent, sid = sess.split(":", 1)
-        s = core.read_json(progress.session_path(agent, sid), {}) or {}
+        s = _read_unchanged(progress.session_path(agent, sid), {}) or {}
         if codex and (not isinstance(s, dict) or s.get("agent") != agent or s.get("session") != sid):
             s = {}
         out.update(project=str(s.get("project") or ""), branch=str(s.get("branch") or ""))
-        run = core.read_json(progress.run_path(agent, sid), None)
+        run = _read_unchanged(progress.run_path(agent, sid), None)
         if codex and (not isinstance(run, dict) or run.get("agent") != agent or run.get("session") != sid):
             run = None
         if isinstance(run, dict) and run.get("goal"):

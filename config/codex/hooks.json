@@ -76,7 +76,7 @@
           {
             "type": "command",
             "command": "'{{DEVKIT}}/bin/dev' hook subagent-start --agent codex",
-            "timeout": 5
+            "timeout": 10
           }
         ]
       }

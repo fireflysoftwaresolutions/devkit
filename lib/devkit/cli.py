@@ -3085,8 +3085,7 @@ def cmd_progress(a):
                   f"{ui.dim(h.get('by', ''))}  {h.get('why', '')[:80]}")
         return 0
     if act == "time":
-        print(pg.report(a.days, a.project))
-        return 0
+        return cmd_time(a)
     runs = pg.active_runs(first=pg.current_session())
     from . import work
     me = work.actor()  # this Mac's presence, also a file under a hostname it carried then, is not another machine's
@@ -4874,6 +4873,17 @@ def cmd_hook(a):
     return hooks.run(a.event, a.agent)
 
 
+def cmd_time(a):
+    """`dev time` (and `dev progress time`): progress's report, then, for this Mac rather than one project, how long
+    each hook event's runs take against its time limit (bugs.hook_times_report)."""
+    from . import bugs, progress
+    print(progress.report(a.days, a.project))
+    hooks_ = "" if a.project else bugs.hook_times_report(a.days)
+    if hooks_:
+        print(hooks_)
+    return 0
+
+
 def cmd_mcp(a):
     from . import mcp
     return mcp.serve()
@@ -5145,11 +5155,10 @@ def build_parser(only: str = None):
         x.add_argument("--why", required=True, help="the reason (kept in the run's history)")
         x.add_argument("-v", "--verbose", action="store_true", help="print the whole plan, not only the changed steps")
     gsp.add_parser("history", help="every step change: when, from → to, by whom, why")
-    x = gsp.add_parser("time", help="how long things take: turns, slow commands, subagents, estimate accuracy")
+    x = gsp.add_parser("time", help="how long things take: turns, slow commands, subagents, hooks, estimate accuracy")
     x.add_argument("--days", type=int, default=7)
     x.add_argument("-p", "--project")
-    p = add("time", lambda a: (print(__import__("devkit.progress", fromlist=["x"]).report(a.days, a.project)), 0)[1],
-            "How long things take: turns, slow commands, subagents, estimate accuracy")
+    p = add("time", cmd_time, "How long things take: turns, slow commands, subagents, hooks, estimate accuracy")
     p.add_argument("--days", type=int, default=7)
     p.add_argument("-p", "--project")
     p = add("delivery", cmd_delivery, "Versioning, release, test and deploy policy: detect, recommend, record, gaps")

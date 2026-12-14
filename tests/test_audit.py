@@ -3417,5 +3417,35 @@ class CliWiringTests(unittest.TestCase):
         self.assertIn("audit", out.getvalue())
 
 
+class ContextReadTests(unittest.TestCase):
+    # where a record belongs (audit._context) comes from the session's run: a hook writes several records, and each
+    # one parsed the whole run again, megabytes on a large crew run
+    def setUp(self):
+        from devkit import state
+        from tests.test_progress import TempState
+        self.state = TempState().__enter__()
+        self.addCleanup(self.state.__exit__, None, None, None)
+        self.run = progress.run_path("claude", "s1")
+        state.replace(self.run, {"agent": "claude", "session": "s1", "started": 1.0, "goal": "Export",
+                                 "agents": {}, "plan": [{"name": "api", "state": "pending"}]})
+
+    def test_audit_records_read_an_unchanged_run_once(self):
+        from devkit import state
+        reads = []
+        real = core.read_json
+
+        def read_json(path, *a, **k):
+            if Path(path) == self.run:
+                reads.append(path)
+            return real(path, *a, **k)
+        with mock.patch.object(core, "read_json", read_json):
+            for _ in range(3):
+                self.assertNotIn("step", audit._context())
+            state.replace(self.run, {"agent": "claude", "session": "s1", "started": 1.0, "goal": "Export",
+                                     "agents": {}, "plan": [{"name": "api", "state": "running"}]})
+            self.assertEqual(audit._context().get("step"), "1")  # a changed run is read again
+        self.assertEqual(len(reads), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
