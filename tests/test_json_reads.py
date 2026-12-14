@@ -255,7 +255,7 @@ class RecordReaderTests(TempFolder):
         for d in DEPTHS:
             with self.subTest(depth=d):
                 f = self.write("rec.json", '{"a": ' + deep(d) + "}")
-                os.chmod(f, 0o666)
+                os.chmod(f, 0o620)  # the group may write it: the full check
                 self.assertIsNone(state.read(f))
                 with self.assertRaises(state.StateBusy):
                     state.load(f)
