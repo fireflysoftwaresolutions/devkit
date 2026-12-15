@@ -7,6 +7,9 @@
 - A devkit hook that a crew member's tool call runs with a `TMPDIR` of its own, or with `HOME` spelled another way,
   still acts as no session: the call pins live in the temporary folder the system gives your account, which no
   environment variable moves.
+- That holds for `DIRHELPER_USER_DIR_SUFFIX` too, which macOS would add to that folder's name: devkit asks for the
+  folder without it, and takes only an answer of the form `/private/var/folders/…/…/T`; with any other, the pins stay
+  in devkit's own state folder.
 - A shell call that goes out without its call token (its session record was busy) still pins its shell, so a hook it
   runs acts as no session too.
 - Only a real executable named after an agent proves one: a process started from a link named `claude` or `codex`
