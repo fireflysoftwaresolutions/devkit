@@ -434,6 +434,28 @@ bypass mode, or with a Codex approval policy other than `never`, a call of one p
 goes out as written and its own shell names its caller ([The crew › Who is calling](crew.md#who-is-calling)): do not add an allow rule for
 `export` to get a token on every call, since it would allow any command that starts with an export.
 
+### Progress and gates stop after an agent update
+
+When Claude Code, Claude Desktop, or Codex updates itself while a session runs, that session can stop working with
+devkit: its `dev progress` and `dev crew` changes are refused, crew messages stop arriving, and the end-of-turn
+checks and crew gates no longer run. The update deleted the program file of the agent that still runs the session,
+and macOS keeps no executable path for a process whose file is gone. devkit then cannot confirm that the session's
+hooks run below an agent, so each of them acts as no session, and it refuses rather than guess.
+
+| What you see | Fix |
+| --- | --- |
+| `hooks.log` lines such as `<event> <agent>: acts as no session: no agent process runs above it: a host starts its hooks below its agent`, each with a `caller.hook-refused` record in the audit trail | Restart the session. A new session runs the updated program, and its hooks work again |
+
+To check for these lines:
+
+```bash
+grep "acts as no session" ~/.local/state/devkit/logs/hooks.log | tail -5
+dev audit --action caller.hook-refused
+```
+
+A line with another reason, such as `it runs inside a tool call`, means a tool call ran a devkit hook itself, which
+an agent never does: see [The audit trail › Caller identity records](audit.md#caller-identity-records).
+
 ### A hook skipped work or ran out of time
 
 Each hook run has a time budget a little under the limit its agent gives it (see

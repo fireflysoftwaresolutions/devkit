@@ -544,9 +544,13 @@ that made it, from the hook's own input (the call ledger, in devkit's state, clo
 process id to a pin file (for a single plain `dev` call without that prefix, the `dev` process writes its own). The
 token then names its caller only for a `dev` command that runs in that process or below it, and only while the call
 is open, so another process cannot use the token even with a copy. If another process wrote the pin first, the prefix
-moves that file aside, and the call names nobody. Project code that devkit runs for you (the steps of `dev ci --run`,
-the tests of `dev test`, and git hooks that `dev commit` or `dev push` starts) runs without the token, so a `dev`
-command in it changes no devkit state. A `dev` command reads its caller from the token once, when
+moves that file aside, and the call names nobody. The pins live in the temporary folder macOS gives your account
+(`devkit-calls-<uid>-<hash>/` in the folder `getconf DARWIN_USER_TEMP_DIR` prints), which no environment variable
+moves: a hook that a call runs with a `TMPDIR` of its own, or with `HOME` spelled another way, reads the same pins and
+still finds itself inside the call. A call that would carry the token in devkit's prefix, but goes out without it
+because its session record was busy, still pins its shell. Project code that devkit runs for you (the steps of
+`dev ci --run`, the tests of `dev test`, and git hooks that `dev commit` or `dev push` starts) runs without the token,
+so a `dev` command in it changes no devkit state. A `dev` command reads its caller from the token once, when
 it starts: a main-session call names the tech lead, and a member's call names that member, whatever other calls are
 open or waiting at the same time. These work for the tech lead and for members alike:
 
@@ -609,10 +613,24 @@ records it in the audit trail when:
   own.
 
 The token names its caller only through the agent process the call runs under, which the PreToolUse hook finds in
-the call's parent processes. `ps` prints a process's arguments joined by spaces, and Claude Desktop's Code tab runs
-Claude Code from a path with a space in it (`~/Library/Application Support/Claude/…`), so devkit reads a program
-path with spaces whole when it names an executable file on disk. Before 26.12.0, devkit missed Claude Code there, and
-every state change in the Code tab, the tech lead's and each member's, was refused as `caller.token-unpinned`.
+the call's parent processes. devkit reads each process's facts from the kernel, never from `ps`'s text or a command
+line, which a process sets itself:
+
+- **Which program a process runs.** Its real executable, with links resolved, decides. An agent is a program named
+  `claude`, `codex`, `gemini`, or `opencode`, a program under a `/claude/versions/` path, or node running one of
+  their packages. A process that only calls itself an agent (`exec -a claude`), or starts from a link named after
+  one, is no agent, and neither are the helpers in Claude Desktop's app bundle (`Claude Helper`). A program path with
+  a space in it, such as the Claude Code of Claude Desktop's Code tab (`~/Library/Application Support/Claude/…`), is
+  read whole.
+- **Which process it is.** A session record names its agent process by its process ID and the kernel's record of
+  when that process started. A process that later gets the same ID is not the session's, and the time zone a command
+  runs in changes nothing.
+
+When an update deletes the program file of an agent that still runs, macOS keeps no executable path for it, so
+devkit cannot confirm it as an agent: the session's hooks act as no session until you restart it (see
+[Troubleshooting › Progress and gates stop after an agent update](troubleshooting.md#progress-and-gates-stop-after-an-agent-update)).
+Before 26.12.0, devkit missed Claude Code in the Code tab, and every state change there, the tech lead's and each
+member's, was refused as `caller.token-unpinned`.
 
 These commands need the tech lead, so a member's call is refused for them:
 
