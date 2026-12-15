@@ -95,40 +95,12 @@ CX1 = "01a1c178-2665-7ca1-9a5d-046a95cee8bc"
 CX2 = "01a1c178-64c7-7ac1-81c6-ec8b852e1772"
 
 
-def agent_program(path: Path) -> Path:
-    """A real executable at `path`, named after an agent (claude, codex, or a path such as Claude Desktop's): a copy
-    of /bin/bash, so the kernel's executable path names the agent as the real program's does (core.agent_process:
-    neither argv[0] nor a link proves an agent). macOS kills a copy of a system binary, so on macOS the copy is
-    re-signed ad hoc, once per test run, and each name gets a copy of that signed file."""
-    if os.path.lexists(path):
-        return path
-    template = Path(_hermetic.activate().get("root") or tempfile.gettempdir()) / "agent-bash" / "bash"
-    if not template.exists():
-        template.parent.mkdir(parents=True, exist_ok=True)
-        tmp = template.with_name(f"bash.{os.getpid()}.tmp")
-        shutil.copyfile("/bin/bash", tmp)  # its bytes only: the system file's mode and flags stay with it
-        tmp.chmod(0o755)
-        if sys.platform == "darwin":
-            try:
-                r = subprocess.run(["codesign", "--force", "--sign", "-", str(tmp)], capture_output=True, text=True,
-                                   timeout=60)
-            except (OSError, subprocess.SubprocessError) as e:
-                raise RuntimeError(f"the stand-in agent needs codesign to sign its copy of /bin/bash: {e}") from e
-            if r.returncode != 0:
-                raise RuntimeError(f"codesign could not sign the stand-in agent's copy of /bin/bash: {r.stderr[-500:]}")
-        os.replace(tmp, template)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(template, path)
-    path.chmod(0o755)
-    return path
-
-
 class Host:
     """An agent's process (`claude …` or `codex …` on its command line) that runs requests as its children. The
     program is a shell copied under the agent's name (`name`, or an absolute path such as Claude Desktop's:
-    agent_program), so the kernel's executable path names the agent, as it does for the real program. The requests
-    run below the Python loop it starts: a framework Python re-executes itself under its own path, so a Python
-    process never shows the agent's name."""
+    _hermetic.agent_program), so the kernel's executable path names the agent, as it does for the real program. The
+    requests run below the Python loop it starts: a framework Python re-executes itself under its own path, so a
+    Python process never shows the agent's name."""
 
     def __init__(self, test, name: str, env: dict):
         self.env = env
@@ -137,7 +109,7 @@ class Host:
         if not script.exists():
             script.write_text('"$1" -I -S "$2"\n')  # no exec: the agent's process stays the parent
             loop.write_text(HOST)
-        program = agent_program(Path(name) if os.path.isabs(name) else home / "agent-bin" / name)
+        program = _hermetic.agent_program(Path(name) if os.path.isabs(name) else home / "agent-bin" / name)
         self.proc = subprocess.Popen([str(program), str(script), sys.executable, str(loop)],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env,
                                      cwd=env["HOME"])

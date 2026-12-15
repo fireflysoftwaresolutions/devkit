@@ -666,8 +666,9 @@ class HookInputTests(acceptance.Sandbox):
     refuses a settings file it cannot parse that sets a DEVKIT_* variable."""
 
     def dev_hook(self, event, raw):
-        p = subprocess.run([self.python, "-I", "-S", str(ROOT / "bin" / "dev"), "hook", event, "--agent", "claude"],
-                           input=raw, capture_output=True, text=True, cwd=str(self.repo), env=self.env, timeout=180)
+        argv = [self.python, "-I", "-S", ROOT / "bin" / "dev", "hook", event, "--agent", "claude"]
+        p = subprocess.run(_hermetic.below_agent("claude", argv, self.home / "agent-bin"), input=raw,
+                           capture_output=True, text=True, cwd=str(self.repo), env=self.env, timeout=180)
         return p.returncode, p.stdout, p.stderr
 
     def failures(self):

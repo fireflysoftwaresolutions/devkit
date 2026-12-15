@@ -348,10 +348,8 @@ class MemberWaitEndToEndTests(unittest.TestCase):
         tree = str(Path(__file__).resolve().parents[1])
         # the stand-in agent: a shell copied under the name claude (its kernel executable path names the agent:
         # neither argv[0] nor a link proves one), which runs the stand-in's interpreter as its child
-        from test_acceptance_crew_sessions import agent_program
-        agent = agent_program(tmp / "agent-bin" / "claude")
-        run = subprocess.run([str(agent), "-c", '"$@"; exit $?', "claude", interpreter(), "-I", str(script), tree,
-                              str(tmp)], env=env, cwd=str(tmp), capture_output=True, text=True, timeout=300)
+        argv = _hermetic.below_agent("claude", [interpreter(), "-I", script, tree, tmp], tmp / "agent-bin")
+        run = subprocess.run(argv, env=env, cwd=str(tmp), capture_output=True, text=True, timeout=300)
         line = next((ln for ln in run.stdout.splitlines() if ln.startswith("RESULT ")), "")
         self.assertTrue(line, run.stdout[-2000:] + run.stderr[-2000:])
         got = json.loads(line[len("RESULT "):])

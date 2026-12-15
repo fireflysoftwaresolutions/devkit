@@ -30,7 +30,8 @@ sys.path.insert(0, str(ROOT / "lib"))
 
 from devkit import approvals, core  # noqa: E402
 from devkit import progress as pg  # noqa: E402
-from test_acceptance_crew_sessions import S1, Crew, Host, Session, agent_program  # noqa: E402
+from _hermetic import agent_program  # noqa: E402
+from test_acceptance_crew_sessions import S1, Crew, Host, Session  # noqa: E402
 from test_pre_tool_hook import TANK as TANK_ID, PreToolCase  # noqa: E402
 
 # Claude Desktop 19.9903's Code tab, below the user's home, and the arguments it starts Claude Code with

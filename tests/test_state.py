@@ -28,6 +28,7 @@ from devkit import audit, canary, hooks, scope  # noqa: E402
 from devkit import progress as pg  # noqa: E402
 
 sys.path.insert(0, str(TESTS))
+import _hermetic  # noqa: E402  (the stand-in agent the hooks run below)
 from test_progress import boundary  # noqa: E402
 
 # A SubagentStop hook in its own process, as Claude Code runs it: the session's record is read at the start, and the
@@ -126,13 +127,15 @@ class Records(unittest.TestCase):
         return [r for r in audit.records(1, action)]
 
     def run_together(self, script, args, payloads=None) -> None:
-        # one real process per argument, all started before any of them goes on (they wait for the "go" file)
+        # one real process per argument, all started before any of them goes on (they wait for the "go" file), each
+        # below a stand-in agent, as Claude Code starts its hooks (a hook with no agent above it acts as no session)
         env = {k: v for k, v in os.environ.items() if not k.startswith("DEVKIT_HOOK_CAPTURE")}
         env.update(DEVKIT_SESSION="claude:s1", DEVKIT_NO_NOTIFY="1")
         procs = []
         for i, arg in enumerate(args):
-            p = subprocess.Popen([sys.executable, "-c", script, str(LIB), str(self.root), arg], env=env,
-                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            argv = _hermetic.below_agent("claude", [sys.executable, "-c", script, LIB, self.root, arg],
+                                         self.root / "agent-bin")
+            p = subprocess.Popen(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             p.stdin.write(json.dumps((payloads or [{}] * len(args))[i]).encode())
             p.stdin.close()
             procs.append(p)
