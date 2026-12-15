@@ -1252,21 +1252,41 @@ def _children(parents) -> list:
 
 def _read_pin(path):
     """The pid a pin names; None when there is no pin; -1 when it holds anything but digits, bytes that are no text
-    included (read as bytes, never decoded in a way that fails)."""
+    included (read as bytes, never decoded in a way that fails), or is no regular file (_pin_bytes)."""
     text = _pin_text(path)
     if text is None:
         return None
     return int(text) if text and _PIN_TEXT.fullmatch(text) else -1
 
 
-def _pin_text(path):
-    """A pin's first bytes as ASCII text, "" when they are no ASCII text or cannot be read, None when there is no pin."""
+def _pin_bytes(path):
+    """A pin's first bytes, read without waiting and without following a link: None when there is no pin, False when
+    it is no regular file (a FIFO, a socket, a folder or a link planted at its name) or cannot be read. A plain open of
+    a FIFO waits for a writer, so every hook that read one would wait until its time limit."""
+    import stat
     try:
-        with open(path, "rb") as fh:
-            raw = fh.read(32)
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     except FileNotFoundError:
         return None
     except OSError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        return os.read(fd, 32)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _pin_text(path):
+    """A pin's first bytes as ASCII text, "" when they are no ASCII text or no regular file's, or cannot be read, None
+    when there is no pin."""
+    raw = _pin_bytes(path)
+    if raw is None:
+        return None
+    if raw is False:
         return ""
     try:
         return raw.decode("ascii")
@@ -1275,17 +1295,34 @@ def _pin_text(path):
 
 
 def _pin_is_no_text(path) -> bool:
-    """Does the pin hold bytes that are no ASCII text? No shell's write makes one (the stamp writes digits): its
-    provenance cannot be checked."""
+    """Is the pin no text a shell wrote: bytes that are no ASCII text, or no regular file to read them from
+    (_pin_bytes)? The stamp writes digits into a file, so its provenance cannot be checked."""
+    raw = _pin_bytes(path)
+    if raw is None:
+        return False
+    if raw is False:
+        return True
     try:
-        with open(path, "rb") as fh:
-            raw = fh.read(32)
         raw.decode("ascii")
     except UnicodeDecodeError:
         return True
-    except OSError:
-        return False
     return False
+
+
+def _remove_pin(path, budget: list):
+    """Remove the pin at `path` whatever is there: a file, a FIFO or a link (never followed) is unlinked, a folder
+    planted at its name goes through the bounded removal (_remove_tree_at, from its parent opened without following a
+    link), sharing `budget` ([count]) with the other pins of the same read. OSError when it stays."""
+    import stat
+    parent = os.open(os.path.dirname(str(path)), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        name = os.path.basename(str(path))
+        if stat.S_ISDIR(os.lstat(name, dir_fd=parent).st_mode):
+            _remove_tree_at(parent, name, _TREE_DEPTH, budget)
+        else:
+            os.unlink(name, dir_fd=parent)
+    finally:
+        os.close(parent)
 
 
 # The pinned process writes its pin (the shell, as the stamp's first action, once its snapshot or login profile ran)
@@ -1330,11 +1367,12 @@ def in_tool_call(lineage: list) -> str:
     the shell of a recorded tool call, or below one? The PreToolUse hook pins every shell call it stamps to its shell
     (the stamp's first action writes the shell's $$), and `exec` keeps that pid, so a `dev hook` that a call runs, or
     that a call's shell replaces itself with, has the pinned process among its own. -> the call's pin file name, ""
-    when none holds one of them. Pins whose process is gone go once they are PIN_GONE_S old; more than _PINS_MAX pin
-    files, and a pin younger than that which holds bytes that are no text (its provenance cannot be checked), read as
-    inside a call."""
+    when none holds one of them. Pins whose process is gone go once they are PIN_GONE_S old, or dated more than that
+    ahead (a time anyone can set); more than _PINS_MAX pin files, and a pin younger than that which holds bytes that
+    are no text or is no regular file (its provenance cannot be checked), read as inside a call. Every pin is read
+    without waiting, so a FIFO planted as one answers at once (_pin_bytes)."""
     want = {pid: start for pid, start in lineage}
-    base, seen = pin_dir(), 0
+    base, seen, budget = pin_dir(), 0, [_SWEEP_MAX]
     try:
         folders = [d for d in os.scandir(base) if d.is_dir(follow_symlinks=False)]
     except OSError:
@@ -1354,8 +1392,8 @@ def in_tool_call(lineage: list) -> str:
                 return e.name
             if isinstance(named, int) and _proc(named) is None:
                 try:
-                    if now - os.lstat(e.path).st_mtime > PIN_GONE_S:
-                        os.unlink(e.path)
+                    if abs(now - os.lstat(e.path).st_mtime) > PIN_GONE_S:
+                        _remove_pin(e.path, budget)
                         continue
                 except OSError:
                     continue

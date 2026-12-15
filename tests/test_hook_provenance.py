@@ -36,6 +36,8 @@ from test_core_tempdir import suffix_kept_from_confstr  # noqa: E402
 from test_pre_tool_hook import TANK, PreToolCase  # noqa: E402
 
 FORGED = "c0ffee00-1234-4abc-8def-0011223344ff"  # the session id a forged SessionStart names
+# hook input that names no session: nothing, an empty object, a JSON array, a JSON string, and text that is no JSON
+NO_SESSION_INPUTS = {"empty": "", "object": "{}", "array": "[]", "string": '"acme"', "text": "acme is no JSON"}
 
 
 class ForgedHookTests(PreToolCase):
@@ -111,6 +113,39 @@ class ForgedHookTests(PreToolCase):
         self.assertFalse((self.state / "sessions" / f"claude-{FORGED}.json").exists())
         self.assertTrue(self.s.has_run())
         self.assertFalse((self.state / "runs" / f"claude-{FORGED}.json").exists())
+
+    # SessionStart run from a member's call with input that names no session (NO_SESSION_INPUTS) is refused and
+    # audited as one that names a session is: no record of the member's shell takes the main session's process or its
+    # run over
+    def test_a_forged_session_start_with_no_session_in_its_input_takes_nothing_over(self):
+        sessions, host = self.state / "sessions", self.hosts[f"claude-{self.s.sid}"].proc.pid
+        for name, text in NO_SESSION_INPUTS.items():
+            with self.subTest(form=name):
+                f = self.home / f"start-{name}.txt"
+                f.write_text(text)
+                before = len(self.audit("caller.hook-refused"))
+                self.member(f"dev hook session-start --agent claude < {shlex.quote(str(f))}")
+                main = json.loads((sessions / f"claude-{self.s.sid}.json").read_text())
+                self.assertEqual((main.get("pid"), main.get("superseded_by")), (host, None))
+                self.assertEqual(sorted(p.name for p in sessions.glob("claude-pid*.json")), [])
+                self.assertEqual(sorted(p.name for p in (self.state / "runs").glob("claude-pid*.json")), [])
+                self.assertTrue(self.s.has_run())
+                refused = self.audit("caller.hook-refused")[before:]
+                self.assertEqual([(r.get("target"), r.get("detail", "")[:26]) for r in refused],
+                                 [("session-start", "it runs inside a tool call")])
+
+    # the same input in a hook the host starts itself (below its agent, in no tool call) is not refused, and input
+    # that is no JSON object is read as no payload, never as an error of the hook
+    def test_a_host_hook_with_no_session_in_its_input_runs_without_an_error(self):
+        from test_acceptance_crew_sessions import HOOK_BOOT
+        for name, text in NO_SESSION_INPUTS.items():
+            with self.subTest(form=name):
+                before = len(self.errors())
+                rid = self.s.host.send([sys.executable, "-I", "-S", "-c", HOOK_BOOT, ROOT / "lib", "prompt", "claude",
+                                        self.spawns], self.s.repo, stdin=text)
+                self.assertEqual(self.s.host.wait(rid)["rc"], 0)
+                self.assertEqual(self.audit("caller.hook-refused"), [])
+                self.assertEqual(self.errors()[before:], [])
 
     # the call pins live in a folder the system names for this account, so a forged hook that names another
     # temporary folder (TMPDIR, or the suffix macOS's confstr adds to the account's own), or spells devkit's home
@@ -304,6 +339,48 @@ class RefusedHookTests(unittest.TestCase):
         refused = [r for r in audit.records(1, action="caller.hook-refused")
                    if (r.get("ref") or {}).get("session") == "s-unchecked"]
         self.assertEqual([r.get("detail") for r in refused], ["provenance could not be checked"])
+
+    # every hook input is checked, the input that names no session too (NO_SESSION_INPUTS). A refused one acts as no
+    # session: it is audited, it drops the session it inherited (DEVKIT_SESSION, the main session's in a member's call)
+    # and retries no binding; the handler gets the input back as it came
+    def test_a_refused_hook_drops_the_session_it_inherited_whatever_its_input(self):
+        from devkit import audit, hooks
+        forms = dict(NO_SESSION_INPUTS, session=json.dumps({"session_id": "s-acme", "prompt": "go on"}))
+        for name, text in forms.items():
+            with self.subTest(form=name):
+                why = f"it runs inside a tool call (toolu_acme_{name}.pin): a host never starts a hook there"
+                seen, retried = [], []
+                handler = lambda agent: seen.append((hooks._NO_SESSION, os.environ.get("DEVKIT_SESSION"),
+                                                     sys.stdin.read()))
+                with mock.patch.object(hooks, "_provenance", lambda *a: why), \
+                        mock.patch.object(hooks, "_retry_binds", lambda agent: retried.append(agent)), \
+                        mock.patch.dict(hooks.HANDLERS, {"prompt": handler}), \
+                        mock.patch.dict(os.environ, {"DEVKIT_SESSION": "claude:s-main"}), \
+                        mock.patch("sys.stdin", io.StringIO(text)), contextlib.redirect_stdout(io.StringIO()):
+                    hooks.run("prompt", "claude")
+                self.assertEqual(len(seen), 1)
+                flag, inherited, stdin = seen[0]
+                self.assertEqual((flag, inherited, retried), (True, None, []))
+                self.assertEqual(stdin, json.dumps({"prompt": "go on"}) if name == "session" else text)
+                self.assertEqual([r.get("detail") for r in audit.records(1, action="caller.hook-refused")
+                                  if r.get("detail") == why], [why])
+
+    # a hook its host started (the check passes) runs as before, with input that names no session too: as the session
+    # it inherited, given its input as it came
+    def test_a_host_hook_with_no_session_in_its_input_is_checked_and_keeps_its_session(self):
+        from devkit import hooks
+        for name, text in NO_SESSION_INPUTS.items():
+            with self.subTest(form=name):
+                checked, seen = [], []
+                handler = lambda agent: seen.append((hooks._NO_SESSION, os.environ.get("DEVKIT_SESSION"),
+                                                     sys.stdin.read()))
+                with mock.patch.object(hooks, "_provenance", lambda e, a, payload: checked.append(payload) or ""), \
+                        mock.patch.dict(hooks.HANDLERS, {"prompt": handler}), \
+                        mock.patch.dict(os.environ, {"DEVKIT_SESSION": "claude:s-main"}), \
+                        mock.patch("sys.stdin", io.StringIO(text)), contextlib.redirect_stdout(io.StringIO()):
+                    hooks.run("prompt", "claude")
+                self.assertEqual(checked, [{}])
+                self.assertEqual(seen, [(False, "claude:s-main", text)])
 
 
 class CallPinLifeTests(unittest.TestCase):

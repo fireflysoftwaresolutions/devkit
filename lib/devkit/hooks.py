@@ -60,8 +60,8 @@ def _stdin_json() -> dict:
         parsed = core.load_json(data) if data.strip() else {}
     except (ValueError, OSError):  # not JSON, or nested too deep: the hook goes on with no payload, failing open
         parsed = {}
-    _PAYLOAD = parsed if isinstance(parsed, dict) else {}
-    return parsed
+    _PAYLOAD = parsed if isinstance(parsed, dict) else {}  # JSON that is no object (an array, a string): no payload
+    return _PAYLOAD
 
 
 def _swallowed(component: str, exc: BaseException, impact: str = "minor"):
@@ -5317,9 +5317,11 @@ def _own_identity(event: str, agent: str) -> dict:
     arguments and the session of its payload. The variables a hook inherits name whatever launched the agent: a Codex
     started from a Claude Code terminal carries that session, from a crew member's shell its lane too. The member a
     hook acts for is its payload's agent_id, never DEVKIT_FROM_AGENT, and the main session is never DEVKIT_SPEAKER
-    (the stamp the PreToolUse hook puts on the main session's `dev watch` and `dev session` calls). The payload stays
-    on stdin, without the session and member it names when the hook did not come from its host (_provenance), or when
-    that could not be checked: the hook then acts as no session. -> the variables as they were, for
+    (the stamp the PreToolUse hook puts on the main session's `dev watch` and `dev session` calls). Every run is
+    checked (_provenance), whatever its input: one with none, an empty object, JSON that is no object or text that is
+    no JSON names no session, but would still act as the session it inherited. A run that did not come from its host,
+    or whose origin could not be checked, acts as no session: audited, without the session it inherited, and with the
+    payload on stdin without the session and member it names. -> the variables as they were, for
     _restore_identity."""
     global _NO_SESSION
     _NO_SESSION = False
@@ -5332,22 +5334,23 @@ def _own_identity(event: str, agent: str) -> dict:
         sid = str(payload.get("session_id") or "") if isinstance(payload, dict) else ""
     except (OSError, ValueError, TypeError):
         sid = ""
-    if isinstance(payload, dict) and payload:
-        try:
-            why = _provenance(event, agent, payload)
-        except Exception:  # noqa: BLE001 - what cannot be checked is refused, never let through
-            _log(f"{event} {agent}: provenance check failed: {traceback.format_exc()[-300:]}")
-            why = "provenance could not be checked"
-        _NO_SESSION = bool(why)
-        if why:
-            _refuse_provenance(event, agent, payload, why)
-            sid = ""
-            sys.stdin = io.StringIO(json.dumps({k: v for k, v in payload.items() if k not in ANONYMOUS_DROPS}))
+    fields = payload if isinstance(payload, dict) else {}  # what the checks read of input that is no object: nothing
+    try:
+        why = _provenance(event, agent, fields)
+    except Exception:  # noqa: BLE001 - what cannot be checked is refused, never let through
+        _log(f"{event} {agent}: provenance check failed: {traceback.format_exc()[-300:]}")
+        why = "provenance could not be checked"
+    _NO_SESSION = bool(why)
+    if why:
+        _refuse_provenance(event, agent, fields, why)
+        sid = ""
+        if fields:
+            sys.stdin = io.StringIO(json.dumps({k: v for k, v in fields.items() if k not in ANONYMOUS_DROPS}))
     try:
         os.environ["DEVKIT_AGENT"] = agent
         if sid:
             os.environ["DEVKIT_SESSION"] = f"{agent}:{sid}"
-        elif not os.environ.get("DEVKIT_SESSION", "").startswith(f"{agent}:"):
+        elif why or not os.environ.get("DEVKIT_SESSION", "").startswith(f"{agent}:"):
             os.environ.pop("DEVKIT_SESSION", None)
         os.environ.pop("DEVKIT_FROM_AGENT", None)
         os.environ.pop("DEVKIT_SPEAKER", None)
