@@ -16,6 +16,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import cli, core, crew, dispatch, progress as pg, raci  # noqa: E402
 from test_progress import TempState, boundary, gates_passed, launch  # noqa: E402
 

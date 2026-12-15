@@ -30,8 +30,10 @@ Invariants
   path names now, so it never holds a file nobody else sees. A waiter of an older devkit copy does not check: only a
   caller whose waiters never write a missing record (create=False) deletes the lock file. The canonical message
   store (messaging-v2) keeps its lock files: its acquisition refuses a lock replaced while it waits.
-- Waits are bounded by WAIT seconds: 10 for `dev` commands, 2 in hooks (hooks.run sets HOOK_WAIT). On timeout
-  StateHeld (a StateBusy) is raised and `state.busy` is audited: the event is dropped whole, never half-applied.
+- Waits are bounded by WAIT seconds: 10 for `dev` commands, 2 in hooks (hooks.run sets HOOK_WAIT), and in a hook
+  also by the time its budget has left (budget.wait), so a hook is never killed at its time limit while it waits. On
+  timeout StateHeld (a StateBusy) is raised and `state.busy` is audited: the event is dropped whole, never
+  half-applied.
 - A record that exists but does not parse is never written over: the read is tried 3 times within about 50 ms,
   then StateBusy (`state.unreadable` in the audit).
 - create=False: a missing record stays missing (a hook that arrives after SessionEnd deleted the session never
@@ -60,10 +62,11 @@ import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from . import budget
 from .refusal import Busy
 
 WAIT = 10.0  # seconds a `dev` command waits for a record's lock; it runs under the shell tool's timeout
-HOOK_WAIT = 2.0  # seconds a hook waits; hooks.run sets WAIT to it
+HOOK_WAIT = 2.0  # seconds a hook waits; hooks.run sets WAIT to it, and its budget can shorten each wait (budget.wait)
 SAY_BUSY = True  # say on stderr that a `dev` command is waiting; hooks.run turns it off
 SKIP = object()  # update's fn returns it to write nothing
 
@@ -135,6 +138,8 @@ def _names(lock: Path, fd: int) -> bool:
 
 def _acquire(lock: Path, wait: float, what: str) -> int:
     canonical = "messaging-v2" in lock.parts
+    wait = budget.wait(wait)  # in a hook, never past its deadline: a busy lock then ends it on time
+    secs = f"{round(wait, 2):g}"
     t0 = time.monotonic()
     deadline, said = t0 + wait, False
     while True:
@@ -161,8 +166,8 @@ def _acquire(lock: Path, wait: float, what: str) -> int:
                             raise
                         now = time.monotonic()
                         if now >= deadline:
-                            _audit("state.busy", what, f"the record's lock was not free within {wait:g} s", "dropped")
-                            raise StateHeld(f"{what} is busy: another devkit process held it for {wait:g} s; try again")
+                            _audit("state.busy", what, f"the record's lock was not free within {secs} s", "dropped")
+                            raise StateHeld(f"{what} is busy: another devkit process held it for {secs} s; try again")
                         if SAY_BUSY and not said and now - t0 > 0.5:
                             print(f"devkit: {what} is busy (another devkit process is writing it); waiting…",
                                   file=sys.stderr)
@@ -183,8 +188,8 @@ def _acquire(lock: Path, wait: float, what: str) -> int:
             # one nobody else sees, so lock the file the path names now, within the same wait
             os.close(fd)
             if time.monotonic() >= deadline:
-                _audit("state.busy", what, f"the record's lock file kept changing for {wait:g} s", "dropped")
-                raise StateHeld(f"{what} is busy: its lock file kept changing for {wait:g} s; try again")
+                _audit("state.busy", what, f"the record's lock file kept changing for {secs} s", "dropped")
+                raise StateHeld(f"{what} is busy: its lock file kept changing for {secs} s; try again")
 
 
 @contextmanager
@@ -228,11 +233,41 @@ def hold(path, wait: float | None = None):
 
 # --------------------------------------------------------------------------- reading and writing
 
-def _parse(text):
+def _parse(text, trusted=False):
     """A record's text parsed by core.load_json: ValueError, as for any record that does not parse, when it is nested
-    deeper than core.JSON_MAX_DEPTH or past what the parser can nest. Imported at the call, as _trusted_root does."""
+    deeper than core.JSON_MAX_DEPTH or past what the parser can nest. `trusted` (_record_text only) skips the walk to
+    core.JSON_MAX_DEPTH and keeps the parser's guard. Imported at the call, as _trusted_root does."""
     from . import core
-    return core.load_json(text)
+    return core.load_json(text, trusted=trusted)
+
+
+def _record_text(path):
+    """(the record's bytes, whether they may skip core.load_json's walk to its nesting limit). Only for a record under
+    the state root (core.STATE, links resolved, never under core.HANDOFF) opened without following a link (_directory,
+    _open_leaf) that fstat shows is a regular file this user owns and that neither group nor others may write: only
+    devkit writes such a file, and only a process of this user could plant a deep value in it, which could rewrite
+    the state anyway. Every other file, a link into the handoff repository among them, is read as before and gets the
+    full check. Message records (messaging-v2) never come here: load_bounded checks them in full."""
+    from . import core
+    p = _absolute(Path(path))
+    root, real = _trusted_root(p)
+    resolved = os.path.realpath(p) if root is not None else ""
+    if root is not None and _inside(resolved, str(real)) and not _inside(resolved, os.path.realpath(core.HANDOFF)):
+        try:
+            with _directory(p.parent) as directory:
+                fd = _open_leaf(directory, p.name, os.O_RDONLY)
+        except StateBusy:
+            fd = None  # a link or an unsafe folder on the way: read as any other file, with the full check
+        if fd is not None:
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                raw = stream.read()
+            return raw, stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022
+    return Path(path).read_bytes(), False
+
+
+def _inside(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
 def read(path):
@@ -240,7 +275,7 @@ def read(path):
     try:
         if "messaging-v2" in Path(path).parts:
             return load_bounded(path, None)
-        doc = _parse(Path(path).read_text())
+        doc = _parse(*_record_text(path))
     except (OSError, ValueError):
         return None
     return doc if isinstance(doc, dict) else None
@@ -255,7 +290,7 @@ def load(path):
         return load_bounded(path, None)
     for i in range(3):
         try:
-            doc = _parse(path.read_text())
+            doc = _parse(*_record_text(path))
             if isinstance(doc, dict):
                 return doc
         except FileNotFoundError:

@@ -20,6 +20,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import bugs  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("bug_registry_action", ROOT / "tools" / "bug_registry_action.py")

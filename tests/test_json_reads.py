@@ -250,9 +250,12 @@ class RecordReaderTests(TempFolder):
             self.addCleanup(p.stop)
 
     def test_a_deep_state_record_is_unreadable_and_never_written_over(self):
+        # a record others may write keeps the full check, and a message record's reader (load_bounded) always does;
+        # devkit's own private records read without the walk (tests/test_state_depth.py); none is ever written over
         for d in DEPTHS:
             with self.subTest(depth=d):
                 f = self.write("rec.json", '{"a": ' + deep(d) + "}")
+                os.chmod(f, 0o620)  # the group may write it: the full check
                 self.assertIsNone(state.read(f))
                 with self.assertRaises(state.StateBusy):
                     state.load(f)
@@ -666,8 +669,9 @@ class HookInputTests(acceptance.Sandbox):
     refuses a settings file it cannot parse that sets a DEVKIT_* variable."""
 
     def dev_hook(self, event, raw):
-        p = subprocess.run([self.python, "-I", "-S", str(ROOT / "bin" / "dev"), "hook", event, "--agent", "claude"],
-                           input=raw, capture_output=True, text=True, cwd=str(self.repo), env=self.env, timeout=180)
+        argv = [self.python, "-I", "-S", ROOT / "bin" / "dev", "hook", event, "--agent", "claude"]
+        p = subprocess.run(_hermetic.below_agent("claude", argv, self.home / "agent-bin"), input=raw,
+                           capture_output=True, text=True, cwd=str(self.repo), env=self.env, timeout=180)
         return p.returncode, p.stdout, p.stderr
 
     def failures(self):
@@ -997,7 +1001,6 @@ REVIEWED = {
     ("diagram", "scaffold"): (1, COPY),
     ("disk", "_json_lines"): (1, TOOL),
     ("docs", "_vale_stops"): (1, TOOL),
-    ("docs", "check"): (1, TOOL),
     ("ext", "Upstream._json"): (1, TOOL),
     ("ext", "_rw"): (1, SHIPPED),
     ("ext", "_toml_value"): (1, "raw_decode finds where a value of Codex's config.toml ends, on one line, and "

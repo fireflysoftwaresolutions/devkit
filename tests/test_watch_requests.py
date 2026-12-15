@@ -346,8 +346,10 @@ class MemberWaitEndToEndTests(unittest.TestCase):
                or k in ("DEVKIT_TEST_PATH", "DEVKIT_NO_NOTIFY")}
         env.update(HOME=str(tmp / "home"), TMPDIR=str(tmp / "tmp"))
         tree = str(Path(__file__).resolve().parents[1])
-        run = subprocess.run(["claude", "-I", str(script), tree, str(tmp)], executable=interpreter(), env=env,
-                             cwd=str(tmp), capture_output=True, text=True, timeout=300)
+        # the stand-in agent: a shell copied under the name claude (its kernel executable path names the agent:
+        # neither argv[0] nor a link proves one), which runs the stand-in's interpreter as its child
+        argv = _hermetic.below_agent("claude", [interpreter(), "-I", script, tree, tmp], tmp / "agent-bin")
+        run = subprocess.run(argv, env=env, cwd=str(tmp), capture_output=True, text=True, timeout=300)
         line = next((ln for ln in run.stdout.splitlines() if ln.startswith("RESULT ")), "")
         self.assertTrue(line, run.stdout[-2000:] + run.stderr[-2000:])
         got = json.loads(line[len("RESULT "):])

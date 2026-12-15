@@ -16,6 +16,8 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 from devkit import (audit, bugs, cli, configschema, core, ext, impeccable, lessons, peers,  # noqa: E402
                     progress, registry, state, work)
 

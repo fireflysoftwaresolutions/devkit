@@ -553,14 +553,71 @@ def runner_env(env=None) -> dict:
     return {k: v for k, v in (os.environ if env is None else env).items() if k not in RUNNER_DROPS}
 
 
-def strip_token(cmd):
-    """A shell command without the call token the PreToolUse hook put in front of it, as devkit keeps command text
-    (the ledger, the records of closed calls, the audit trail, notices)."""
+_PIN_WRITE = "(set -C; printf '%s\\n' \"$$\" > "  # how pin_stamp's text starts
+_TOKEN_EXPORT = re.compile(r"export DEVKIT_CALL=([A-Za-z0-9_.-]+); readonly DEVKIT_CALL; ")
+
+
+def _own_pin_write(cmd: str, sid: str = "", tid: str = "") -> tuple:
+    """(the pin's write that devkit's PreToolUse hook put in front of `cmd`, with its leading space when it has one,
+    the call id its pin names), or ("", "") when `cmd` does not start with one. With the call's ids it is that call's
+    own write, pin_stamp(pin_path(sid, tid)); without them, the write for a pin in this account's pin folder,
+    <pin_dir>/<session folder>/<call id>.pin. Either way the write is built again and compared as literal text, so
+    shell code that only looks like it is never taken for it."""
+    body = cmd[1:] if cmd.startswith(" ") else cmd
+    if not body.startswith(_PIN_WRITE):
+        return "", ""
+    if sid and tid:
+        pin = pin_path(sid, tid)
+    else:
+        import shlex
+        from pathlib import Path
+        end = body.find(") 2>/dev/null || mv -f ", len(_PIN_WRITE))
+        try:
+            words = shlex.split(body[len(_PIN_WRITE):end]) if end > 0 else []
+        except ValueError:
+            words = []
+        pin = Path(words[0]) if len(words) == 1 else None
+        if pin is None or pin.parent.parent != pin_dir() or not re.fullmatch(r"[0-9a-f]{16}", pin.parent.name) \
+                or not pin.name.endswith(".pin") or not _TID.fullmatch(pin.name[:-4]) \
+                or tid and pin.name[:-4] != tid:
+            return "", ""
+    stamp = pin_stamp(pin)
+    return (cmd[:len(cmd) - len(body)] + stamp, pin.name[:-4]) if body.startswith(stamp) else ("", "")
+
+
+def _token_for(value: str, tid: str, digest: str) -> bool:
+    """Is DEVKIT_CALL's `value` a token of call `tid` (any value, without one), whose nonce hashes to the ledger's
+    `digest` when one is given?"""
+    if not tid and not digest:
+        return True
+    parsed = parse_token(value)
+    if not parsed or tid and parsed[0] != tid:
+        return False
+    return not digest or hmac.compare_digest(hashlib.sha256(parsed[1].encode()).hexdigest(), str(digest))
+
+
+def strip_token(cmd, sid: str = "", tid: str = "", digest: str = ""):
+    """A shell command without the stamp devkit's PreToolUse hook put in front of it, as devkit keeps command text
+    (the ledger, the records of closed calls, the audit trail, notices, a receipt's words): the pin's write, exactly
+    as the hook wrote it (_own_pin_write: for call `tid` of session `sid` when given), then the call token's export
+    (`export DEVKIT_CALL=<token>; readonly DEVKIT_CALL; `), or the plain form's `DEVKIT_CALL=<token> ` among
+    devkit's variables. A token comes off only when it is that call's (the ledger's `digest`, when given, is its
+    nonce's hash); a token's value holds no shell code. Anything else stays, word for word."""
     if not isinstance(cmd, str):
         return cmd
-    cmd = re.sub(r"\A ?(?:\(set -C; printf '%s\\n' \"\$\$\" > .+?\) 2>/dev/null \|\| mv -f .+? 2>/dev/null \|\| "
-                 r"\(: > .+?\) 2>/dev/null; )?export DEVKIT_CALL=[A-Za-z0-9_.-]+; readonly DEVKIT_CALL; ", "", cmd)
-    return re.sub(r"\A((?:DEVKIT_[A-Z_]+=[A-Za-z0-9_.:-]+ )*)DEVKIT_CALL=[A-Za-z0-9_.-]+ ", r"\1", cmd)
+    lead, pinned = _own_pin_write(cmd, sid, tid)
+    rest = cmd[len(lead):]
+    if not lead and rest.startswith(" "):
+        rest = rest[1:]
+    m = _TOKEN_EXPORT.match(rest)
+    if m and _token_for(m.group(1), tid or pinned, digest):
+        return rest[m.end():]
+    if lead:
+        return rest
+    m = re.match(r"((?:DEVKIT_[A-Z_]+=[A-Za-z0-9_.:-]+ )*)DEVKIT_CALL=([A-Za-z0-9_.-]+) ", cmd)
+    if m and _token_for(m.group(2), tid, digest):
+        return m.group(1) + cmd[m.end():]
+    return cmd
 
 
 def codex_ttl(inp: dict):
@@ -606,11 +663,16 @@ def note_opened(agent: str, sid: str, tid: str = "", every: bool = False) -> boo
 
 def _drop_marks(sid: str, tid: str):
     """Call `tid`'s pin, its contested marker and contest flag, and its use marks go: the ones in the ledger through
-    the session's folder opened without following a link (ledger_folder)."""
+    the session's folder opened without following a link (ledger_folder). A pin whose shell still runs stays (a
+    background command, or what a call left running): it is how a hook tells it runs inside a tool call
+    (in_tool_call), and the call's token is no use without its ledger entry; in_tool_call removes it once the shell
+    is gone."""
     if not tid:
         return
     pin = pin_path(sid, tid)
     for f in (pin, pin.with_name(pin.name + ".contested")):
+        if f == pin and _pin_runs(pin):
+            continue
         try:
             f.unlink()
         except OSError:
@@ -805,28 +867,26 @@ def sweep_gone(now: float | None = None) -> int:
     (_end_call, "session-gone"), so a state change that ran under it is audited (calls.text-use-without-result); a
     call past its time ends there as expired (progress.open_calls). A call whose agent pid another process took since
     waits for its time. Then the contest flags the ended calls left behind go (_sweep_flags). The work is bounded by
-    the names listed, not the entries read: in the ledger's root, a window of _ROOT_MAX names that starts at a random
-    one among the first _ROOT_MAX (_root_offset), so at most 2 * _ROOT_MAX - 1 names are listed there and no session
-    folder among them is always past the cap; and at most _LIST_MAX across the session folders, each name listed
-    taking one, dot-files and names that are no ledger entry too; the rest waits for the next sweep. Run at every
-    session start and by `dev sync`. -> the calls it ended"""
+    the names listed, not the entries read: in the ledger's root, at most 2 * _ROOT_MAX - 1 names are listed, and a
+    window of _ROOT_MAX of them, a run that starts at a random one and goes round the listing's end (_root_offset),
+    is swept, so each listed session folder is in as many of the windows a sweep can draw as any other; and at most
+    _LIST_MAX across the session folders, each name listed taking one, dot-files and names that are no ledger entry
+    too; the rest waits for the next sweep. Run at every session start and by `dev sync`. -> the calls it ended"""
     from . import progress
     reads = [_LIST_MAX]  # the names a sweep lists in the session folders (every name, dot-files too), shared by all
-    skip = _root_offset()
-    head, sids, listed = [], [], 0
+    folders, listed = [], 0
     try:  # a session folder that is a link is never one: nothing it points to is read or removed
         with os.scandir(progress.CALLS) as found:  # the root's names take none of `reads`: they have their own cap
             for d in found:
                 if d.is_dir(follow_symlinks=False) and not d.name.startswith("."):
-                    (head if listed < skip else sids).append((listed, d.name))
+                    folders.append((listed, d.name))
                 listed += 1
-                if listed >= skip + _ROOT_MAX:
+                if listed >= 2 * _ROOT_MAX - 1:
                     break
     except OSError:
         return 0
-    # a listing that ends before its window is full wraps round: the window takes the names it skipped at its start
-    wrap = skip + _ROOT_MAX - listed
-    sids = sorted([name for _, name in sids] + [name for i, name in head if i < wrap])
+    skip = _root_offset(listed) if listed > _ROOT_MAX else 0
+    sids = sorted(name for i, name in folders if (i - skip) % max(listed, 1) < _ROOT_MAX)
     if sids:  # each sweep starts at another folder, so one flooded folder never starves the ones after it
         at = _sweep_start(len(sids)) % len(sids)
         sids = sids[at:] + sids[:at]
@@ -844,11 +904,10 @@ def sweep_gone(now: float | None = None) -> int:
     return n
 
 
-def _root_offset() -> int:
-    """Where a sweep's window of the ledger root's names starts (sweep_gone): a random name among the first
-    _ROOT_MAX listed."""
+def _root_offset(n: int) -> int:
+    """Where a sweep's window of the ledger root's names starts (sweep_gone): a random one of the `n` it listed."""
     import random
-    return random.randrange(_ROOT_MAX)  # nosemgrep: python.lang.security.audit.insecure-random  (an order, no secret)
+    return random.randrange(n)  # nosemgrep: python.lang.security.audit.insecure-random  (an order, no secret)
 
 
 def _sweep_start(n: int) -> int:
@@ -863,6 +922,7 @@ _SWEEP_MAX = 1000  # flags a sweep looks at and entries of planted folders it re
 _LIST_MAX = 10 * _SWEEP_MAX  # names a sweep lists in the session folders (dot-files too), at most: the rest waits
 _ROOT_MAX = 10 * _SWEEP_MAX  # names in a sweep's window of the ledger's root: its own cap, apart from _LIST_MAX
 CLAIM_SLACK_S = 1  # seconds a call's audit claim may read as made before the call opened (file and clock times)
+_KEPT_TMP = re.compile(r"\..+\.background\..+\.tmp")  # a background record being written (keep_background)
 
 
 def _sweep_flags(folder, now: float | None = None, budget: list | None = None, reads: list | None = None):
@@ -878,12 +938,14 @@ def _sweep_flags(folder, now: float | None = None, budget: list | None = None, r
     `reads` ([count], shared too): the names listed, at most _LIST_MAX; what is left past either waits for the next
     sweep. A call's audit claim (audit_claim_path) goes by the same rules. Anything but a regular file at a background
     record's name (background_path) is never a record (keep_background writes a file) and goes too, a folder through
-    the same bounded removal: while it is there, it keeps its call's flag and marks, as a record does."""
+    the same bounded removal: while it is there, it keeps its call's flag and marks, as a record does. So does a
+    background record's temporary file (_KEPT_TMP) that a writer which died before its rename left, once it is
+    BACKGROUND_KEEP_S old (or dated after `now` by more): a fresh one may still be renamed onto its record."""
     import stat
     now = now or time.time()
     budget = budget if budget is not None else [_SWEEP_MAX]
     reads = reads if reads is not None else [_LIST_MAX]
-    suffixes = (".contested", ".audited", ".background")
+    suffixes = (".contested", ".audited", ".background", ".tmp")
     try:
         fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
@@ -898,6 +960,8 @@ def _sweep_flags(folder, now: float | None = None, budget: list | None = None, r
                     break
                 reads[0] -= 1
                 suffix = next((x for x in suffixes if d.name.endswith(x)), "")
+                if suffix == ".tmp" and not _KEPT_TMP.fullmatch(d.name):
+                    continue
                 if suffix and d.name.startswith(".") and len(d.name) > len(suffix) + 1:
                     names.append((d.name, suffix))
         closed = unread = object()
@@ -906,6 +970,17 @@ def _sweep_flags(folder, now: float | None = None, budget: list | None = None, r
                 break
             budget[0] -= 1
             tid = name[1:-len(suffix)]
+            if suffix == ".tmp":
+                try:
+                    st = os.lstat(name, dir_fd=fd)
+                    if abs(now - st.st_mtime) >= BACKGROUND_KEEP_S:
+                        if stat.S_ISDIR(st.st_mode):
+                            _remove_tree_at(fd, name, _TREE_DEPTH, budget)
+                        else:
+                            os.unlink(name, dir_fd=fd)
+                except OSError:
+                    pass
+                continue
             if suffix == ".background":
                 try:
                     mode = os.lstat(name, dir_fd=fd).st_mode
@@ -1046,15 +1121,66 @@ _PIN_TEXT = re.compile(r"\d{1,10}\n?")
 
 
 def pin_dir():
-    """The per-user folder of call pins: devkit-calls-<uid>-<state> in the user's own $TMPDIR (macOS: /var/folders/…/T/,
-    which Codex's workspace-write sandbox and Claude Code's bash sandbox let a shell write), one per devkit state
-    folder; never the shared /tmp: devkit's state folder when $TMPDIR is unset or is /tmp."""
+    """The per-user folder of call pins: devkit-calls-<uid>-<state> in the temporary folder the system gives this
+    account (core.user_temp_dir; macOS: /var/folders/…/T/, which Codex's workspace-write sandbox and Claude Code's bash
+    sandbox let a shell write), one per devkit state folder, named by that folder's path with every link and `..`
+    resolved. Nothing a caller's environment says moves it: a hook that sets TMPDIR, or spells HOME another way, reads
+    the pins the PreToolUse hook wrote. Where the system names no such folder: devkit's state folder, resolved."""
     from pathlib import Path
     from . import core, progress
-    base = os.environ.get("TMPDIR") or ""
-    if not base or os.path.realpath(base).rstrip("/") in ("/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"):
-        return progress.CALLS / ".pins"
-    return Path(base) / f"devkit-calls-{os.getuid()}-{hashlib.sha256(str(core.STATE).encode()).hexdigest()[:8]}"
+    base = core.user_temp_dir()
+    if not base:
+        return Path(os.path.realpath(str(progress.CALLS))) / ".pins"
+    return Path(base) / _pin_folder_name(os.path.realpath(str(core.STATE)))
+
+
+PIN_STATE = ".state"  # in each pin folder: the real path of the devkit state folder whose calls it pins
+
+
+def _pin_folder_name(state: str) -> str:
+    return f"devkit-calls-{os.getuid()}-{hashlib.sha256(state.encode()).hexdigest()[:8]}"
+
+
+def _mark_pin_folder(folder):
+    """Write `folder`'s PIN_STATE marker, the real path of devkit's state folder, when it has none (never through a
+    link planted there): what tells a pin folder whose state folder is gone (stale_pin_folders) from a live one."""
+    from . import core
+    try:
+        fd = os.open(os.path.join(str(folder), PIN_STATE), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except OSError:  # there already, or the folder refuses it: the pins work without it
+        return
+    with os.fdopen(fd, "w") as f:
+        f.write(os.path.realpath(str(core.STATE)) + "\n")
+
+
+def stale_pin_folders(base=None) -> list:
+    """The pin folders in `base` (default this account's temporary folder, core.user_temp_dir) whose devkit state
+    folder is gone, such as a test's home that was removed: the folder's marker (PIN_STATE) names its state folder,
+    the folder's own name is that path's hash, and nothing is at that path any more. A folder without a marker, or
+    whose marker does not match its name, is never listed, nor is one whose state folder is there (a live session's,
+    or a test's that still runs)."""
+    from pathlib import Path
+    from . import core
+    base = str(base or core.user_temp_dir() or "")
+    prefix = f"devkit-calls-{os.getuid()}-"
+    try:
+        entries = sorted((e for e in os.scandir(base) if e.name.startswith(prefix)), key=lambda e: e.name) \
+            if base else []
+    except OSError:
+        return []
+    out = []
+    for e in entries:
+        try:
+            if not e.is_dir(follow_symlinks=False):
+                continue
+            fd = os.open(os.path.join(e.path, PIN_STATE), os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd) as f:
+                state = f.read(4096).strip()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if os.path.isabs(state) and _pin_folder_name(state) == e.name and not os.path.lexists(state):
+            out.append(Path(e.path))
+    return out
 
 
 def pin_path(sid: str, tid: str):
@@ -1083,6 +1209,7 @@ def make_pin_folder(sid: str):
             os.fchmod(fd, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions (0700 is owner-only: this tightens the folder)
         finally:
             os.close(fd)
+    _mark_pin_folder(folder.parent)
     return folder
 
 
@@ -1102,76 +1229,18 @@ def _pid() -> int:
 
 
 def _proc(pid):
-    """(parent pid, start time in seconds with microseconds) of process `pid`, from the kernel: proc_pidinfo on macOS,
-    /proc on Linux. None when it has exited or the system does not say."""
-    import struct
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return None
-    if sys.platform == "darwin":
-        import ctypes
-        try:
-            lib = _proc.lib = getattr(_proc, "lib", None) or ctypes.CDLL("/usr/lib/libproc.dylib")
-            buf = ctypes.create_string_buffer(136)  # struct proc_bsdinfo (PROC_PIDTBSDINFO)
-            if lib.proc_pidinfo(ctypes.c_int(pid), ctypes.c_int(3), ctypes.c_uint64(0), buf, ctypes.c_int(136)) != 136:
-                return None
-        except (OSError, AttributeError):
-            return None
-        sec, usec = struct.unpack_from("QQ", buf, 120)
-        return struct.unpack_from("I", buf, 16)[0], sec + usec / 1e6
-    try:
-        with open(f"/proc/{pid}/stat") as fh:
-            stat = fh.read()
-        fields = stat[stat.rindex(")") + 2:].split()
-        with open("/proc/stat") as fh:
-            boot = next(float(ln.split()[1]) for ln in fh if ln.startswith("btime"))
-        return int(fields[1]), boot + int(fields[19]) / os.sysconf("SC_CLK_TCK")
-    except (OSError, ValueError, StopIteration, IndexError):
-        return None
+    """(parent pid, start time in seconds with microseconds) of process `pid`, from the kernel (core.proc_info). None
+    when it has exited or the system does not say."""
+    from . import core
+    return core.proc_info(pid)
 
 
 def _argv(pid):
-    """The argument list of process `pid` as the kernel keeps it (sysctl KERN_PROCARGS2 on macOS, /proc/<pid>/cmdline
-    on Linux): each argument whole, never `ps`'s joined and escaped line. None when it cannot be read."""
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return None
-    if sys.platform == "darwin":
-        import ctypes
-        import struct
-        try:
-            libc = _argv.libc = getattr(_argv, "libc", None) or ctypes.CDLL("/usr/lib/libc.dylib", use_errno=True)
-            mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
-            size = ctypes.c_size_t(0)
-            if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0 or not size.value:
-                return None
-            buf = ctypes.create_string_buffer(size.value)
-            if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
-                return None
-        except (OSError, AttributeError):
-            return None
-        raw = buf.raw[:size.value]
-        if len(raw) < 4:
-            return None
-        argc = struct.unpack_from("i", raw, 0)[0]
-        rest = raw[4:]
-        at = rest.find(b"\0")  # the executable's path, then NUL padding, then argc arguments
-        if at < 0:
-            return None
-        while at < len(rest) and rest[at:at + 1] == b"\0":
-            at += 1
-        parts = rest[at:].split(b"\0")
-        if argc < 0 or len(parts) < argc:
-            return None
-        return [p.decode("utf-8", "surrogateescape") for p in parts[:argc]]
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as fh:
-            raw = fh.read()
-    except OSError:
-        return None
-    return [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0")[:-1]] if raw else None
+    """The argument list of process `pid` as the kernel keeps it (core.proc_args): each argument whole, never `ps`'s
+    joined and escaped line. None when it cannot be read."""
+    from . import core
+    got = core.proc_args(pid)
+    return got[1] if got else None
 
 
 def _children(parents) -> list:
@@ -1182,15 +1251,78 @@ def _children(parents) -> list:
 
 
 def _read_pin(path):
-    """The pid a pin names; None when there is no pin; -1 when it holds anything but digits."""
+    """The pid a pin names; None when there is no pin; -1 when it holds anything but digits, bytes that are no text
+    included (read as bytes, never decoded in a way that fails), or is no regular file (_pin_bytes)."""
+    text = _pin_text(path)
+    if text is None:
+        return None
+    return int(text) if text and _PIN_TEXT.fullmatch(text) else -1
+
+
+def _pin_bytes(path):
+    """A pin's first bytes, read without waiting and without following a link: None when there is no pin, False when
+    it is no regular file (a FIFO, a socket, a folder or a link planted at its name) or cannot be read. A plain open of
+    a FIFO waits for a writer, so every hook that read one would wait until its time limit."""
+    import stat
     try:
-        with open(path) as fh:
-            text = fh.read(32)
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     except FileNotFoundError:
         return None
     except OSError:
-        return -1
-    return int(text) if _PIN_TEXT.fullmatch(text) else -1
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        return os.read(fd, 32)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _pin_text(path):
+    """A pin's first bytes as ASCII text, "" when they are no ASCII text or no regular file's, or cannot be read, None
+    when there is no pin."""
+    raw = _pin_bytes(path)
+    if raw is None:
+        return None
+    if raw is False:
+        return ""
+    try:
+        return raw.decode("ascii")
+    except UnicodeDecodeError:
+        return ""
+
+
+def _pin_is_no_text(path) -> bool:
+    """Is the pin no text a shell wrote: bytes that are no ASCII text, or no regular file to read them from
+    (_pin_bytes)? The stamp writes digits into a file, so its provenance cannot be checked."""
+    raw = _pin_bytes(path)
+    if raw is None:
+        return False
+    if raw is False:
+        return True
+    try:
+        raw.decode("ascii")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+def _remove_pin(path, budget: list):
+    """Remove the pin at `path` whatever is there: a file, a FIFO or a link (never followed) is unlinked, a folder
+    planted at its name goes through the bounded removal (_remove_tree_at, from its parent opened without following a
+    link), sharing `budget` ([count]) with the other pins of the same read. OSError when it stays."""
+    import stat
+    parent = os.open(os.path.dirname(str(path)), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        name = os.path.basename(str(path))
+        if stat.S_ISDIR(os.lstat(name, dir_fd=parent).st_mode):
+            _remove_tree_at(parent, name, _TREE_DEPTH, budget)
+        else:
+            os.unlink(name, dir_fd=parent)
+    finally:
+        os.close(parent)
 
 
 # The pinned process writes its pin (the shell, as the stamp's first action, once its snapshot or login profile ran)
@@ -1208,6 +1340,66 @@ def _born(path):
     except OSError:
         return None
     return float(getattr(st, "st_birthtime", 0) or st.st_mtime)
+
+
+def _pin_runs(path, pid=None, start=None) -> bool:
+    """Does the pin at `path` name a process that runs now and that wrote it: the pid it holds (or `pid`), started at
+    most PIN_CLOCK_S after the pin was born and no more than PIN_BIRTH_S before (`start`, else the kernel's), so a
+    pid the system gave to a newer process is not the pin's."""
+    named = _read_pin(path)
+    if not isinstance(named, int) or named <= 1 or (pid is not None and named != pid):
+        return False
+    if start is None:
+        info = _proc(named)
+        if info is None:
+            return False
+        start = info[1]
+    born = _born(path)
+    return born is not None and start - PIN_CLOCK_S <= born <= start + PIN_BIRTH_S
+
+
+PIN_GONE_S = 600.0  # seconds a pin whose process is gone stays (its call's end audits read it); in_tool_call drops it
+_PINS_MAX = 5000  # pin files in_tool_call reads at most: a flood past it reads as inside a call (fail closed)
+
+
+def in_tool_call(lineage: list) -> str:
+    """Does a process of `lineage` ([(pid, start time)], a hook's own process and its parents, core.lineage) run as
+    the shell of a recorded tool call, or below one? The PreToolUse hook pins every shell call it stamps to its shell
+    (the stamp's first action writes the shell's $$), and `exec` keeps that pid, so a `dev hook` that a call runs, or
+    that a call's shell replaces itself with, has the pinned process among its own. -> the call's pin file name, ""
+    when none holds one of them. Pins whose process is gone go once they are PIN_GONE_S old, or dated more than that
+    ahead (a time anyone can set); more than _PINS_MAX pin files, and a pin younger than that which holds bytes that
+    are no text or is no regular file (its provenance cannot be checked), read as inside a call. Every pin is read
+    without waiting, so a FIFO planted as one answers at once (_pin_bytes)."""
+    want = {pid: start for pid, start in lineage}
+    base, seen, budget = pin_dir(), 0, [_SWEEP_MAX]
+    try:
+        folders = [d for d in os.scandir(base) if d.is_dir(follow_symlinks=False)]
+    except OSError:
+        return ""
+    now = time.time()
+    for folder in folders:
+        try:
+            names = [e for e in os.scandir(folder.path) if e.name.endswith(".pin")]
+        except OSError:
+            continue
+        for e in names:
+            seen += 1
+            if seen > _PINS_MAX:
+                return "more pin files than devkit reads"
+            named = _read_pin(e.path)
+            if named in want and _pin_runs(e.path, named, want[named]):
+                return e.name
+            if isinstance(named, int) and _proc(named) is None:
+                try:
+                    if abs(now - os.lstat(e.path).st_mtime) > PIN_GONE_S:
+                        _remove_pin(e.path, budget)
+                        continue
+                except OSError:
+                    continue
+            if named == -1 and _pin_is_no_text(e.path):
+                return f"{e.name}, a pin that is no text"
+    return ""
 
 
 def _write_pin(path, pid: int) -> bool:
@@ -1387,7 +1579,7 @@ def _verify(agent: str, sid: str, value: str, now, args=()) -> _Verdict:
     caller = str(entry.get("caller") or "main")[:80]
     chain = _chain()
     pids = [p for p, _ in chain]
-    agents = [p for p, line in chain if core.is_agent_process(line)]
+    agents = [p for p, line in chain if core.is_agent_process(line, p)]
     owner = entry.get("agent_pid")
     above = tuple(pids[:pids.index(owner) + 1] if owner in pids else pids)
     if not isinstance(owner, int):  # the hook could not tell which agent runs the call: no binding to a process
@@ -1582,7 +1774,10 @@ def ledger_folder(sid: str) -> int:
 def keep_background(entry: dict):
     """The PostToolUse of a background shell call (it closes as soon as it starts), text-pinned or carrying its token:
     its entry is kept for BACKGROUND_KEEP_S so the dev command it starts can still name its caller for a read or a
-    wait (never a state change). Written in the session's folder opened without following a link (ledger_folder)."""
+    wait (never a state change). Written in the session's folder opened without following a link (ledger_folder),
+    whole under a name of its own that no reader takes, then renamed onto the record's name: a reader never sees a
+    record half written (it would take it for an unreadable one and remove it), and a file or link already at that
+    name is replaced, never written through."""
     if entry.get("pin_by") not in ("text", "shell", "dev") or not entry.get("background"):
         return
     name = background_path("-", str(entry.get("tool_use_id") or "")).name
@@ -1590,21 +1785,21 @@ def keep_background(entry: dict):
         folder = ledger_folder(str(entry.get("session") or ""))
     except OSError:
         return
+    tmp = f"{name}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
     try:
-        for _ in range(2):  # a file or link already there is removed, never written through
-            try:
-                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
-            except FileExistsError:
-                try:
-                    os.unlink(name, dir_fd=folder)
-                except OSError:
-                    return
-                continue
-            except OSError:
-                return
-            with os.fdopen(fd, "w") as fh:
-                fh.write(json.dumps(entry))
-            return
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+    except OSError:
+        os.close(folder)
+        return
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(entry))
+        os.replace(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
+    except OSError:
+        try:
+            os.unlink(tmp, dir_fd=folder)
+        except OSError:
+            pass
     finally:
         os.close(folder)
 
@@ -1876,7 +2071,7 @@ def _text_verdict(agent: str, sid: str, args: list, changes: bool, now, strict: 
     above = tuple(pids[:pids.index(owner) + 1] if owner in pids else pids)
     if not isinstance(owner, int):
         return no("caller.token-unpinned", "its call's agent process is not known", UNPINNED, above)
-    agents = [p for p, line in chain if core.is_agent_process(line)]
+    agents = [p for p, line in chain if core.is_agent_process(line, p)]
     if not agents:
         return no("caller.stale-token", "no agent process runs it (detached)", STALE, above)
     if agents[0] != owner:

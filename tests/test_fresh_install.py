@@ -76,8 +76,15 @@ class FreshInstallTests(unittest.TestCase):
         code = entry.read_text()
         anchor = "from devkit.cli import main"
         assert code.count(anchor) == 1
+        # The parent is the installer's shell, in both forms core._ancestry answers, and the kernel confirms its
+        # program as it does a real one's: a parent it cannot confirm counts as an agent (core.set_by_developer).
         code = code.replace(anchor, 'from devkit import core\n'
-                            'core._ancestry = lambda: ["/bin/bash -s -- --yes"]\n' + anchor)
+                            '_shell, _args, _exe = 101, core.proc_args, core.exe_path\n'
+                            'core._ancestry = lambda pids=False: ([(_shell, "/bin/bash -s -- --yes")] if pids\n'
+                            '                                     else ["/bin/bash -s -- --yes"])\n'
+                            'core.proc_args = lambda pid: (("/bin/bash", ["/bin/bash", "-s", "--", "--yes"])\n'
+                            '                              if pid == _shell else _args(pid))\n'
+                            'core.exe_path = lambda pid: "/bin/bash" if pid == _shell else _exe(pid)\n' + anchor)
         entry.write_text(code)
         for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-q", "-m", VERSION),
                      ("tag", "-a", TAG, "-m", TAG)):

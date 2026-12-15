@@ -1,13 +1,14 @@
 # Troubleshooting
 
 This page lists where devkit keeps its logs and state, the problems people run into most, and how to reset. Start
-with `dev doctor`: every failed check prints the command that fixes it.
+with `dev doctor`: every failed check prints the command that fixes it. When a problem started after a Claude Code,
+Claude Desktop, or Codex update, compare your versions with [Where to use devkit › Host versions](surfaces.md#host-versions).
 
 ## Logs and state
 
 | Path | Content |
 | --- | --- |
-| `~/.local/state/devkit/logs/hooks.log` | Hook errors (with tracebacks), skill reminders, sessions registered at their first prompt |
+| `~/.local/state/devkit/logs/hooks.log` | Hook errors (with tracebacks), skill reminders, sessions registered at their first prompt, the work a hook's time budget skipped, and member bindings a busy hook dropped and a later one made |
 | `~/.local/state/devkit/logs/sync.log` | Background syncs (the `sync` job, the session hooks, and the queued near-real-time syncs); rotated at 2 MB |
 | `~/.local/state/devkit/logs/jobs/<job>.log` | Each scheduled job's output; `<job>.launchd.log` holds launchd's own messages |
 | `~/.local/state/devkit/jobs/journal.jsonl` | Every job run: start, end, exit code, duration, last line (`dev jobs journal`) |
@@ -16,16 +17,21 @@ with `dev doctor`: every failed check prints the command that fixes it.
 | `~/.local/state/devkit/flaky.jsonl` | CI re-runs with `dev run rerun --flaky` and their reasons |
 | `~/.local/state/devkit/handoff-push-failed.json` | Present while the handoff repository cannot be pushed |
 | `~/.local/state/devkit/lessons-usage.json` | How each lesson was used on this machine |
-| `~/.local/state/devkit/logs/config.log` | Settings restored by `dev config repair` and changes refused by ConfigChange |
+| `~/.local/state/devkit/logs/config.log` | Settings restored by `dev config repair` (`repaired <target> <key>: <old> -> <new>`, only for a repair that wrote), a repair that waited 120 s for another and changed nothing (`left everything unrepaired: …`), the lock turned on or off, an unlock that left the managed-settings drop-in in place (`unlock left the managed-settings drop-in: …`), and changes refused by ConfigChange |
 | `~/.local/state/devkit/canary.jsonl` | Status block results per reply: marker, format score, excerpt of misses (90 days) |
 | `~/.local/state/devkit/status/` | The latest status block per project, stored as one line |
 | `~/.local/state/devkit/sessions/` | Session records (expire after 7 days) |
 | `~/.local/state/devkit/runs/` | `dev progress` runs, one file per session |
+| `~/.local/state/devkit/messaging-v2/settled/` | Crew messages settled for a day (closed, answered, or read by their recipient), moved out of the live run, one folder per run. `dev crew read`, `dev crew inbox --all`, and the dashboard still show them; once the run has ended, `dev gc` removes each file older than 30 days |
+| `devkit-calls-<uid>-<hash>/` in the temporary folder macOS gives your account (`getconf DARWIN_USER_TEMP_DIR`) | The call pins: one folder per session, one file per open shell call, which holds the process ID of the call's shell. No environment variable moves this folder. A hook removes a pin whose process is gone once it is 10 minutes old |
 | `~/.local/state/devkit/timing/` | Turns, slow commands, subagents, and finished runs, one file per month (`dev time`) |
+| `~/.local/state/devkit/timing/hooks/` | How long each hook run took, with its session and what its time budget skipped, one file per day, kept 92 days (`dev time`) |
+| `~/.local/state/devkit/binds/` | Crew members' bindings that a busy hook dropped, one folder per session, until the session's next hook makes them (at most a day). A file there that does not parse, or a link, is renamed `<name>.unreadable` and kept for you to look at: devkit never reads it again and never removes it |
 | `~/.local/state/devkit/trash.jsonl` | Every `dev rm` (and replaced file of `dev mv` and `dev cp`): what went to the Trash, from where, and why |
 | `~/.local/state/devkit/cache/ci/` | Recent CI/CD runs and typical durations for `dev ci status` |
 | `~/.local/state/devkit/backups/` | Copies of every file devkit rewrote |
 | `~/.local/state/devkit/cache/` | GitHub user and organizations, sizes; `prs/` holds PR lists |
+| `~/.local/state/devkit/cache/git/` | The git answers of `dev ls` and `dev overview` that depend only on refs (branches, last commits, commits to push, merged branches), one file per repository, kept until a ref, a HEAD, or the git configuration changes |
 
 ```bash
 dev jobs                                                  # every scheduled job: loaded, last run, next run
@@ -422,6 +428,7 @@ change instead of taking it as the tech lead's, and records why:
 | `this call's token is in use by another shell, so it names nobody: run it again in your own call` | Another shell than the one the agent ran the call in used the token. Run the command in your own call |
 | `devkit could not verify which Codex thread runs this: run it as one plain dev command (no pipeline, script or other command around it)` | Codex asks before it runs commands, so the compound command carried no token. Run the `dev` command alone |
 | `this call's token and its lane variable or thread name different callers` | The command sets `DEVKIT_FROM_AGENT` or `CODEX_THREAD_ID` to another caller. Run it without setting them |
+| `devkit could not tell which agent process runs this call, so its token names nobody for a state change: run it again as a command of its own` | devkit found no agent process among the call's parent processes. Run the command again, alone. If every state change is refused this way in Claude Desktop's Code tab (`dev progress start`, `dev progress step`, `dev crew ask --decision`), the session runs a devkit older than 26.12.0, which could not read the app's path to Claude Code: update with `dev update`, then start a new session |
 
 Reads and waits, such as `dev crew read` and `dev watch --wait`, are not refused. `dev audit --action caller` lists
 the records ([The audit trail › Caller identity records](audit.md#caller-identity-records)). Outside Claude Code's
@@ -429,11 +436,67 @@ bypass mode, or with a Codex approval policy other than `never`, a call of one p
 goes out as written and its own shell names its caller ([The crew › Who is calling](crew.md#who-is-calling)): do not add an allow rule for
 `export` to get a token on every call, since it would allow any command that starts with an export.
 
+### Progress and gates stop after an agent update
+
+When Claude Code, Claude Desktop, or Codex updates itself while a session runs, that session can stop working with
+devkit: the tech lead's `dev progress` and `dev crew decide` commands are refused, crew messages stop arriving,
+and the end-of-turn checks and crew gates no longer run. The update deleted the program file of the agent that
+still runs the session, and macOS keeps no executable path for a process whose file is gone. devkit then cannot
+confirm that the session's hooks run below an agent, so rather than guess, it lets each of them act as no session.
+The agent's own tool calls still run.
+
+| What you see | Fix |
+| --- | --- |
+| `hooks.log` lines such as `<event> <agent>: acts as no session: no agent process runs above it: a host starts its hooks below its agent`, each with a `caller.hook-refused` record in the audit trail | Restart the session. A new session runs the updated program, and its hooks work again |
+
+To check for these lines:
+
+```bash
+grep "acts as no session" ~/.local/state/devkit/logs/hooks.log | tail -5
+dev audit --action caller.hook-refused
+```
+
+A line with another reason, such as `it runs inside a tool call`, means a tool call ran a devkit hook itself, which
+an agent never does: see [The audit trail › Caller identity records](audit.md#caller-identity-records).
+
+### A hook skipped work or ran out of time
+
+Each hook run has a time budget a little under the limit its agent gives it (see
+[Agent setup › The hook time budget](agent-setup.md#the-hook-time-budget)). `hooks.log` says when the budget changed
+what a hook did:
+
+| Line in `hooks.log` | What it means |
+| --- | --- |
+| `<event> <agent>: time budget: half of 8.0 s spent, so it skipped continuity, messages (the next hook does them); ended after 6.1 s` | The hook spent half its budget on the work that must run, so it left bookkeeping (here, the continuity checkpoint and message delivery) to the next hook. Nothing is lost |
+| `<event> <agent>: the binding of <agent id> waited for the session's record and dropped (…); the session's next hook binds it` | A crew member's link to its lane and step found the session record busy for the whole wait. The audit trail records `crew.bind-dropped`, and a file in `~/.local/state/devkit/binds/` keeps it for the next hook |
+| `bind retry <agent>: <agent id>, dropped at <event>, is bound now` | The session's next hook made the binding that was dropped |
+
+A dropped binding that no hook makes within a day is let go. To see which hooks come close to their limit, run
+`dev time`: its Hooks section shows each event's median, P95 (the time 95 percent of runs stay under), and longest run beside the limit. A run the
+agent still stopped at its limit is recorded as a `hook` failure for the [bug registry](bug-registry.md), with its
+session, and `dev bug ls` shows whether the registry already knows it.
+
 ### Codex profile models are not available
 
-`dev doctor` reports "profile models available" failing when your account does not offer a profile's model. List the
-models with `codex debug models`, set `codex.profiles` in `~/.config/devkit/config.json` (see
-[Models and tokens](models-and-tokens.md#configuration-keys)), and run `dev install --only codex`.
+`dev install` writes, for `review_model` and each profile, the first model of `model_fallbacks` your account lists
+when it lacks devkit's preferred one, and says so (see
+[Models and tokens › Codex profiles](models-and-tokens.md#codex-profiles)). `dev doctor` then reports:
+
+| Row | Says | Fix |
+| --- | --- | --- |
+| `review model available` or `profile models available` | Neither the preferred model nor any of its fallbacks is on this account | List the models with `codex debug models`; set `codex.profiles` in `~/.config/devkit/config.json` (see [Models and tokens](models-and-tokens.md#configuration-keys)), and run `dev install --only codex`. For `review_model`, tell the devkit team which model `/review` should use |
+| The same rows, as a warning | `not checked: the account's model list could not be read` | Run `codex debug models`, then `dev doctor` |
+| `model you chose`, as a warning | Your own `model` is not on this account | Pick one with `/model` in Codex |
+
+### `dev doctor` cannot read Codex's plugins
+
+The Codex `plugins` row reads `codex plugin list --json`. It warns, instead of failing, when the list could not be
+read (could not read `codex plugin list`: the reason) or Codex answered without OpenAI's remote catalog
+(`not checked: remote catalog unreachable`). A cold read of the catalog can take about two minutes, so the first
+doctor run of the day waits once, for up to 180 s. Run `codex plugin list --json` to see the reason, then `dev doctor`
+again; offline, run it again once you are online. A plugin `withdrawn from OpenAI's catalog` is not missing: remove
+it from your set with the `dev ext remove` command the row prints. See
+[Skills and plugins › Codex plugins](skills-and-plugins.md#codex-plugins).
 
 ### No desktop notifications
 
@@ -761,9 +824,11 @@ echo $DOCKER_HOST          # unix://…/.colima/default/docker.sock (open a new 
 - Apply everything again: `dev install` (idempotent), or `dev setup` to change your choices.
 - Restore one file: copy it back from `~/.local/state/devkit/backups/<name>.<timestamp>`.
 - Fetch skills again: delete `~/.local/share/devkit/` and run `dev install --only skills`.
-- Clear caches: delete `~/.local/state/devkit/cache/`.
+- Clear caches: delete `~/.local/state/devkit/cache/`. devkit rebuilds each one when it next needs it. To make
+  `dev ls` and `dev overview` read git again without clearing the rest, delete `~/.local/state/devkit/cache/git/`;
+  the hourly `dev sync` and `dev gc` read everything from git again anyway.
 - Stop a scheduled job: `dev jobs disable <job>` (or `launchctl bootout gui/$UID/com.devkit.job.<job>` until the next
   `dev install`).
 
 See also [Getting started › What devkit touches](getting-started.md#what-devkit-touches-and-how-to-undo-it),
-[Agents](agents.md), and [Teams and machines](teams.md).
+[Agent setup](agent-setup.md), and [Teams and machines](teams.md).

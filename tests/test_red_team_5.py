@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 from devkit import peers  # noqa: E402
 from devkit import progress as pg  # noqa: E402
 from codexrollout import OTHER, SID, CodexCase  # noqa: E402

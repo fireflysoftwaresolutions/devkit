@@ -36,6 +36,9 @@ import devkit at module level, for a run of one of them alone). It:
    import, a class or module fixture) fails the next test that ends, or the run itself when no test is left;
 8. removes the temporary home when the run ends.
 
+Importing this module installs a finder that runs `activate()` when devkit is first imported (_ActivateBeforeDevkit),
+so a module that imports it, or tests/_sandbox.py, above its devkit imports is isolated without calling it.
+
 A second call (tests/__init__.py, then such a module) changes nothing. When devkit was imported first, `activate()`
 does nothing either: its paths are already bound to the real home, so the run is not hermetic, and test_hermetic
 says so with the command to use.
@@ -48,6 +51,13 @@ state through devkit's hooks while the suite runs (`report()`):
   is only reported, on stderr;
 - in a run that is not isolated there is no such mark: every change counts, but those below the files the live hooks
   own (LIVE_WRITERS), which only count when they carry a mark.
+
+A hook acts as a session only when an agent process runs above it (devkit.hooks._agent_above), and a test that runs a
+hook in its own process has none above it where CI runs it. Activation therefore puts an import hook in place
+(_AgentAboveStandIn): when devkit.hooks loads in a test process, its _agent_above becomes a stand-in that passes, and
+REAL_AGENT_ABOVE keeps the real one for the tests of that rule. A hook that a test starts as a process of its own
+imports devkit without this module and keeps the real rule: the test starts it below a stand-in agent, a real
+executable named after one (agent_program, below_agent), as a host starts its hooks.
 """
 from __future__ import annotations
 
@@ -640,6 +650,21 @@ def home_base() -> str:
 def _cleanup(root: str, owner: int):
     if os.getpid() == owner:
         shutil.rmtree(root, ignore_errors=True)
+        drop_pin_folders()
+
+
+def drop_pin_folders(base=None) -> list:
+    """Remove the call-pin folders in the account's temporary folder (`base`, default the real one) whose devkit state
+    folder is gone: the run's homes and the tests' own, once removed (devkit.identity.stale_pin_folders). A folder
+    whose state folder is there, a live session's or another run's, stays. -> the folders removed."""
+    try:
+        from devkit import identity
+    except ImportError:
+        return []
+    gone = identity.stale_pin_folders(base)
+    for folder in gone:
+        shutil.rmtree(folder, ignore_errors=True)
+    return gone
 
 
 def _record_real(home: str, homes: set):
@@ -675,6 +700,81 @@ def scrub(environ) -> list:
     return changed
 
 
+REAL_AGENT_ABOVE = []  # devkit.hooks._agent_above as devkit defines it, once a test process loaded devkit.hooks
+
+
+class _AgentAboveStandIn:
+    """The import hook of the module docstring: a meta path finder for devkit.hooks alone, which runs the module as
+    its own loader does, then keeps its _agent_above in REAL_AGENT_ABOVE and puts a stand-in that passes in its
+    place."""
+
+    def find_spec(self, name, path=None, target=None):
+        if name != "devkit.hooks":
+            return None
+        import importlib.machinery
+        spec = importlib.machinery.PathFinder.find_spec(name, path)
+        if spec is None or spec.loader is None or not hasattr(spec.loader, "exec_module"):
+            return spec
+        run = spec.loader.exec_module
+
+        def exec_module(module):
+            run(module)
+            real = getattr(module, "_agent_above", None)
+            if real is not None:  # a devkit that has the rule
+                REAL_AGENT_ABOVE[:] = [real]
+                module._agent_above = lambda lineage: True
+        spec.loader.exec_module = exec_module
+        return spec
+
+
+def _stand_in_agent_above():
+    if not any(isinstance(f, _AgentAboveStandIn) for f in sys.meta_path):
+        sys.meta_path.insert(0, _AgentAboveStandIn())
+
+
+def agent_program(path) -> Path:
+    """A real executable at `path`, named after an agent (claude, codex, or a path such as Claude Desktop's): a copy
+    of /bin/bash, so the kernel's executable path names the agent as the real program's does (core.agent_process:
+    neither argv[0] nor a link proves an agent). A test starts a hook below one when the hook must run below an agent
+    (devkit.hooks._agent_above), as a host starts it: `[agent, "-c", '"$@"; exit $?', name, hook...]` keeps bash the
+    hook's parent. macOS kills a copy of a system binary, so on macOS the copy is re-signed ad hoc, once per test run,
+    and each name gets a copy of that signed file, made with its mode beside the template and moved into place whole:
+    macOS refuses changes inside an app bundle once a program in it has run, so nothing but that rename happens at
+    `path`, and a test gives each such program a bundle of its own."""
+    path = Path(path)
+    if os.path.lexists(path):
+        return path
+    template = Path(_S.get("root") or tempfile.gettempdir()) / "agent-bash" / "bash"
+    if not template.exists():
+        template.parent.mkdir(parents=True, exist_ok=True)
+        tmp = template.with_name(f"bash.{os.getpid()}.tmp")
+        shutil.copyfile("/bin/bash", tmp)  # its bytes only: the system file's mode and flags stay with it
+        tmp.chmod(0o755)
+        if sys.platform == "darwin":
+            import subprocess
+            try:
+                r = subprocess.run(["codesign", "--force", "--sign", "-", str(tmp)], capture_output=True, text=True,
+                                   timeout=60)
+            except (OSError, subprocess.SubprocessError) as e:
+                raise RuntimeError(f"the stand-in agent needs codesign to sign its copy of /bin/bash: {e}") from e
+            if r.returncode != 0:
+                raise RuntimeError(f"codesign could not sign the stand-in agent's copy of /bin/bash: {r.stderr[-500:]}")
+        os.replace(tmp, template)  # whole or not at all, for test processes that share the run's root
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(template.parent), prefix="copy.")
+    os.close(fd)
+    shutil.copy2(str(template), tmp)  # the template's bytes and its mode, 0755
+    os.replace(tmp, path)
+    return path
+
+
+def below_agent(agent: str, argv, folder) -> list:
+    """The command line that starts `argv` as a child of a stand-in agent named `agent` (claude or codex), whose copy
+    lives in `folder` (agent_program): bash runs it and stays its parent, as an agent starts its hooks."""
+    host = agent_program(Path(folder) / agent)
+    return [str(host), "-c", '"$@"; exit $?', agent, *(str(a) for a in argv)]
+
+
 def activate() -> dict:
     """Isolate the run (see the module docstring). Returns the state: active, late, root, home, real, violations."""
     if _S["active"] or _S["late"]:
@@ -689,6 +789,7 @@ def activate() -> dict:
         _S.update(active=True, root=os.path.dirname(inherited), home=inherited, guard=_sandbox._run_guard())
         sys.addaudithook(_hook)
         _fail_each_test_that_trips()
+        _stand_in_agent_above()
         return _S
     _record_real(os.path.expanduser("~"), real_homes())
     root = tempfile.mkdtemp(prefix="devkit-hermetic-", dir=home_base())
@@ -707,6 +808,7 @@ def activate() -> dict:
     _S["active"] = True
     sys.addaudithook(_hook)
     _fail_each_test_that_trips()
+    _stand_in_agent_above()
     return _S
 
 
@@ -813,3 +915,22 @@ def report() -> tuple:
 
 def state() -> dict:
     return _S
+
+
+class _ActivateBeforeDevkit:
+    """A finder first on sys.meta_path that activates the sandbox when devkit is first looked up, then lets the
+    regular finders load it. A module that imports this one, tests/_sandbox.py or a helper that imports either, and
+    then devkit, gets the run's temporary home even if it never calls activate(): a probe that imports a test helper
+    by path, or one module run alone. Importing this module alone changes nothing, so tests/__init__.py still reads
+    its part of the run before it activates. It finds nothing itself, and a module imported before devkit was (a
+    run that is not isolated) stays as activate() leaves it."""
+
+    def find_spec(self, name, path=None, target=None):
+        if name == "devkit" and not (_S["active"] or _S["late"]):
+            activate()
+        return None
+
+
+if not any(isinstance(f, _ActivateBeforeDevkit) or type(f).__name__ == "_ActivateBeforeDevkit"
+           for f in sys.meta_path):
+    sys.meta_path.insert(0, _ActivateBeforeDevkit())

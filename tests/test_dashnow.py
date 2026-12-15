@@ -23,6 +23,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 import dashfixture as fx  # noqa: E402
 import now_contract  # noqa: E402
 from devkit import dashboard, dashserver, progress as pg  # noqa: E402

@@ -11,6 +11,8 @@ from unittest import mock
 
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE / 'lib'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 from devkit import cli, core, setup, toolchain, wizard  # noqa: E402
 from tests.test_wizard import FakeTerm, fake_survey, line_mode  # noqa: E402
 
@@ -137,6 +139,8 @@ class ToolchainApplicabilityTests(unittest.TestCase):
                     stack.enter_context(mock.patch.object(core, "sh", return_value=(0, "", "")))
                     install = stack.enter_context(mock.patch.object(wizard.subprocess, "call", return_value=0))
                     stack.enter_context(mock.patch.object(wizard, "install_playwright_skill"))
+                    stack.enter_context(mock.patch.object(setup, "ensure_pinned_chromium"))  # no real download
+                    stack.enter_context(mock.patch.object(setup, "move_npm_pins"))  # no real npm install
                     with contextlib.redirect_stdout(io.StringIO()):
                         setup.setup_tools()
                     npm = [call.args[0] for call in install.call_args_list if call.args[0][0] == "npm"]
@@ -158,6 +162,8 @@ class ToolchainApplicabilityTests(unittest.TestCase):
                         mock.patch.object(core, "have", return_value=True), \
                         mock.patch.object(wizard, "missing_packages", return_value=[]), \
                         mock.patch.object(wizard, "missing_npm_packages", return_value=[]), \
+                        mock.patch.object(setup, "ensure_pinned_chromium"), \
+                        mock.patch.object(setup, "move_npm_pins"), \
                         mock.patch.object(core, "sh", side_effect=command), contextlib.redirect_stdout(io.StringIO()):
                     setup.setup_tools()
                 installs = [a for a in calls if a[:3] == ["az", "extension", "add"]]

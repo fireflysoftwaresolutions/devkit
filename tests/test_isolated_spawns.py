@@ -20,6 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "lib" / "devkit"
 sys.path.insert(0, str(ROOT / "lib"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import jobs, mcp, wizard  # noqa: E402
 
 # An element that names devkit's own entry point (or the Desktop extension's launcher, which execs it).

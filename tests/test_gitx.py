@@ -383,6 +383,24 @@ class BranchTests(unittest.TestCase):
             self.assertNotIn("fix/picked", git(s.repo, "branch", "--format=%(refname:short)").split())
             self.assertIn("fix/picked  merged by content: 1 commit has an equivalent in origin/main", out)
 
+    # A long-lived branch the delivery policy names (a staging branch of its release flow) is never deleted, merged
+    # or not, as develop is not
+    def test_clean_keeps_a_branch_the_delivery_policy_names(self):
+        with Sandbox() as s:
+            policy = delivery.policy_path(delivery.scope_for(s.repo))
+            policy.parent.mkdir(parents=True, exist_ok=True)
+            policy.write_text(json.dumps({"branch_model": "trunk", "release_flow": "feat/* → staging → main"}))
+            s.branch("staging")
+            s.commit("feat: stage the thing")
+            git(s.repo, "switch", "-q", "main")
+            git(s.repo, "merge", "-q", "--ff-only", "staging")
+            git(s.repo, "push", "-q", "origin", "main")
+            rc, out, err = dev("branch", "clean", "--offline", "--json")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(out), {"delete": [], "keep": [
+                {"branch": "staging", "why": "a long-lived branch the delivery policy's release_flow names"}],
+                "applied": False})
+
     def test_clean_offline_finds_a_branch_merged_by_content_without_github(self):
         with Sandbox() as s:
             s.branch("fix/picked")
@@ -778,6 +796,20 @@ class LocalCiTests(unittest.TestCase):
             self.assertFalse(any(st["blocking"] for st in jobs["test"]["steps"]))
             rc, out, _ = dev("ci", "--run", "--dry-run")
             self.assertIn("$ test › Lint", out)
+
+    def test_a_quoted_value_followed_by_a_comment_reaches_the_step_without_its_quotes(self):
+        with Sandbox() as s:
+            s.write(".github/workflows/ci.yml", (
+                "name: CI\non: [pull_request]\nenv:\n  UV_LOCKED: \"1\" # the lockfile only\njobs:\n  test:\n"
+                "    runs-on: ubuntu-latest\n    env:\n      MODE: 'it''s strict'   # single quotes\n    steps:\n"
+                "      - name: Check\n        env:\n          TAB: \"a\\tb\" # escapes\n"
+                "        run: test \"$UV_LOCKED\" = 1 && test \"$MODE\" = \"it's strict\"\n"))
+            s.branch("feat/ci")
+            s.commit("ci: quoted values with comments")
+            check = gitx.plan(str(s.repo))[0]["steps"][0]
+            self.assertEqual(check["env"], {"UV_LOCKED": "1", "MODE": "it's strict", "TAB": "a\tb"})
+            rc, out, err = dev("ci", "--run")
+            self.assertEqual(rc, 0, out + err)
 
     def test_run_records_evidence_that_push_accepts_without_attestation(self):
         with Sandbox() as s:
@@ -1347,6 +1379,26 @@ class RunnerSetupInsideACheckTests(unittest.TestCase):
                 self.assertTrue(got[name]["blocking"], got[name]["skip"])
                 self.assertRegex(got[name]["skip"] or "", r"writes \$LOG, a path this Mac cannot tell next to a check")
         for name in ("Temp last", "Quoted"):
+            with self.subTest(step=name):
+                self.assertEqual((got[name]["skip"], got[name]["blocking"]), (None, False))
+
+    # A variable set inside `$(…)`, `( … )` or one element of a pipeline stays in that subshell: `LOG=~/.bashrc;
+    # X=$(LOG=pytest.log; echo); pytest > "$LOG"` writes ~/.bashrc, as `echo x | LOG=pytest.log; pytest > "$LOG"`
+    # does, but devkit read LOG as pytest.log and ran both. Inside the subshell its own value holds, and a `cd` in a
+    # substitution leaves the step's folder as it was.
+    def test_a_variable_or_folder_set_in_a_subshell_or_a_pipeline_stays_there(self):
+        with Sandbox() as s, mock.patch.dict(os.environ, {"HOME": str(s.root)}):
+            got = self.plan_steps(s, {"Substitution": 'LOG=~/.bashrc; X=$(LOG=pytest.log; echo); pytest > "$LOG"',
+                                      "Pipeline": 'LOG=~/.bashrc; echo x | LOG=pytest.log; pytest > "$LOG"',
+                                      "Piped first": 'LOG=~/.bashrc; LOG=pytest.log | cat; pytest > "$LOG"',
+                                      "Group": 'LOG=~/.bashrc; (LOG=pytest.log); pytest > "$LOG"',
+                                      "Inside": 'LOG=~/.bashrc; (LOG=pytest.log; pytest > "$LOG")',
+                                      "Folder": "X=$(cd /opt); rm -rf ghc"})
+        for name in ("Substitution", "Pipeline", "Piped first", "Group"):
+            with self.subTest(step=name):
+                self.assertTrue(got[name]["blocking"], got[name]["skip"])
+                self.assertRegex(got[name]["skip"] or "", r"into a dotfile of the home folder next to a check")
+        for name in ("Inside", "Folder"):
             with self.subTest(step=name):
                 self.assertEqual((got[name]["skip"], got[name]["blocking"]), (None, False))
 
@@ -1930,11 +1982,12 @@ class PrTests(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         return out
 
-    def auto_merge(self, s, after, repo=None, pr=None, code=0):
+    def auto_merge(self, s, after, repo=None, pr=None, code=0, deletes=False):
         """`dev pr merge 7 --auto` on a PR whose checks still run and that the base branch's protection holds (merge
-        state BLOCKED); `after`: what GitHub says of the PR once gh returned. -> (stdout, stderr)"""
+        state BLOCKED); `after`: what GitHub says of the PR once gh returned; `deletes`: the repository deletes a
+        merged PR's branch. -> (stdout, stderr)"""
         s.gh.on(["repo", "view"], {"squashMergeAllowed": True, "viewerDefaultMergeMethod": "SQUASH",
-                                   "deleteBranchOnMerge": False})
+                                   "deleteBranchOnMerge": deletes})
         s.gh.on(["api", "repos/acme/widget"], dict({"allow_auto_merge": True}, **(repo or {})))
         s.gh.on(["pr", "merge"], "")
         s.gh.on(["pr", "view"], dict(_pr(statusCheckRollup=[{"status": "IN_PROGRESS"}], mergeStateStatus="BLOCKED",
@@ -2120,6 +2173,90 @@ class PrTests(unittest.TestCase):
             self.assertIn("merged #7", out)
             self.assertNotIn("kept", out)
             self.assertRegex(err, rf"(?m)^{re.escape(ui.WARN)} kept .*wt-invoice: it has uncommitted")
+
+    def merged_on_github(self, s, head, delete=False):
+        """`head` (checked out), pushed and merged into main with a merge commit on GitHub (another clone stands in
+        for it); GitHub deletes the remote branch only with `delete`. -> the branch's tip"""
+        tip = s.commit(f"feat: work on {head}")
+        git(s.repo, "push", "-q", "-u", "origin", head)
+        o = s.other()
+        git(o, "fetch", "-q", "origin")
+        git(o, "switch", "-q", "main")
+        git(o, "pull", "-q", "--ff-only", "origin", "main")
+        git(o, "merge", "-q", "--no-ff", "-m", f"Merge pull request #7 from acme/{head}", f"origin/{head}")
+        git(o, "push", "-q", "origin", "main")
+        if delete:
+            git(o, "push", "-q", "origin", "--delete", head)
+        s.gh.on(["repo", "view"], {"mergeCommitAllowed": True, "viewerDefaultMergeMethod": "MERGE",
+                                   "deleteBranchOnMerge": True})
+        s.gh.on(["pr", "merge"], "")
+        s.gh.on(["pr", "view"], _pr(headRefName=head, headRefOid=tip, isCrossRepository=False,
+                                    mergeCommit={"oid": s.head(repo=o)}))
+        return tip
+
+    # dev pr merge on a PR from the long-lived develop branch asked gh to delete develop, deleted the local develop and
+    # said "remote branch deleted", though branch protection kept it on GitHub. A branch the delivery policy names
+    # (here a staging branch in its release flow) is long-lived the same way.
+    def test_merging_a_pr_from_a_long_lived_branch_keeps_it_here_and_on_github(self):
+        for head, why in (("develop", "a permanent branch"),
+                          ("staging", "a long-lived branch the delivery policy's release_flow names")):
+            with self.subTest(head=head), Sandbox() as s:
+                policy = delivery.policy_path(delivery.scope_for(s.repo))
+                policy.parent.mkdir(parents=True, exist_ok=True)
+                policy.write_text(json.dumps({"branch_model": "gitflow", "release_flow": "feat/* → staging → main"}))
+                s.branch(head)
+                tip = self.merged_on_github(s, head)
+                rc, out, err = dev("pr", "merge", "7")
+                self.assertEqual(rc, 0, out + err)
+                self.assertNotIn("--delete-branch", s.gh.called("pr", "merge")[0])
+                self.assertEqual(gitx._ref_sha(s.repo, f"refs/heads/{head}"), tip)
+                self.assertIn(f"merged #7 (merge) into main · {head} kept: {why}", out)
+                self.assertNotIn("deleted", out)
+
+    # gh merged the PR, but GitHub kept its branch (a protection rule can): the report said "remote branch deleted"
+    def test_the_remote_branch_is_reported_deleted_only_once_origin_no_longer_has_it(self):
+        for deleted, said in ((False, "remote branch kept on GitHub"), (True, "remote branch deleted")):
+            with self.subTest(deleted=deleted), Sandbox() as s:
+                s.branch("feat/invoice")
+                self.merged_on_github(s, "feat/invoice", delete=deleted)
+                rc, out, err = dev("pr", "merge", "7")
+                self.assertEqual(rc, 0, out + err)
+                self.assertIn("--delete-branch", s.gh.called("pr", "merge")[0])
+                self.assertIn(said, out)
+                self.assertEqual(gitx._ref_sha(s.repo, "refs/heads/feat/invoice"), "")  # merged: the local one goes
+
+    # --keep-branch keeps the branch on both sides and says nothing of the remote one, yet the merge still asked origin
+    # about it (git ls-remote, up to 60 s) and threw the answer away
+    def test_keep_branch_does_not_ask_origin_about_the_branch(self):
+        with Sandbox() as s:
+            s.branch("feat/invoice")
+            self.merged_on_github(s, "feat/invoice")
+            with mock.patch.object(gitx.core, "git", wraps=core.git) as calls:
+                rc, out, err = dev("pr", "merge", "7", "--keep-branch")
+            self.assertEqual(rc, 0, out + err)
+            self.assertEqual([c.args for c in calls.call_args_list if "ls-remote" in c.args], [])
+            self.assertNotIn("--delete-branch", s.gh.called("pr", "merge")[0])
+
+    # GitHub deletes the branch of a PR an auto-merge merged a moment after the merge: right after gh returned, origin
+    # still showed it, and the merge blamed a branch protection rule. devkit looks once more after a short wait, and
+    # says the branch is not deleted yet when it is still there.
+    def test_an_auto_merge_github_did_at_once_gives_github_a_moment_to_delete_the_branch(self):
+        for deleted, said in ((True, "remote branch deleted"), (False, "remote branch not deleted yet")):
+            with self.subTest(deleted=deleted), Sandbox() as s:
+                s.branch("feat/invoice")
+                s.commit("feat(invoice): add csv export")
+                git(s.repo, "push", "-q", "-u", "origin", "feat/invoice")
+                waits = []
+
+                def wait(seconds, deleted=deleted, s=s):  # GitHub deletes the branch while devkit waits
+                    waits.append(seconds)
+                    if deleted:
+                        git(s.repo, "push", "-q", "origin", "--delete", "feat/invoice")
+                gitx.SLEEP = wait
+                out, _ = self.auto_merge(s, after={"state": "MERGED", "autoMergeRequest": None}, deletes=True)
+                self.assertIn(said, out)
+                self.assertNotIn("protection", out)
+                self.assertTrue(waits and all(0 < w <= 10 for w in waits), waits)
 
     def test_merge_closes_the_open_items_linked_to_the_merged_branch(self):
         with Sandbox() as s:

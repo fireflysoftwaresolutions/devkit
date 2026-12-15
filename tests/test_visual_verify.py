@@ -14,6 +14,7 @@
 # Run: python3 -m unittest tests.test_visual_verify
 import calendar
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -655,6 +656,64 @@ def png_with_square(width, height, square):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
             chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+
+
+class OldPositionElsewhereCase(base.StoreCase):
+    # A check finding on a capture another Mac took (m-studio01): its picture and its description stayed there. The
+    # recipe captured again here no longer shows the check, but nothing on the new capture carries the anchor's keys,
+    # so the anchor is found by its old position only and a reviewer decides. The capture again is the new capture's
+    # record, written by hand, so these tests need no browser.
+    RECIPE = {"viewport": [390, 844], "theme": "light", "steps": [], "emulation": {}}
+
+    def setUp(self):
+        super().setUp()
+        sig = {"n": 1, "check": "overlap", "pass": "layout", "rule": ["check:overlap"], "measured": "18 px",
+               "anchor": {"element": "E3", "region": [20, 80, 120, 40], "selector": "#gone", "name": None}}
+        store.save(P, {"id": "VC-gzzzzbefore1", "kind": "web", "audit": "VA-gzzzzaudit01", "recipe": self.RECIPE,
+                       "source": {"url": "http://127.0.0.1:1/invoices.html", "origin": "local"},
+                       "taken": "2026-11-20T10:00:00Z", "image": {"sha256": "ab" * 32, "where": "local:m-studio01"},
+                       "description": {"sha256": "cd" * 32}, "checks": {"ran": ["devkit"], "signals": [sig]},
+                       "by": {"member": None, "user": "devuser", "host": "m-studio01", "session": "claude-s2"}})
+        store.save(P, {"id": "VF-gzzzzfinding", "audit": "VA-gzzzzaudit01", "capture": "VC-gzzzzbefore1",
+                       "source": "check:overlap", "signal": "VC-gzzzzbefore1#1", "root": None, "status": "fixed",
+                       "anchor": dict(sig["anchor"], locator=None), "verification": None, "history": []})
+        desc = {"schema": "devkit.visual.description/1", "kind": "web",
+                "elements": [{"id": "E1", "role": "banner", "name": None, "box": [0, 0, 390, 60], "selector": "header",
+                              "locator": None}]}
+        store._private_write(self.local / "desc" / f"{'ef' * 32}.json.gz", gzip.compress(json.dumps(desc).encode()))
+        after = {"id": "VC-gzzzzafter01", "kind": "web", "audit": "VA-gzzzzaudit01", "recipe": self.RECIPE,
+                 "again_of": "VC-gzzzzbefore1", "env": {"commit": "4f2a9c1"}, "taken": "2026-12-14T10:00:00Z",
+                 "image": {"sha256": "12" * 32, "where": "local:m-test0001"}, "description": {"sha256": "ef" * 32},
+                 "checks": {"ran": ["devkit"], "skipped": {}, "signals": []}}
+        def again(project, cid, **kw):
+            # what capture_again records and returns: the new capture of the recipe, taken on this Mac
+            store.save(project, after)
+            return [after]
+        self.patched(store, "capture_again", new=again)
+
+
+class OldPositionElsewhereTest(OldPositionElsewhereCase):
+    # with no picture before here, the outcome sends the reviewer to the new capture, never to a before and after it
+    # cannot show
+    def test_an_old_position_check_finding_with_the_picture_before_elsewhere_sends_the_reviewer_to_the_new_capture(self):
+        [out] = store.verify(P, "VF-gzzzzfinding")
+        self.assertEqual((out["result"], out["status"], out["verification"]["compared"]), ("none", "fixed", False))
+        self.assertEqual(out["message"], "VF-gzzzzfinding: overlap no longer fires on VC-gzzzzafter01 · anchor found "
+                                         "by its old position only · nothing compared: the picture before was taken on "
+                                         "another Mac (m-studio01) and is not on this Mac, so its status stays fixed "
+                                         "until a reviewer looks at VC-gzzzzafter01 and accepts it: dev visual verify "
+                                         "VF-gzzzzfinding --accept --why \"…\"")
+
+
+@unittest.skipUnless(base.NODE and base.GITLEAKS, "node and gitleaks check a reason for secrets")
+class OldPositionElsewhereAcceptTest(OldPositionElsewhereCase):
+    # the reviewer's --accept, with its reason, verifies the finding the outcome sent it to
+    def test_the_reviewers_accept_verifies_an_old_position_finding_whose_picture_before_is_elsewhere(self):
+        store.verify(P, "VF-gzzzzfinding")
+        [out] = store.verify(P, "VF-gzzzzfinding", accept=True, why="Export sits clear of Amount on the new capture")
+        doc = self.record("VF-gzzzzfinding")
+        self.assertEqual((out["result"], doc["status"], doc["verification"]["compared"]), ("accepted", "verified", False))
+        self.assertEqual(doc["history"][-1]["why"], "Export sits clear of Amount on the new capture")
 
 
 @unittest.skipUnless(base.BROWSERS, base.NO_BROWSER or "")

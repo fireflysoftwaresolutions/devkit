@@ -383,8 +383,8 @@ falls under `dev` (change, info), `dev.release` is release and notice, `crew.gat
 Severities run `info`, `notice`, `warning`, `critical`. An outcome of `failed` or `blocked` raises a record to at
 least `warning`, and a tampered result raises it to `critical`.
 
-Agent sessions on this Mac that talk to each other (see [Teams and machines › Sessions on one
-Mac](teams.md#sessions-on-one-mac)) write `peer.*` records. Each keeps the kind of message (`ref.kind`), the sessions
+Agent sessions on this Mac that talk to each other (see [Sessions on one
+Mac](sessions.md)) write `peer.*` records. Each keeps the kind of message (`ref.kind`), the sessions
 it went to (`ref.recipients`), and the claimed resource (`ref.resource`), never the text:
 
 | Action | Category and severity | Records |
@@ -400,7 +400,8 @@ it went to (`ref.recipients`), and the claimed resource (`ref.resource`), never 
 
 devkit names who runs each `dev` command by its call token (see
 [The crew › Who is calling](crew.md#who-is-calling)). Each failed check of a token, each state change that has no
-token, and each fact about Codex threads that changes how devkit names a caller writes one record. A record holds:
+token, each fact about Codex threads that changes how devkit names a caller, and each hook run that acts as no session
+writes one record. A record holds:
 
 - the call's id, in `target` and `crew.tool_use_id`;
 - the session devkit found, in `ref.session`, and its agent, in `ref.agent`;
@@ -428,6 +429,9 @@ No record holds the token's value: devkit replaces it with a redaction mark in e
 | `caller.speaker-unbacked` | `security`, warning | `DEVKIT_SPEAKER=main` on a wait that no open call of the tech lead's runs: the mark is ignored |
 | `caller.text-no-thread` | `security`, warning | A Codex `dev` process that replaced its call's shell, in a session where a member may run, without its caller's thread id: refused for a state change or a wait |
 | `caller.text-mismatch`, `caller.text-not-the-call` | `security`, warning | The call's process does not run the call's exact command, or is not a call shell directly below the agent: refused for a state change or a wait |
+| `caller.hook-refused` | `security`, warning | A devkit hook that its agent did not start, which then acts as no session: it registers no session, opens no call, and acts for no member. `target` holds the hook's event, and `detail` the reason: `it runs inside a tool call (<pin>): a host never starts a hook there`; `no agent process runs above it: a host starts its hooks below its agent`; `it does not run below its session's agent process <pid>` (Claude Code only); or `provenance could not be checked`. `ref.session` and `crew.lane` hold the session and the member its payload named, `ref.agent` the agent its arguments named, and `ref.ancestors` its own process and its parents |
+| `caller.refused` | `security`, warning | A command only the tech lead may run, such as `dev progress start`, `assign`, or `done`, or `dev crew decide`, from a caller devkit does not take for the tech lead: refused, with the caller devkit found, how it found the session, and the sessions whose open call typed the command |
+| `caller.unverified` | `security`, notice | A command only the tech lead may run, in a Codex session whose caller no call token, thread, or text pin names: allowed and recorded |
 | `calls.forged` | `lifecycle`, notice | A token whose call the hook never opened: refused for a state change |
 | `calls.pin-contested` | `lifecycle`, notice | Another process wrote a call's pin before its shell did, so its token names nobody; or, for a plain `dev` call, a later call could own its shell, a second process claims it, or a second `dev` command ran under it: refused for everyone, and recorded again when the call ends. A detail that ends in "the contest could not be recorded" means neither the pin's marker nor the call's contest flag in the call ledger could be made |
 | `calls.pin-malformed` | `lifecycle`, notice | A call's pin holds something other than a process id, or could not be written or read: refused for a state change. A use list that could not be written is `calls.use-unrecorded` |
@@ -438,6 +442,7 @@ No record holds the token's value: devkit replaces it with a redaction mark in e
 | `calls.text-ambiguous` | `lifecycle`, notice | More than one open call of the session runs this exact command, so devkit cannot tell whose it is: refused for a state change or a wait |
 | `calls.use-unrecorded` | `lifecycle`, notice | A call's use list could not be written: a state change or a wait through the text pin is refused, and the agent is told to run it again; recorded (flagged) for a call token's use, which `caller.token-unlisted-use` then cannot count |
 | `calls.close-unrecorded` | `lifecycle`, notice | A shell call closed while the record of closed calls could not be written (its lock stayed busy): its ledger entry stays, marked closed, as a later call for 20 minutes, so the tech lead's command may be refused as contested |
+| `calls.unclosed` | `lifecycle`, notice | A shell call that got no result within its time (its tool's timeout, plus the ten minutes you may take to approve a call that went out as written): its ledger entry goes, and `detail` holds the call's command and how long devkit waited |
 | `calls.text-use-without-result` | `lifecycle`, notice | A state change ran under a text call's name and the call ended with no result: failed, refused, denied, expired, session-ended, or session-gone (its agent was killed, and a later session start or `dev sync` closed it) |
 | `codex.thread-shared` | `security`, notice | A member's call carried the root thread's id, so the root thread names the tech lead no more in that session |
 
@@ -586,6 +591,8 @@ To send every new record to another system as it is written, set `audit.forward`
 | `syslog` | The Mac's local syslog, as a CEF line (facility 13, log audit) |
 | `syslog://host:port` | A syslog server over UDP, as a CEF line |
 
+### Redaction and the team policy
+
 `audit.redact.extra` adds your own regular expressions to the redactor, for secrets that only your team uses. A team
 policy can add patterns, never remove them. Every place devkit screens text for secrets uses the same patterns, the
 built-in rules plus `audit.redact.extra` of this Mac and of the team: the redactor, bug reports before they leave this
@@ -641,6 +648,9 @@ Audit records go on being written, with lengths instead of text. Fix the file th
 names, and redaction with every pattern starts again at the next command.
 
 `dev sync` never publishes a team policy file (`policy/<name>.json`) that no Mac could load, and never stops for one.
+It checks the file under any letter case: macOS opens `policy/audit.json` from `Policy/audit.json` or
+`policy/AUDIT.json` too, while git tracks each spelling as a path of its own, so devkit checks each one as the name a
+Mac loads it as. The first push of a new handoff repository, from `dev install`, gets the same check.
 When this Mac's copy cannot be loaded, the sync moves its text out of the handoff repository to a private file under
 devkit's state (`policy-held/`, named with the time, a `.why` file beside it with the reason), and the repository keeps
 the version it last pulled, so the pull and the push go on. devkit records the hold as a critical, blocked

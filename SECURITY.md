@@ -195,7 +195,35 @@ Out of scope:
   vendors;
 - attacks that need an already compromised machine or account;
 - a crew member, or another process of your user, that edits devkit's state files (the call ledger, the session
-  records, the audit log) to act as another caller;
+  records, the audit log, and the call pins in the account's temporary folder, `devkit-calls-<uid>-…`) to act as
+  another caller: deleting, overwriting, emptying, back-dating or changing the permissions of its own call's pin, or
+  planting thousands of pins (past 5,000, every hook acts as no session until they go) is such an edit. A member
+  that edits its own pin this way can run `dev hook prompt` by hand as your session, so a forged `settle E-…`
+  settles your escalation: the agent's permission mode and the Git host's required reviews are the controls that
+  hold there;
+- a process of your user that runs outside every agent's tool call and runs one of devkit's hooks by hand
+  (`dev hook prompt`, `dev hook session-start`) with a payload it wrote, to act as a session: the hooks read what the
+  agent sends them, and such a process can always send them something else. A hook that a crew member's tool call
+  runs, or that the call's shell replaces itself with, acts as no session (`caller.hook-refused` in the audit trail),
+  and so does a hook with no agent among its parent processes (a process that left its tool call), and a Claude Code
+  hook that does not run below its session's agent process, whatever the hook's input, an empty one included. These
+  checks fail closed: when an update deletes the
+  program file of an agent that is still running, macOS keeps no executable path for that process, so devkit cannot
+  confirm it as an agent, and that session's hooks act as no session until you restart the session. What still gets
+  through:
+  - a call in an asking permission mode (`default`, `acceptEdits`, `plan`), whose command you approve: devkit leaves
+    it as the agent wrote it, so its shell writes no pin;
+  - a Codex call whose shell is not sh, bash or zsh (fish, nu), or any call of a Codex that asks for approval: it
+    carries no pin either;
+  - a process detached from its call that clears the agents' variables and runs under a terminal of its own
+    (`script`), which devkit's check for the developer's own terminal takes for one;
+  - a program a crew member copies where devkit takes it for an agent: under the name `claude`, `codex`, `gemini`,
+    or `opencode`, in any letter case; anywhere under a `/claude/versions/` path, whatever its name; or as a script
+    that node runs, named after one of them or in a path that holds an agent's package name (`claude-code`,
+    `@openai/codex`, `@google/gemini-cli`, `opencode-ai`). devkit checks the real executable's path and name, not
+    its code signature, so such a process counts as an agent, and a session it starts while detached from every call
+    registers as a session of its own. A link counts as the program it points to: a link to a real agent runs that
+    agent, and a link named `claude` that points to another program is no agent;
 - what an agent runs with the permissions you gave it: devkit does not limit agents (see
   [devkit is not a security boundary](#devkit-is-not-a-security-boundary)).
 
@@ -208,4 +236,4 @@ Out of scope:
 - devkit bundles no third-party code.
 
 See also [Concepts › Agents act with your permissions](docs/concepts.md#agents-act-with-your-permissions),
-[Agents](docs/agents.md), and the [contributing guide](CONTRIBUTING.md).
+[Agent setup](docs/agent-setup.md), and the [contributing guide](CONTRIBUTING.md).

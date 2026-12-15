@@ -19,8 +19,10 @@ license, and why it is there (`-v`). The reason and license live next to each en
 devkit ships its own plugin, `devkit@firefly-devkit`, for both agents. Its description is the tagline, "Every repo in
 its place, every agent on the same page." It carries the devkit icon in both agents. Claude Code's manifest names the
 icon and the display name, and Codex's adds the logo and the Firefly amber `#FFB34A` as its brand color.
-`dev plugin validate` checks it with Claude Code's validator and Codex's own parser, and `dev install` reinstalls an
-agent's copy when it differs from the checkout.
+`dev plugin validate` checks it with Codex's own parser and with Claude Code's validator in strict mode,
+`claude plugin validate --strict --json`, so a warning Claude Code would tolerate at load time fails it. A Claude
+Code without `--strict` still validates the plugin, and the check says that warnings were not checked.
+`dev install` reinstalls an agent's copy when it differs from the checkout.
 
 | Skill | Use |
 | --- | --- |
@@ -194,12 +196,30 @@ PHP. An unselected stack's plugin is not an installation requirement. This selec
 
 Codex has no LSP plugin mechanism; its global instructions tell it to run the project's type checker and tests.
 
+`dev doctor` and `dev install` read the plugins' state from `codex plugin list --json`, never from its table text,
+once per Codex binary in a run (Codex CLI, then the ChatGPT app's copy, which then finds the catalog cache warm):
+
+1. devkit's own plugin, from its marketplace alone (`-m firefly-devkit`), which never waits for OpenAI's catalog;
+2. the whole list, for up to 180 s, because a cold read of the remote catalog can take about two minutes;
+3. the catalog with `--available`, only when a plugin devkit wants is not installed.
+
+| The row says | Means | Fix |
+| --- | --- | --- |
+| `4/4 enabled` | Every plugin of your set is installed and on | Nothing |
+| `missing: <plugin>` | Codex lacks a plugin of your set, or has it off | `dev install --only codex` |
+| could not read `codex plugin list` (a warning) | The list timed out, failed, or was not JSON; the count covers only what was read, never `0/N` | Run `codex plugin list --json` to see why, then `dev doctor` |
+| `not checked: remote catalog unreachable` (a warning) | Codex answered without OpenAI's remote catalog, such as when offline | Run `dev doctor` again when online |
+| `withdrawn from OpenAI's catalog` (a warning) | The catalog Codex reached no longer has the plugin, such as `finances` or `sites` | `dev ext remove plugin:codex:<plugin> --why "withdrawn from OpenAI's catalog"`; `dev install` no longer tries to add it |
+
+`dev doctor` builds its comparison copy of devkit's Codex marketplace in devkit's temporary folder; only
+`dev install` replaces the live copy Codex reads.
+
 ## MCP servers
 
 | Server | Claude Code | Codex | Notes |
 | --- | --- | --- | --- |
-| Chrome DevTools | user scope | yes | `chrome-devtools-mcp@1.12.0` pinned, `--no-usage-statistics --no-performance-crux`; performance, network, and accessibility debugging in a real browser; needs Google Chrome |
-| Angular CLI | when Angular applies | when Angular applies | `@angular/cli@22.2.6 mcp`: best practices, documentation search, project tools |
+| Chrome DevTools | user scope | yes | `chrome-devtools-mcp@1.16.0` pinned, `--no-usage-statistics --no-performance-crux`; performance, network, and accessibility debugging in a real browser; needs Google Chrome |
+| Angular CLI | when Angular applies | when Angular applies | `@angular/cli@22.3.1 mcp`: best practices, documentation search, project tools |
 
 Angular applies when `frameworks` includes `angular`, or when the key is absent and legacy defaults apply. An
 explicit empty list does not enable Angular. A selected agent is still required. Chrome DevTools remains browser
@@ -231,10 +251,17 @@ Optional `skills.groups` are independent: `all` selects every optional group, no
 rules still require the skills needed for the task.
 
 Fetched at install time from upstream at the pinned commits in `config/skills.json`, and linked into
-`~/.claude/skills` and `~/.agents/skills`.
+`~/.claude/skills` and `~/.agents/skills`. Each copy is built and pinned in a private folder beside the shared skills
+folder, then renamed into place, so an agent never reads a half-built copy. One skills step runs at a time on a Mac:
+`dev install`, `dev ext`, and `dev config repair` wait up to 120 s for the one running, and one that cannot get its
+turn changes nothing and says so.
+
+A skill folder that holds `.claude-plugin/` is never linked. Claude Code would load such a folder as a plugin, with
+hooks and MCP servers of its own outside devkit's catalog, so the skills step leaves it out and names its path in a
+warning.
 
 Both design skills reach both agents. Each agent's plugin brings one of them, so devkit links the other one only where
-the plugin does not: `impeccable` (pbakaus/impeccable, tag `skill-v4.8.0`, Apache-2.0) for Claude Code, and
+the plugin does not: `impeccable` (pbakaus/impeccable, commit `f62fb698` with engine 0.1.42, Apache-2.0) for Claude Code, and
 `frontend-design` (anthropics/claude-plugins-official, Apache-2.0) for Codex. The `ui` rule requires both: frontend-design
 for the direction, impeccable for hierarchy, layout, typography, color, and the audit.
 
@@ -246,21 +273,28 @@ The framework, backend, and mobile skills reach both agents, each required by it
 | `svelte-core-bestpractices` | sveltejs/ai-tools, from the Svelte team · MIT | `svelte` |
 | `dotnet-webapi` | dotnet/skills, from the .NET team · MIT | `aspnetcore` |
 | `swiftui-pro` | twostraws/SwiftUI-Agent-Skill, tag `2.0.0` and later fixes · MIT | `swiftui` |
-| `android-permissions-security`, `jetpack-compose-performance` | android/skills, from Google, tag `v1.0.23` · Apache-2.0 | `android-manifest`; the Mobile engineer's skills |
+| `android-permissions-security`, `jetpack-compose-performance` | android/skills, from Google, tag `v1.0.27` · Apache-2.0 | `android-manifest`; the Mobile engineer's skills |
 
 Five of them are Markdown only. `swiftui-pro` also ships `agents/openai.yaml`, the display name, short description,
 icons, brand color, and default prompt that Codex shows for the skill, and those two icons
 (`assets/swiftui-pro-icon.svg`, with no script in it, and `assets/swiftui-pro-icon.png`). None of the six runs code:
 not at install, not at session start, and not when the agent follows it.
 
-`modern-web-guidance` (GoogleChrome/modern-web-guidance, tag `v1.0.1`, Apache-2.0) reaches both agents too, and the
+`modern-web-guidance` (GoogleChrome/modern-web-guidance, tag `v1.0.4`, Apache-2.0) reaches both agents too, and the
 `ui` rule requires it: the Chrome team's guides to current HTML, CSS, and client-side JavaScript, Core Web Vitals,
 accessibility, security, and browser support. The agent searches them before it writes a web platform feature. Its
 searches run `npx`, with the npm package the Chrome team publishes with SLSA provenance. The upstream skill and its
 guides call `npx -y modern-web-guidance@latest`, which runs whatever npm publishes next; devkit's copy runs the version
-that `pin_npx` in `config/skills.json` names (`modern-web-guidance@1.0.1`). When the pin no longer matches the
+that `pin_npx` in `config/skills.json` names (`modern-web-guidance@1.0.4`). When the pin no longer matches the
 skill's calls, the skills step says so and installs nothing of that skill. The same guides are Markdown files in the skill's `guides/` folder, which an
 agent can read without npm.
+
+The package sends Google usage data by default: the searches the agent runs, the ids of the guides it reads, and the
+agent's name. devkit's copy turns that off. `npx_flags` in `config/skills.json` adds `--telemetry=false` to every call
+of the pinned package (`npx -y modern-web-guidance@1.0.4 --telemetry=false search …`), and the skills step installs
+nothing of the skill when a call cannot take it. To send the usage data again, remove the `npx_flags` entry from the
+modern-web-guidance source on a branch of the devkit checkout, then run `dev install --only skills`. A `.mwgrc` file
+with `"telemetry": true` does not turn it back on while the calls carry the option, because the option wins.
 
 ### impeccable and its engine
 
@@ -272,13 +306,13 @@ at its first run, inside an agent session. devkit fetches the engine at install 
 
 | Part | Claude Code | Codex |
 | --- | --- | --- |
-| The skill | `pbakaus/impeccable` at the commit pinned in `config/skills.json` (tag `skill-v4.8.0`), copied to `~/.local/share/devkit/skills/impeccable` and linked as `~/.claude/skills/impeccable` | The `impeccable@openai-curated-remote` plugin (`config/codex/plugins.json`) |
+| The skill | `pbakaus/impeccable` at the commit pinned in `config/skills.json` (`f62fb698`, engine 0.1.42), copied to `~/.local/share/devkit/skills/impeccable` and linked as `~/.claude/skills/impeccable` | The `impeccable@openai-curated-remote` plugin (`config/codex/plugins.json`) |
 | The engine | `dev install --only skills` fetches it (below) | Comes with the plugin; `dev impeccable` runs devkit's copy, as on Claude Code |
 | Use by default | The `ui` rule requires `frontend-design` and `impeccable`; the Frontend engineer, the UX designer, and the Mobile engineer run `dev impeccable context` once at the start of their work | The same rule and the same procedure |
 
 How the skills step installs the engine:
 
-1. It reads the engine version from the pinned skill's `scripts/VERSION` (0.1.18 today) and the SHA-256 of this
+1. It reads the engine version from the pinned skill's `scripts/VERSION` (0.1.42 today) and the SHA-256 of this
    platform's asset, such as `impeccable-darwin-arm64`, from the same commit's `scripts/engine-checksums.txt`. It
    never trusts a digest published beside the binary.
 2. It downloads only that asset, over HTTPS, from
@@ -294,35 +328,52 @@ output, and records it in the audit trail. The rest of the install goes on: the 
 linked. Fix the cause that the line names, then run `dev install --only skills` again. A file error names its path:
 fix that path's owner or permissions, or move away a folder that sits where the engine goes.
 
-Claude Code sessions set `IMPECCABLE_NO_UPDATE_CHECK=1`, so the engine does not check the network for a newer
-version (devkit moves impeccable by its pinned commit instead, below), and `IMPECCABLE_NO_TELEMETRY=1`, so it sends
-no telemetry.
+Claude Code and Codex sessions set `IMPECCABLE_NO_UPDATE_CHECK=1`, so the engine does not check the network for a
+newer version (devkit moves impeccable by its pinned commit instead, below), `IMPECCABLE_NO_TELEMETRY=1`, so it sends
+no telemetry, and `IMPECCABLE_NO_SWITCH_SYNC=1`, so it does not sync its switches with its account service. They leave
+`IMPECCABLE_HOOK_DISABLED` out: the engine's `hook` verb reads it as an order to skip the hooks already wired, so it
+would silence hooks you wired yourself. `dev impeccable` sets it for its own runs (below).
 
 #### How `dev impeccable` runs the engine
 
 `dev impeccable <verb> [args…]` does the launcher's job from devkit's own paths, without a shell:
 
-1. It takes the engine from devkit's skills folder,
+1. It runs only the skill's verbs, except the ones that wire hooks or connect a service, plus `logout`: `context`,
+   `detect`, `doctor`, `shot`, `live` and the other `live-…` verbs, `critique-storage`, `pin`, and the rest. It refuses
+   `--trust-hooks` on any verb. The skill also runs `hooks` and `designer`, and devkit refuses both and says why:
+   `hooks` wires hooks into the agents' settings, and `designer` connects a service (Impeccable's Loop app). Every
+   other first word is refused for every caller, your own shell included: the other verbs install, update, or link
+   impeccable outside devkit's pinned copy (`install`, `update`, `skills`, `link`), wire hooks into the agents'
+   settings (`hook-admin`), sign in or connect a service (`login`, `loop`), or sync switches
+   (`switches…`, `agent-lines-refresh`). A path, URL, or option as the first word, which the engine would scan with
+   `detect`, is refused too: name `detect`. It prints why and exits with `1`; devkit installs and updates impeccable
+   with `dev install --only skills`.
+2. It takes the engine from devkit's skills folder,
    `~/.local/share/devkit/skills/impeccable/scripts/bin/<os>-<arch>/impeccable`, and refuses a path that goes
    through a symbolic link. It never takes the engine's path from the current folder, an argument, or the
    environment.
-2. Before every run, it checks that `~/.local/state/devkit/skill-engines.json` names that file, that the file's
+3. Before every run, it checks that `~/.local/state/devkit/skill-engines.json` names that file, that the file's
    SHA-256 matches the one recorded there, and that the file did not change between the check and the start.
-3. It runs the engine in your current folder, with each word after `dev impeccable` as one argument, as typed: no
+4. It runs the engine in your current folder, with each word after `dev impeccable` as one argument, as typed: no
    shell reads them. For an agent, that folder must be in a project checkout of the workspace (below). The engine gets `IMPECCABLE_SKILL_DIR` (the skill folder) and `IMPECCABLE_SELF`
    (`dev impeccable`, the name it prints in the commands it suggests), as the launcher sets them, plus
-   `IMPECCABLE_NO_UPDATE_CHECK=1` and `IMPECCABLE_NO_TELEMETRY=1`. `IMPECCABLE_CRITIQUE_META`, the scores the
+   `IMPECCABLE_NO_UPDATE_CHECK=1`, `IMPECCABLE_NO_TELEMETRY=1`, `DO_NOT_TRACK=1`, `IMPECCABLE_HOOK_DISABLED=1`, so
+   `context` does not wire the engine's hooks into `~/.claude/settings.json`, and `IMPECCABLE_NO_SWITCH_SYNC=1`. In
+   your own terminal, set `IMPECCABLE_HOOK_DISABLED` or `IMPECCABLE_NO_SWITCH_SYNC` to `0` or `false` to turn hook
+   wiring or switch sync back on: devkit then leaves that variable out, since the engine reads any value of
+   `IMPECCABLE_NO_SWITCH_SYNC`, `0` included, as off. In an agent's session, devkit's `1` stays whatever the session
+   sets, and so does it for an empty or any other value. `IMPECCABLE_CRITIQUE_META`, the scores the
    skill's critique step passes to `critique-storage write` as JSON, passes through as data. Every other
    `IMPECCABLE_*` variable is dropped: `IMPECCABLE_BIN` would pick another engine, and the others move its
    downloads, caches, and plugins.
-4. It exits with the engine's exit code. A missing record, a digest that does not match, or an engine path outside
+5. It exits with the engine's exit code. A missing record, a digest that does not match, or an engine path outside
    devkit's skills folder runs nothing, prints why, and exits with `1`. The fix is `dev install --only skills`.
 
 Agents and crew members run impeccable with `dev impeccable`, never by the launcher's path: the launcher runs
 whatever engine sits beside the path it was run by, while `dev impeccable` runs only the engine devkit installed and
-checked. Every verb runs for whoever calls it, from any folder; devkit no longer keeps a list of the verbs an agent
-may run. Some verbs reach the internet, cost money, write outside the project, skip one of the skill's gates, or
-change the agents' settings or hooks (`detect` on a remote URL, `generate-image`, `doctor --fix`, `hooks on`): in
+checked. The skill's verbs run for whoever calls it, from any folder. Some of them reach the internet, cost money,
+write outside the project, skip one of the skill's gates, or change the agents' settings (`detect` on a remote URL,
+`generate-image`, `doctor --fix`): in
 guided mode, the global instructions have the agent ask you first, as for any decision about risk.
 
 - **Run it from the project folder.** The engine counts the paths it takes (`--target`, `--file`, and the helpers'
@@ -339,7 +390,8 @@ unless the developer asks (see [Settings that tame the plugins](#settings-that-t
 | --- | --- | --- |
 | Agents · impeccable skill (Claude) | `~/.claude/skills/impeccable` links to devkit's copy | `dev install --only skills` |
 | Agents · impeccable engine | The engine for this platform is in place and its SHA-256 matches `engine-checksums.txt` | `dev install --only skills` |
-| Codex · impeccable plugin | `codex plugin list` shows `impeccable@openai-curated-remote` installed and enabled | `dev install --only codex` |
+| Agents · impeccable sign-in | No account service under `~/.impeccable/account/` says signed in: each keeps its `state.json` in a folder of its own, and `signed_in` is what counts (a sign-in keeps the generation of the last sign-out in `signed_out_at`); a state that cannot be read counts as signed in; checked for both agents, since a signed-in engine starts background workers that write your agents' settings and upload DESIGN.md | `dev impeccable logout` |
+| Codex · impeccable plugin | `codex plugin list --json` shows `impeccable@openai-curated-remote` installed and enabled; a list that could not be read, or a catalog that was unreachable, is a warning (see [Codex plugins](#codex-plugins)) | `dev install --only codex` |
 
 To move to a newer impeccable, change its `ref` in `config/skills.json` after review and run
 `dev install --only skills`. The step fetches the engine version that commit pins.
@@ -415,7 +467,9 @@ attribution, with the other sources.
 | `SUPERPOWERS_DISABLE_TELEMETRY=1` | agent environments, shell | Turns off its version ping |
 | `ENABLE_STOP_REVIEW=0`, `ENABLE_COMMIT_REVIEW=0` | Claude `env` | security-guidance would otherwise run an Opus review after every turn and an agent review on every commit |
 | `CLAUDE_SECURITY_SCAN_TIP=off` | Claude `env` | No scan tip in every session; run Claude Security when you want it |
-| Scanner telemetry off (Trivy, Semgrep, Syft, Grype) | Claude `env`, `dev sec scan` | No usage data or update checks leave the machine |
+| Scanner telemetry off (Trivy, Semgrep, Syft, Grype) | Claude `env`, Codex `shell_environment_policy`, shell, `dev sec scan` | No usage data or update checks leave the machine |
+| Usage statistics and update checks off for the Chrome DevTools and Angular CLI MCP servers | each server's `env` and arguments in `config/*/plugins.json` | Codex gives an MCP server no shell environment, so each server carries its own opt-outs (see [Configuration › Data that leaves your Mac](configuration.md#data-that-leaves-your-mac)) |
+| `--telemetry=false` on every modern-web-guidance call | `npx_flags` in `config/skills.json` | Its searches would otherwise send Google the agent's queries and the guides it reads |
 | No PRODUCT.md or DESIGN.md unless asked | global instructions | impeccable creates them by default |
 | Pinned versions for MCP servers launched with `npx` | `config/*/plugins.json` | No unreviewed code on each launch |
 | Output folders of the security tools (`CLAUDE-SECURITY-*/`, `threat-model-*/`) | global git ignore | Reports never get committed by accident |
@@ -454,6 +508,7 @@ Whatever changes outside devkit anyway shows as drift: at the session start, in 
 | Drift | What it means | What to do |
 | --- | --- | --- |
 | `changed` | A vendor plugin's version, commit, or files differ from the lock, or an agent's folder for a devkit skill is not devkit's copy | Review it with `dev ext outdated <name>`; accept it with `dev install`, or `dev ext update <name> --apply` |
+| `kept-current` | A Codex plugin from OpenAI's remote catalog that Codex updated itself, such as impeccable 4.3.1 → 4.13.8. `vendor plugins match the lock` warns ("kept current by Codex; review before accepting") instead of failing. On Codex older than 0.174, which installs remote plugins without a signature check, the warning says so and names `brew upgrade --cask codex` | Review it, then accept it with `dev ext update <name> --apply` |
 | `pin` | A skill or MCP server is installed at another commit or version than its pin | `dev install --only skills,claude,codex` |
 | `enabled` | A plugin is on or off in the agent's settings against devkit's | `dev config repair` |
 | `required-off` | devkit or a security plugin is not installed, or is off in the agent or in a project's `.claude/settings.json` or `.claude/settings.local.json` (the row names the file) | `dev install` puts a missing one back; `dev config lock` keeps required plugins on whatever a project says |
@@ -473,6 +528,9 @@ for it, because agents can write Codex's plugin cache and `config.toml`:
   arguments name (`rg --pre`, `tectonic -Z shell-escape`), so its place proves nothing. Claude Code's MCP servers
   never count.
 - **An `openai-primary-runtime` plugin** is downloaded by the app, so it counts once `dev install` has recorded it.
+- **A plugin Codex installs by default for the ChatGPT account** (`plugin-management`, `work-pets`, `visualize`) is
+  listed as the account's ("installed by default for the ChatGPT account") when Codex's own answer
+  (`codex plugin list --json`) marks it installed by default and names it at the version in its cache.
 
 `dev install` names each of them the first time it records it, so you see what it accepts: a plugin with its
 version, an MCP server with a configuration digest. Acceptance records and notices do not copy MCP URLs,
@@ -588,6 +646,13 @@ it on every Mac.
    `<package>@next`), since that copy would run unpinned. When you move `ref`, check the package's
    version that the new commit expects and move the pin with it.
 
+   To add options to those calls, such as a package's own switch for usage data, name them in `npx_flags`, a list
+   of long options per pinned package: `"npx_flags": { "modern-web-guidance": ["--telemetry=false"] }`. The skills
+   step puts them right after the package in each call through npx, pnpx, bunx, `pnpm dlx`, or `yarn dlx`, once per
+   call. It fails and installs nothing of that source's skill when an option is not a plain `--name` or
+   `--name=value`, when `pin_npx` does not pin the package, or when a call runs through `npm exec`, which reads an
+   option after the package as its own setting and drops it.
+
 3. If a kind of work should require it, add or change a rule in `config/skill-rules.json`. A skill that sets
    `disable-model-invocation` goes in its source's `user_only` list instead: the developer runs it as a slash
    command, and no crew procedure or rule may ask a model to load it.
@@ -596,4 +661,4 @@ it on every Mac.
 
 A devkit skill is a folder with a `SKILL.md` (frontmatter `name` and `description`) in `plugin/skills/`.
 
-See also [Agents](agents.md), [Configuration](configuration.md), and [Models and tokens](models-and-tokens.md).
+See also [Agent setup](agent-setup.md), [Configuration](configuration.md), and [Models and tokens](models-and-tokens.md).

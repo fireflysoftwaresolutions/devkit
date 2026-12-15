@@ -25,6 +25,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import audit, core, jobs, progress  # noqa: E402
 
 LIB = Path(__file__).resolve().parents[1] / "lib"
@@ -1977,7 +1980,9 @@ class RetentionTests(AuditCase):
         core.CFG["audit"]["retention"]["local_months"] = 1
         self.months(["2026-05", "2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"])
         out = audit.prune(now=NOV6)
-        self.assertEqual(sorted(f.stem for f in audit.AUDIT.glob("*.jsonl")),
+        # prune plans from `now`, but its own audit.prune record is written at the real time, into the real month's
+        # file: compare only the months up to the simulated one, so the test holds in any month after November 2026
+        self.assertEqual(sorted(f.stem for f in audit.AUDIT.glob("*.jsonl") if f.stem <= "2026-11"),
                          ["2026-08", "2026-09", "2026-10", "2026-11"])
         self.assertEqual(out["removed"], ["2026-05", "2026-06", "2026-07"])
         rec = audit.query(action="audit.prune")[-1]
@@ -3413,6 +3418,37 @@ class CliWiringTests(unittest.TestCase):
                 core.CONFIG_FILE = saved
         self.assertNotEqual(rc, 0)
         self.assertIn("audit", out.getvalue())
+
+
+class ContextReadTests(unittest.TestCase):
+    # where a record belongs (audit._context) comes from the session's run: a hook writes several records, and each
+    # one parsed the whole run again, megabytes on a large crew run
+    def setUp(self):
+        from devkit import state
+        from tests.test_progress import TempState
+        self.state = TempState().__enter__()
+        self.addCleanup(self.state.__exit__, None, None, None)
+        self.run = progress.run_path("claude", "s1")
+        state.replace(self.run, {"agent": "claude", "session": "s1", "started": 1.0, "goal": "Export",
+                                 "agents": {}, "plan": [{"name": "api", "state": "pending"}]})
+
+    def test_audit_records_read_an_unchanged_run_once(self):
+        from devkit import state
+        reads = []
+        real = state.load_bounded
+
+        def load_bounded(path, *a, **k):
+            if Path(path) == self.run:
+                reads.append(path)
+            return real(path, *a, **k)
+        progress._READ.clear()  # a new process: the run is not read yet
+        with mock.patch.object(state, "load_bounded", load_bounded):
+            for _ in range(3):
+                self.assertNotIn("step", audit._context())
+            state.replace(self.run, {"agent": "claude", "session": "s1", "started": 1.0, "goal": "Export",
+                                     "agents": {}, "plan": [{"name": "api", "state": "running"}]})
+            self.assertEqual(audit._context().get("step"), "1")  # a changed run is read again
+        self.assertEqual(len(reads), 2)
 
 
 if __name__ == "__main__":

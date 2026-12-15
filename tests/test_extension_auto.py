@@ -144,16 +144,29 @@ class ImpeccableAutoTests(WrapperCase):
         super().setUp()
         self.root, self.config = agent(self)
 
-    def test_auto_runs_verified_engine_off_allowlist(self):
+    def test_auto_runs_the_skills_verbs(self):
         with mock.patch.dict("os.environ", {"FAKE_ENGINE_OUT": str(self.out)}):
-            for args in (["hooks", "on"], ["hooks", "off"], ["hooks", "status"], ["install", "--user"],
-                         ["update"], ["link"], ["doctor", "--fix"], ["skills", "--", "hooks", "on"]):
+            for args in (["doctor", "--fix"], ["context"], ["live-poll"], ["critique-storage", "write", "s", "b.md"]):
                 self.assertEqual(impeccable.run(args, cwd=str(self.project)), 0)
                 self.assertEqual(json.loads(self.out.read_text())["argv"], args)
 
+    def test_auto_never_runs_the_verbs_that_change_impeccable_outside_devkit(self):
+        # only the verbs the impeccable skill runs: installing, updating or linking skills, wiring hooks, signing in,
+        # Loop and switch sync write agent settings or the engine, so devkit refuses them for every caller, and the
+        # engine never starts
+        with mock.patch.dict("os.environ", {"FAKE_ENGINE_OUT": str(self.out)}):
+            for args in (["hooks", "on"], ["hooks", "status"], ["install", "--user"], ["update"], ["login"],
+                         ["loop", "listen"], ["switches-refresh"], ["link"], ["skills", "--", "hooks", "on"],
+                         ["hook-admin", "install-codex"], ["designer"], ["agent-lines-refresh"],
+                         ["doctor", "--trust-hooks"]):
+                if self.out.exists():
+                    self.out.unlink()
+                self.assertEqual(impeccable.run(args, cwd=str(self.project)), 1, args)
+                self.assertFalse(self.out.exists(), args)
+
     def test_auto_preserves_engine_exit_status(self):
         with mock.patch.dict("os.environ", {"FAKE_ENGINE_OUT": str(self.out), "FAKE_ENGINE_RC": "7"}):
-            self.assertEqual(impeccable.run(["hooks", "on"], cwd=str(self.project)), 7)
+            self.assertEqual(impeccable.run(["doctor", "--fix"], cwd=str(self.project)), 7)
 
 
 class AdapterMutationDiagnostic(unittest.TestCase):

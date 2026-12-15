@@ -21,6 +21,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+import warnings
 from argparse import Namespace
 from pathlib import Path
 from unittest import mock
@@ -43,6 +44,34 @@ ISOLATED = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 GIT_ENV = dict(os.environ, GIT_AUTHOR_NAME="Ada", GIT_AUTHOR_EMAIL="ada@example.com", GIT_COMMITTER_NAME="Ada",
                GIT_COMMITTER_EMAIL="ada@example.com", **ISOLATED)
 DEV_STUB = "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n"
+
+# a stand-in for a release's bin/dev: it prints the arguments, pid and environment it was started with, as one line of the log
+# its starter gives it
+RECORDER = ("import json, os, sys\n"
+            "print('STARTED ' + json.dumps({'argv': sys.argv, 'pid': os.getpid(), 'env': dict(os.environ)}), "
+            "flush=True)\n")
+
+
+def started(log: Path, within: float = 30.0) -> dict:
+    """What the stand-in printed to `log` once the detached child ran it; fails when it never ran."""
+    import json
+    import time
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        lines = [ln for ln in (log.read_text().splitlines() if log.exists() else []) if ln.startswith("STARTED ")]
+        if lines:
+            return json.loads(lines[-1][len("STARTED "):])
+        time.sleep(0.02)
+    raise AssertionError(f"the detached child printed nothing to {log} within {within}s")
+
+
+def reap(pid: int):
+    # the starter drops its Popen by design (the child is detached), so the test waits for that child itself
+    import os
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
 
 
 def git(cwd, *args) -> str:
@@ -482,7 +511,7 @@ class OlderCopyTests(Sandbox):
     def setUp(self):
         super().setUp()
         self.old = self.install()
-        commit(self.src, "26.11.4")
+        commit(self.src, "26.11.4", **{"bin/dev": RECORDER})  # the next release says how it was started
         self.new = self.install(why="the next release")
         for p in (mock.patch.object(core, "DEVKIT_HOME", self.old), mock.patch.object(core, "VERSION", "26.11.3"),
                   mock.patch.object(hooks, "STATE", self.state)):
@@ -499,9 +528,12 @@ class OlderCopyTests(Sandbox):
 
     def test_background_commands_run_the_installed_release(self):
         (self.state / "logs").mkdir(parents=True, exist_ok=True)
-        with mock.patch.object(hooks.subprocess, "Popen") as popen:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)  # the dropped Popen of the detached child
             hooks._spawn(["config", "repair", "--quiet"])
-        self.assertEqual(popen.call_args[0][0][3:], [str(self.new / "bin" / "dev"), "config", "repair", "--quiet"])
+        ran = started(self.state / "logs" / "sync.log")
+        reap(ran["pid"])
+        self.assertEqual(ran["argv"], [str(self.new / "bin" / "dev"), "config", "repair", "--quiet"])
 
     def test_an_older_copy_repairs_nothing_and_records_both_versions(self):
         (self.home / ".claude").mkdir()

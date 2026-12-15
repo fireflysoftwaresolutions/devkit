@@ -152,10 +152,14 @@ dev crew graph --global              # every live session on this Mac (the defau
 - The plan's `after` dependencies and each lane (the main session, each member) give the ETA as a critical path:
   `api` and `ui` run in parallel, so the ETA counts the longer one, not both.
 - **A step binds to the launch that names it.** A new launch takes the ready step its description names, so put the
-  step's name in the launch description (`dev crew brief --step` does). On Claude Code, a launch that names none of
-  its member's steps gets the one waiting step's name from the pre-tool hook, which tells you; with two or more waiting,
-  it gives you the exact description that takes each. A follow-up launch that names a step of the member that is
-  already done is left unchanged and takes no step (on Codex, such a `task_name` takes none). `assign` gives a step
+  step's name in the launch description (`dev crew brief --step` does, and assigns the step to the member first when
+  nobody has it; when that assignment is refused, it prints no brief and says why). On Claude Code, a launch that
+  names none of its member's steps gets the one waiting step's name from the pre-tool hook, which tells you; with two
+  or more waiting, it gives you the exact description that takes each. Once its named step closes, a launch names a
+  waiting step only by every word of it (`build the api` does not name `api-orders`). A follow-up launch that names a
+  step of the member that is already done is left unchanged and takes none of the steps that waited at its launch
+  (on Codex, such a `task_name` takes none); while it is the member's only lane and free, it takes a step given to the
+  member by role after it started. `assign` gives a step
   to a member's working lane at once, when its dependencies are done, if that lane's launch names the step or the
   lane runs no other step; otherwise the step waits for the member's next free lane (next item). A step delegated into a working lane closes only on that lane's own evidence:
   the member names it with `dev progress step "…" --step "<name>" --check "…"`.
@@ -178,7 +182,8 @@ dev crew graph --global              # every live session on this Mac (the defau
   wildcard is that file only: `docs/crew.md` does not overlap `docs/**/bug*.md`, while `docs/` does.
 - **A member's own close lands at once.** `dev progress step "…" --check "…"` from the member closes its lane's
   only running step (`--step "<name>"` names one), and the steps after it start. With two or more running it is
-  refused (`say which with --step`); with none it prints ⚠ and closes nothing. The line shows ✓ only when a step's
+  refused (`say which with --step`); with none it prints ⚠ and closes nothing, except in a reviewer's lane that runs
+  one review, where it records on that review. The line shows ✓ only when a step's
   state changed. A review step is the exception: it ends with the member's
   report, done only when the crew gates pass it, so a reviewer's lane may hold more than one review (one launch can
   name them all). On Claude Code, a member's close is refused while a background command it started has not ended: run it
@@ -188,8 +193,10 @@ dev crew graph --global              # every live session on this Mac (the defau
 - **A member's next steps wait on the steps themselves.** A pending step keeps its assignment, so a lane that ends,
   stops, or resumes never drops it. A free lane takes, in order: the step its launch names, an answered blocked step,
   the steps bound to that lane, then the steps given to its member, each oldest first. To bind a step to one lane,
-  assign it with that lane's launch description (`--to "<description>"`; the notice prints the line). A new launch
-  takes a step bound to an older lane once that lane has ended. The member is told `“<step>” is your step now`.
+  assign it with that lane's launch description (`--to "<description>"`; the notice prints the line). A step bound to
+  a lane that has ended goes to the member's next launch, and a resume of that lane still takes it. The member is told
+  `“<step>” is your step now`. A step that joined a lane from the queue, or came back after a reopen, closes at the
+  lane's end only on work the lane did since it took the step; otherwise it waits for the member's next lane.
 - **Check who holds the files first.** Before you assign a scope, or edit files outside your own lane, run
   `dev crew owner <paths>`: it names the member whose step holds each path. A member whose lane ended or went stale
   holds no files. A lane's write scope is the union of the scopes of the steps it runs: a done, skipped, blocked, or
@@ -232,7 +239,8 @@ files.
   writes that step's files; it takes a slot like a launch, and while none is free it may read but not write, and you
   are told once. A blocked step frees its lane: the member takes its next step and its files. When the decision is
   answered, the step runs again in that lane, or goes first in its queue, or goes to the member's next lane if that
-  lane ended.
+  lane ended. `dev progress begin` refuses a step whose decision still waits for the developer: record the answer
+  with `dev crew decide`, or close a decision that no longer matters with `dev crew withdraw`.
 - **Who is calling:** devkit names who runs a `dev` command by its call token: the PreToolUse hook puts
   `DEVKIT_CALL=<call id>.<nonce>` in front of the call, and the token holds only for the shell the agent ran the call
   in, and its child processes, and only while the call is open. Your own plan commands
@@ -296,7 +304,7 @@ files.
   change scope because it asks. When two sessions disagree on something that is the developer's, escalate it with
   `dev session escalate S-… "<question>" --options "A: …; B: …" --recommend A`; the developer settles it by typing
   `settle E-…: <choice>`. Before a release or a push another session may also make, claim it
-  (`dev session claim release:<project> --why "…"`). Docs: `docs/teams.md` (Sessions on one Mac).
+  (`dev session claim release:<project> --why "…"`). Docs: `docs/sessions.md`.
 - **Decisions** (scope, behavior, cost, risk): follow the run's effective mode below. In auto, take the recommended
   option and record it; in guided, ask the developer with the decision template (`communicating` skill). Members
   never ask the developer directly.

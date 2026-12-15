@@ -17,7 +17,7 @@ reschedule, and turn off. Everything devkit changes or decides, in the backgroun
 | `sync` | Every hour, and when you log in | `dev sync --scheduled --quiet` | Pulls the handoff repository, releases expired locks, refreshes PR states and sizes, rewrites the map, notes, presence, and dashboard, commits, and pushes |
 | `sleep` | Daily at 03:30 | `dev sleep --quiet` | Merges, forgets, and caps lessons; trims devkit's old records, caches, and logs (see [Lessons › Sleep](lessons.md#sleep)) |
 | `gc` | Daily at 04:00 | `dev gc --apply --yes --auto-only` | Reclaims disk safely: merged worktrees, idle build output, stale temp, Docker build cache (see [Disk and cleanup](disk-and-cleanup.md)) |
-| `repair` | Every 6 hours | `dev config repair --quiet` | Restores devkit-managed agent settings and Codex hook trust if anything drifted |
+| `repair` | Every 6 hours | `dev config repair --quiet` | Restores devkit-managed agent settings and Codex hook trust if anything drifted. One repair runs at a time on a Mac: the next one, from this job, a session start, or a settings hook, waits up to 120 s, then compares what the first one left; one that cannot get its turn changes nothing and says so in `config.log` |
 | `audit` | Daily at 05:00 | `dev audit --publish --quiet` | Publishes this machine's audit trail to the handoff repository and prunes month files past their retention, 13 months by default (see [The audit trail › Retention](audit.md#retention)) |
 | `update-check` | Daily at 09:15 | `dev update --check --quiet --record` | Checks, read-only, whether a newer devkit release is out and records the answer; the first session of the day and `dev status` then tell you, without reaching the network themselves |
 | `doctor` | Mondays at 09:00 | `dev doctor` | The full health check; you get a notification when a check fails |
@@ -138,7 +138,7 @@ full record, its categories and levels, the hash chain, and the exports are in [
 | `config.blocked` | ConfigChange refuses an edit to a devkit-managed setting, or a `DEVKIT_*` variable in a settings file |
 | `config` | `dev config repair` restores a setting |
 | `canary.miss` | A final message lacks the status block |
-| `crew.<event>` | A crew member's lane starts, binds, ends, or is lost; a crew gate sends a member back (`crew.gate`); a crew message is sent (its id, sender, recipient, and length, never its text); a decision is asked or made |
+| `crew.<event>` | A crew member's lane starts, binds (or its binding meets a busy hook and waits for the next one, `crew.bind-dropped`), ends, or is lost; a crew gate sends a member back (`crew.gate`); a crew message is sent (its id, sender, recipient, and length, never its text); a decision is asked or made |
 | `handoff.<folder>` | devkit commits to the handoff repository: `handoff.items`, `handoff.plans`, `handoff.lessons`, `handoff.policies`, and so on |
 | `handoff.record-skipped` | A lock job left an item it can't rewrite without dropping lines: the target is the file, the detail is `<id>: <op>`, the outcome is `blocked` |
 | `handoff.push` | The handoff repository is pushed, or the push fails |

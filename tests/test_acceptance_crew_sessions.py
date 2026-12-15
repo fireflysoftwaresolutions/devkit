@@ -16,9 +16,11 @@ real claude and codex programs are stubs that record any call, and none may happ
 
 Run: python3 -m unittest tests.test_acceptance_crew_sessions -v (and with /usr/bin/python3, for Python 3.9)
 """
+import hashlib
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -95,8 +97,10 @@ CX2 = "01a1c178-64c7-7ac1-81c6-ec8b852e1772"
 
 class Host:
     """An agent's process (`claude …` or `codex …` on its command line) that runs requests as its children. The
-    program is a shell started under the agent's name, and the requests run below the Python loop it starts: a
-    framework Python re-executes itself under its own path, so a Python process never shows the agent's name."""
+    program is a shell copied under the agent's name (`name`, or an absolute path such as Claude Desktop's:
+    _hermetic.agent_program), so the kernel's executable path names the agent, as it does for the real program. The
+    requests run below the Python loop it starts: a framework Python re-executes itself under its own path, so a
+    Python process never shows the agent's name."""
 
     def __init__(self, test, name: str, env: dict):
         self.env = env
@@ -105,7 +109,8 @@ class Host:
         if not script.exists():
             script.write_text('"$1" -I -S "$2"\n')  # no exec: the agent's process stays the parent
             loop.write_text(HOST)
-        self.proc = subprocess.Popen([name, str(script), sys.executable, str(loop)], executable="/bin/bash",
+        program = _hermetic.agent_program(Path(name) if os.path.isabs(name) else home / "agent-bin" / name)
+        self.proc = subprocess.Popen([str(program), str(script), sys.executable, str(loop)],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env,
                                      cwd=env["HOME"])
         self.pending, self.cond, self.n, self.writing = {}, threading.Condition(), 0, threading.Lock()
@@ -394,6 +399,16 @@ class Mac(unittest.TestCase):
                                  "DEVKIT_NO_NOTIFY": "1", "DEVKIT_NO_CI_WATCH": "1", "DEVKIT_NO_AUTOSYNC": "1",
                                  **GIT_ID}, stubs=[bin_, stubs])
         self.hosts = {}
+        self.addCleanup(self._drop_call_pins)
+
+    def _drop_call_pins(self):
+        # this Mac's call pins live in the account's own temporary folder, named after its state folder (pin_dir)
+        sys.path.insert(0, str(ROOT / "lib"))
+        from devkit import core
+        base = core.user_temp_dir()
+        if base:
+            key = hashlib.sha256(os.path.realpath(str(self.state)).encode()).hexdigest()[:8]
+            shutil.rmtree(Path(base) / f"devkit-calls-{os.getuid()}-{key}", ignore_errors=True)
 
     def _no_agent_started(self):
         # `dev status` asks the programs for their version, sign-in state and Codex's usage (`codex app-server`):

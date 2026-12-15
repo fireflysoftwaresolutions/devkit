@@ -119,7 +119,7 @@ The status, the dashboard, the handoff and the next session all read the plan, s
 `--force` skips the checks when the description really does mean that step.
 
 Add a step when the work **starts**, not when it ends: `dev progress add "<step>=30m"`, then `dev progress begin
-<step>`. Separate several steps with `;` (`dev progress add "a=5h; b=2h"`), or quote each spec that has a space
+<step>`. Separate two or more steps with `;` (`dev progress add "a=5h; b=2h"`), or quote each spec that has a space
 in it (`dev progress add "lane lessons=5h" "test env=2h"`). Words without quotes make one spec, so a name that still
 holds an estimate, such as `a=5h b` from `dev progress add a=5h b=2h`, is refused. Time is measured per step from its
 start, so a step added after the fact gets no time of its own, and its minutes count for the step that was running.
@@ -196,7 +196,7 @@ of the candidate release must verify both. See the [macOS helper reference](../t
 
 The same UserPromptSubmit hook is also a safety net: a session that never ran SessionStart (a hook failure, an
 untrusted Codex hook, an old client) is registered at its first prompt and receives the full devkit context then.
-See [Agents › Hooks](agents.md#hooks).
+See [Agent setup › Hooks](agent-setup.md#hooks).
 
 ## Waiting and waking
 
@@ -216,7 +216,7 @@ the agent.
 Before it ends a turn while events can still arrive: a crew member works, a launch is pending, a step waits for a
 crew slot, or a CI run the session sent has not finished. Other agent sessions on this Mac add three more: the
 session's question to another session waits for an answer, it queues for a claim another session holds, or an
-escalation it is party to waits for you (see [Teams and machines › Sessions on one Mac](teams.md#sessions-on-one-mac)).
+escalation it is party to waits for you (see [Sessions on one Mac](sessions.md)).
 When none of these holds, nothing can arrive, and `dev watch --wait` says so at once (exit 2), so the agent ends its
 turn without one.
 
@@ -331,6 +331,13 @@ It reports turn length (median, p90, longest), how accurate past estimates were 
 subagent durations, the ten slowest commands by total time (with runs and median), and the runs in progress. The
 records are in `~/.local/state/devkit/timing/YYYY-MM.jsonl`, one line per slow tool call, turn, subagent, and finished
 run.
+
+Without `-p`, it also shows how long devkit's hooks take on this Mac. For each hook event: its runs, the median (P50),
+the time 95 percent of runs stay under (P95), the longest run, the time limit the agent gives that hook, and how many runs skipped
+bookkeeping to stay inside it. A P95 or a longest run close to the limit is the hook to look at before the agent
+stops one. Each run is recorded in `~/.local/state/devkit/timing/hooks/YYYY-MM-DD.jsonl`, one file per day, kept 92
+days. [Agent setup › The hook time budget](agent-setup.md#the-hook-time-budget) explains what a hook does first and
+what it leaves to the next one.
 
 ## How agents write to you
 

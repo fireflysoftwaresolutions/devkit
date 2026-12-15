@@ -15,6 +15,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import core, crew, toolchain, wizard  # noqa: E402
 from tests import test_doctor_profiles as doctor_fixture  # noqa: E402
 
@@ -146,7 +149,7 @@ class DoctorRowTests(Sandbox):
 class ShippedPinsTests(unittest.TestCase):
     def test_the_npm_list_pins_the_playwright_cli_and_axe_core_the_visual_checks_were_measured_on(self):
         node = wizard.filtered(REPO / "config" / "npm-globals.txt", {"node"})
-        self.assertIn("@playwright/cli@0.1.24", node)
+        self.assertIn("@playwright/cli@0.1.25", node)
         self.assertIn("axe-core@4.14.0", node)
 
 

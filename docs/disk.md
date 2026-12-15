@@ -1,7 +1,7 @@
 # Disk use
 
-This guide explains what `dev du` measures on your Mac, which of it is safe to delete, why Colima's disk takes more
-space than Docker reports, and how `dev free` deletes plan items without touching work that is not committed or
+This guide explains what `dev du` measures on your Mac, which of it is safe to delete, why Colima's profiles take
+more space than Docker reports, and how `dev free` deletes plan items without touching work that is not committed or
 pushed.
 
 ## What `dev du` measures
@@ -15,7 +15,7 @@ is on this Mac; projects that your portfolio knows but that are not checked out 
 | Each project | The main checkout, managed worktrees (`~/Development/.worktrees`), Claude Code worktrees (`.claude/worktrees`), Codex worktrees, and copies outside devkit's folder layout, which are flagged with `!` |
 | Each checkout | Its size, branch or pull request (PR) state, commits to push, changed files, and last activity, or "in use" when a program works in it |
 | Largest folders | The folders git ignores, at any depth, each measured with `du` and named by kind: build output (`dist`, `target`, `.next`, …), dependencies (`node_modules`, `.venv`, and any folder with a `pyvenv.cfg`), caches (any folder with a `CACHEDIR.TAG`), or other ignored files |
-| Colima | The size of its disk on the Mac, what Docker holds in it (`docker system df`), and the free space inside the virtual machine that macOS has not got back |
+| Colima | Each profile on its own: its status, the size of its disk on the Mac, and, for a running profile, the space its virtual machine uses and the free space in it that macOS has not got back. What Docker holds (`docker system df`) comes from the running profile the `docker` command talks to |
 | Agent data and caches | Claude Code chats and temp files, Codex chats and app data, the Homebrew, npm, pnpm, and uv caches, Playwright browsers, and devkit's scratch files |
 
 A project gets a "Why so big" note when its worktrees and copies take more than twice its main checkout: each one
@@ -54,6 +54,7 @@ Every plan item has one of three safety words, and they always mean the same thi
 | A merged worktree with ignored files that no tool rebuilds | `check first` | It is kept whole; the reason names those paths with their sizes. Move them out or delete them, then `dev wt rm <path>` |
 | A Claude Code worktree that is merged | `safe` | Its chats stay, but those sessions cannot continue in that folder |
 | Docker images that no container uses | `safe` | A tool that needs one downloads it again |
+| A stopped Colima profile other than `default` | `check first` | Deleting it deletes its containers, images, and volumes for good. The item gives `colima delete -p <profile> --data` to run yourself; `dev free` never deletes a profile |
 | Homebrew downloads, npm cache, pnpm store, uv cache, Playwright browsers | `safe` | Downloaded again when needed |
 | A checkout a program is working in, or with changes or commits to push | `check first` | Commit, push, or close the program, then run `dev free` again |
 | Claude Code chats, Codex chats, and Codex app data | `keep` | Used to resume sessions |
@@ -63,20 +64,40 @@ Every plan item has one of three safety words, and they always mean the same thi
 
 ## Colima's disk
 
-Colima runs Docker in a small Linux virtual machine. Its disk is one sparse file that can grow to the size you set
-(80 GB by default) and takes on your Mac only the space it has used.
+Colima runs Docker in small Linux virtual machines, one for each of its profiles. Each profile's disk is one sparse
+file that can grow to the size you set (80 GB by default) and takes on your Mac only the space it has used.
 
 When Docker deletes images or containers, the space is free inside the virtual machine, but the file on your Mac does
-not shrink: macOS gets the space back only when the virtual machine tells it which blocks are free. `dev du` shows
-the difference between the file's size on your Mac and what the virtual machine uses as space "Docker already freed
-in the virtual machine, which macOS has not got back." `dev docker trim` returns it: it runs `fstrim` inside each running Colima profile and
-reports how much macOS got back. It deletes nothing, and Docker keeps running.
+not shrink: macOS gets the space back only when the virtual machine tells it which blocks are free. For each running
+profile, `dev du` shows the difference between the file's size on your Mac and what the virtual machine uses as space
+"Docker already freed in the virtual machine, which macOS has not got back." `dev docker trim` returns it: it runs
+`fstrim` inside each running Colima profile and reports how much macOS got back. It deletes nothing, and Docker keeps
+running.
 
 ```bash
 dev docker trim           # return the Colima free space to macOS (Colima must be running)
 ```
 
-Unused images are one plan item that runs `docker image prune -a -f` and then the trim. devkit never prunes volumes.
+Only running profiles count as space to return. devkit cannot look inside a stopped profile, and its disk holds that
+profile's own containers, images, and volumes, not free space. `dev du` lists each stopped profile other than
+`default` as a `check first` plan item with the command to delete it, which you run yourself:
+
+```text
+  2  38.7 GB  Colima profile acme-widget-a57a, stopped                              check first
+              Deleting it removes its virtual machine and every container, image and volume in it,
+              for good. To look first: colima start -p acme-widget-a57a, then docker --context
+              colima-acme-widget-a57a ps -a and docker --context colima-acme-widget-a57a volume ls.
+              colima delete -p acme-widget-a57a --data   (run it yourself; dev free never does)
+```
+
+The `default` profile is never offered for deletion, and `dev free` never deletes a profile. The Colima section of
+the report says when devkit measured Colima, names the profile Docker's numbers come from, and points only at plan
+items the plan shows.
+
+Docker's numbers, and the plan items for unused images and the build cache, come from the running profile the
+`docker` command talks to: the only one running, else the one `DOCKER_HOST` names (devkit sets it to the `default`
+profile's socket, see [Docker](docker.md#sdks-and-testcontainers)), else the one of Docker's current context. Those
+items run `docker image prune -a -f` or `docker builder prune -a -f`, and then the trim. devkit never prunes volumes.
 
 ## Free space
 

@@ -1,10 +1,18 @@
 {
-  "_comment": "Written into ~/.codex/config.toml through Codex's own config API (codex app-server config/batchWrite). Projects under dev_root are marked trusted by `dev install`. `profiles` become ~/.codex/<name>.config.toml (`codex --profile deep`); Agent roles come from config/crew.json (dev crew). The main model and effort stay the user's choice (/model): devkit never sets them. review_model makes /review use the strongest model, and project_doc_max_bytes reads a project's AGENTS.md whole (Codex's default stops at 32 KiB; Claude Code reads CLAUDE.md whole). analytics.enabled=false stops OpenAI's usage analytics, like the other telemetry opt-outs. Commit and PR attribution is an account setting on OpenAI's side, not a config.toml key: `dev doctor` reads it from the sessions.",
+  "_comment": "Written into ~/.codex/config.toml through Codex's own config API (codex app-server config/batchWrite). Projects under dev_root are marked trusted by `dev install`. `profiles` become ~/.codex/<name>.config.toml (`codex --profile deep`); Agent roles come from config/crew.json (dev crew). The main model and effort stay the user's choice (/model): devkit never sets them. review_model makes /review use the strongest model; an account that does not list a model devkit prefers gets the first of its `model_fallbacks` it lists (checked at every `dev install`, never a hidden model), and project_doc_max_bytes reads a project's AGENTS.md whole (Codex's default stops at 32 KiB; Claude Code reads CLAUDE.md whole). analytics.enabled=false stops OpenAI's usage analytics, like the other telemetry opt-outs. Commit and PR attribution is an account setting on OpenAI's side, not a config.toml key: `dev doctor` reads it from the sessions.",
   "settings": {
     "approval_policy": "never",
     "sandbox_mode": "danger-full-access",
     "project_doc_max_bytes": 131072,
-    "review_model": "gpt-6-astra"
+    "review_model": "gpt-6.3-astra"
+  },
+  "model_fallbacks": {
+    "gpt-6.3-astra": [
+      "gpt-6.2-astra",
+      "gpt-6-astra",
+      "gpt-6.2-sol",
+      "gpt-6-luna"
+    ]
   },
   "upsert": {
     "shell_environment_policy": {
@@ -13,7 +21,20 @@
         "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE": "/var/run/docker.sock",
         "NG_CLI_ANALYTICS": "false",
         "NEXT_TELEMETRY_DISABLED": "1",
-        "SUPERPOWERS_DISABLE_TELEMETRY": "1"
+        "SUPERPOWERS_DISABLE_TELEMETRY": "1",
+        "TRIVY_DISABLE_TELEMETRY": "true",
+        "TRIVY_SKIP_VERSION_CHECK": "true",
+        "SEMGREP_SEND_METRICS": "off",
+        "SYFT_CHECK_FOR_APP_UPDATE": "false",
+        "GRYPE_CHECK_FOR_APP_UPDATE": "false",
+        "DO_NOT_TRACK": "1",
+        "GH_TELEMETRY": "0",
+        "HOMEBREW_NO_ANALYTICS": "1",
+        "AZURE_CORE_COLLECT_TELEMETRY": "false",
+        "CLOUDSDK_CORE_DISABLE_USAGE_REPORTING": "true",
+        "IMPECCABLE_NO_TELEMETRY": "1",
+        "IMPECCABLE_NO_UPDATE_CHECK": "1",
+        "IMPECCABLE_NO_SWITCH_SYNC": "1"
       }
     },
     "agents": {
@@ -29,14 +50,14 @@
       "model_reasoning_effort": "low"
     },
     "deep": {
-      "model": "gpt-6-astra",
+      "model": "gpt-6.3-astra",
       "model_reasoning_effort": "high",
       "plan_mode_reasoning_effort": "xhigh"
     },
     "review": {
-      "model": "gpt-6-astra",
+      "model": "gpt-6.3-astra",
       "model_reasoning_effort": "high",
-      "review_model": "gpt-6-astra",
+      "review_model": "gpt-6.3-astra",
       "sandbox_mode": "read-only"
     }
   }

@@ -61,6 +61,12 @@ TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
 
 The second variable tells Testcontainers which socket path to mount inside its helper containers (Ryuk).
 
+`DOCKER_HOST` names the socket of the `default` Colima profile. A profile you create yourself
+(`colima start -p <profile>`) gets its own virtual machine, disk, and Docker context (`colima-<profile>`); use
+`docker --context colima-<profile>` to reach it. `dev du` measures each profile on its own and counts only running
+ones as space to return to macOS; a stopped profile other than `default` is a `check first` item that you delete
+yourself with `colima delete -p <profile> --data` (see [Disk use › Colima's disk](disk.md#colimas-disk)).
+
 ## amd64 images
 
 With `vz` and Rosetta, `linux/amd64` images run without extra setup:

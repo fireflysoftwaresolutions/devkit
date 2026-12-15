@@ -65,7 +65,8 @@ class ParserTest(unittest.TestCase):
         names = next(a for a in visual._actions if a.nargs == "A...").choices
         self.assertEqual(sorted(names), sorted(["start", "screen", "component", "journey", "section", "product",
                                                 "map", "capture", "check", "signal", "pass", "describe", "marks",
-                                                "judge", "finding", "verify", "compare", "report", "share", "ls"]))
+                                                "judge", "finding", "verify", "compare", "report", "share", "scrub",
+                                                "ls"]))
 
     def test_the_project_option_reads_the_same_before_and_after_the_command(self):
         for argv in (["visual", "-p", "acme/billing", "ls"], ["visual", "ls", "-p", "acme/billing"],

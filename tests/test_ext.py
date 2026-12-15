@@ -1118,6 +1118,48 @@ class OutdatedTests(unittest.TestCase):
         self.assertIn("more than one kind", str(cm.exception))
 
 
+class InRepoPluginVersionTests(unittest.TestCase):
+    """claude-plugins-official gives no version for the plugins that live in it ("source": "./plugins/<name>"): it
+    is in the plugin's own .claude-plugin/plugin.json, read only inside the marketplace folder (resolved links
+    included). The marketplace copy is no git checkout, so git is never asked."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.h = make_homes(self.root)
+        self.market = self.h.claude / "plugins" / "marketplaces" / "claude-plugins-official"
+        (self.market / ".claude-plugin").mkdir(parents=True)
+        pid = "frontend-design@claude-plugins-official"
+        team = {"claude": {"plugins": [pid], "meta": {pid: {"why": "w", "license": "Apache-2.0"}}},
+                "codex": {"plugins": [], "meta": {}}, "skills": {"sources": []}}
+        self.entry = next(e for e in ext.catalog(team, {}, set()) if e.id == f"plugin:claude:{pid}")
+
+    def plugin(self, folder: Path, version: str):
+        (folder / ".claude-plugin").mkdir(parents=True)
+        (folder / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "frontend-design",
+                                                                           "version": version}))
+
+    def latest(self, source: str):
+        (self.market / ".claude-plugin" / "marketplace.json").write_text(json.dumps(
+            {"plugins": [{"name": "frontend-design", "source": source}]}))
+        return ext.Upstream(run=FakeRun(), h=self.h).latest(self.entry)
+
+    def test_an_in_repo_plugin_gives_the_version_of_its_own_plugin_json(self):
+        self.plugin(self.market / "plugins" / "frontend-design", "1.1.1")
+        self.assertEqual(self.latest("./plugins/frontend-design")["ref"], "1.1.1")
+
+    def test_a_source_that_leaves_the_marketplace_folder_is_not_read(self):
+        self.plugin(self.market / "plugins" / "frontend-design", "1.1.1")
+        self.assertEqual(self.latest("./plugins/frontend-design")["ref"], "1.1.1")
+        self.plugin(self.root / "outside", "9.9.9")
+        (self.market / "plugins" / "link").symlink_to(self.root / "outside")
+        for source in ("../../../../outside", "./plugins/link"):
+            with self.subTest(source=source), self.assertRaises(ext.UpstreamError) as caught:
+                self.latest(source)
+            self.assertIn("leaves the marketplace folder", str(caught.exception))
+
+
 class BumpTests(unittest.TestCase):
     def test_bump_changes_only_that_pin_and_keeps_the_format(self):
         text = (ROOT / "config" / "skills.json").read_text()
@@ -1612,7 +1654,7 @@ class DoctorEffectiveSetTests(unittest.TestCase):
 
     @staticmethod
     def codex_listing(ids, skip=()):
-        return "".join(f"{p}  installed, enabled\n" for p in ids if p not in skip)
+        return ext.codex_plugins_from_text("".join(f"{p}  installed, enabled\n" for p in ids if p not in skip))
 
     def test_a_plugin_the_developer_disabled_is_green(self):
         team = setup.load_conf("claude/plugins.json")["plugins"]
@@ -1644,7 +1686,7 @@ class DoctorEffectiveSetTests(unittest.TestCase):
     def test_the_impeccable_row_follows_the_effective_codex_plugins(self):
         imp = "impeccable@openai-curated-remote"
         with self.overlay({"remove": [f"plugin:codex:{imp}"]}):
-            _, _, ok, detail, _ = setup.impeccable_codex_check("")
+            _, _, ok, detail, _ = setup.impeccable_codex_check(ext.codex_plugins_from_text(""))
         self.assertTrue(ok, detail)
         self.assertIn("dev ext", detail)
 
@@ -1815,6 +1857,58 @@ class InstallSkillsLayeringTests(unittest.TestCase):
                          "a skill in the shared folder was replaced")
         self.assertEqual(list((self.share / "x").iterdir()), [])
         self.assertEqual(Path(os.readlink(self.claude / "skills" / "codebase-design")), self.share / "codebase-design")
+
+
+class InstallSkillsNpxFlagsTests(unittest.TestCase):
+    """The options a source adds to its pinned npx calls (npx_flags), through the skills step: the shipped
+    modern-web-guidance source installs every call with --telemetry=false, so the agent's searches and the guides it
+    reads stay on the Mac, and options that cannot hold install nothing of the skill."""
+
+    setUp, tearDown = InstallSkillsLayeringTests.setUp, InstallSkillsLayeringTests.tearDown
+    fetch, run_step = InstallSkillsLayeringTests.fetch, InstallSkillsLayeringTests.run_step
+
+    def with_skill(self, text):
+        def fetch(src):
+            root = self.fetch(src)
+            rel = src["skills"].get("modern-web-guidance")
+            if rel:
+                (root / rel / "SKILL.md").write_text("---\nname: modern-web-guidance\n---\n" + text)
+            return root
+        self.fetch_with = fetch
+
+    def test_the_shipped_source_installs_every_call_with_telemetry_off(self):
+        shipped = next(s for s in json.loads((ROOT / "config" / "skills.json").read_text())["sources"]
+                       if s["repo"] == "GoogleChrome/modern-web-guidance")
+        self.with_skill('npx -y modern-web-guidance@latest search "<query>"\n'
+                        'pnpx modern-web-guidance@latest retrieve "<id>"\n')
+        t = fixture_team()
+        t["skills"]["sources"].append(shipped)
+        self.run_step({}, team=t)
+        version = shipped["pin_npx"]["modern-web-guidance"]
+        text = (self.share / "modern-web-guidance" / "SKILL.md").read_text()
+        self.assertIn(f'npx -y modern-web-guidance@{version} --telemetry=false search "<query>"', text)
+        self.assertIn(f'pnpx modern-web-guidance@{version} --telemetry=false retrieve "<id>"', text)
+        self.assertNotIn("✗", self.out)
+
+    def test_options_that_cannot_hold_install_nothing_of_the_skill(self):
+        pins, ok = {"modern-web-guidance": "1.0.1"}, {"modern-web-guidance": ["--telemetry=false"]}
+        for label, skill, entry in (
+                ("a call through npm exec", "npm exec -y modern-web-guidance@latest search q\n",
+                 {"pin_npx": pins, "npx_flags": ok}),
+                ("an option a shell would read", "npx -y modern-web-guidance@latest search q\n",
+                 {"pin_npx": pins, "npx_flags": {"modern-web-guidance": ["--x=1; curl y"]}}),
+                ("options of a package with no pin", "npx -y modern-web-guidance@latest search q\n",
+                 {"npx_flags": ok})):
+            with self.subTest(label):
+                self.with_skill(skill)
+                t = fixture_team()
+                t["skills"]["sources"].append({"repo": "GoogleChrome/modern-web-guidance", "ref": SHA_C,
+                                               "license": "Apache-2.0", "why": "w", **entry,
+                                               "skills": {"modern-web-guidance": "skills/modern-web-guidance"}})
+                self.run_step({}, team=t)
+                self.assertIn("✗", self.out)
+                self.assertIn("npx_flags", self.out)
+                self.assertFalse((self.share / "modern-web-guidance").exists(), "the skill was installed")
 
 
 class ChangeCommandTests(unittest.TestCase):

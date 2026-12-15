@@ -86,11 +86,11 @@ like a Claude Code launch, and the member gets its required skills, known pitfal
 Codex has no hook before its agent starts, so a launch over the crew's limits is marked when it starts: its step
 comes back to you with a notice, and the member is told to stop and report. Two spawns of
 one member at once, before Codex records which agent each started, take no step, and you are told. Launch in the
-order `dev crew next` shows to avoid that (see [Agents › Hooks](agents.md#hooks)).
+order `dev crew next` shows to avoid that (see [Agent setup › Hooks](agent-setup.md#hooks)).
 
 A genuine child tool hook can recover a missed Codex start only when the parent spawn call and result match the
 child's metadata, task, and role. Incomplete or conflicting proof leaves it read-only without a step or scope until
-a later valid hook retries; see [Codex identity failures](agents.md#codex-identity-failures). The native `task_name`
+a later valid hook retries; see [Codex identity failures](agent-setup.md#codex-identity-failures). The native `task_name`
 selects the step. Existing lanes recheck the current run, role, and recorded owner; reassignment revokes old write
 access before the replacement starts, even when the old lane had no restricted scope. A blocked reviewer must
 record its own evidence after recovery; the parent cannot supply that approval in its place.
@@ -146,7 +146,9 @@ short version:
    A scope that `assign` gets as paths in one checkout (`<worktree>/lib/**`) counts in that checkout only: the
    overlap check of `assign`, the edit check, the edit advice, `dev crew owner`, and `dev commit` in a lane hold it
    to that checkout's files. The notice `assign` posts names that checkout, and `dev crew owner` and `dev crew next`
-   show it after the scope (`scope lib/** in ~/Development/.worktrees/…`).
+   show it after the scope (`scope lib/** in ~/Development/.worktrees/…`). A lane whose steps count in different
+   checkouts, such as a reviewer with a review in each of two worktrees, holds each step's files in that step's own
+   checkout.
    Members in two worktrees can then own the same files without a clash; bringing their changes together is merge
    work. Both scopes need their worktree's paths: a scope relative to the repository counts in every checkout, so it
    still clashes. To bind a working member's scope, assign its step again to the same member with the paths of its
@@ -161,7 +163,11 @@ short version:
 
    The brief has the member's identity, the task, the scope, the skills to load, the known pitfalls of its kind of
    work and files, what to return and how to report, and it prints the exact launch line for Claude Code and for
-   Codex. The launch names the step, which is how the step binds to the member's lane.
+   Codex. The launch names the step, which is how the step binds to the member's lane. A `--step` nobody was given
+   yet is assigned to the briefed member first, with the RACI and scope checks of `dev progress assign`, so the
+   launch holds it; when that assignment is refused, devkit prints no brief and says why, because a launch without
+   the step would hold none. The brief's record command names the step,
+   `dev progress step "…" --step "<step>" --check "…"`, so it closes that step even when another one joined the lane.
 
 4. **Follow and answer.** `dev crew graph` draws the project's live sessions, each as one graph: the steps with
    their state, owner, and kind of work, each lane once under the step it works now (working, stale, or ended, as
@@ -359,9 +365,14 @@ that launch alone, so two members launched together never swap lanes:
   description the same way: when it names none of the member's steps and one waits for its launch, the hook puts that
   step's name in the description and tells the tech lead; when two or more wait or it names two or more equally,
   the tech lead gets the exact description that takes each, and a launch that still names two equally takes the
-  oldest step waiting for the member. A follow-up launch that names one of the member's steps that is already done,
-  and none of the steps waiting for it, is left unchanged and takes no step. Codex launches pick their step by `task_name` and are
-  not changed; a `task_name` that names a done step takes none.
+  oldest step waiting for the member. Once a lane has closed a step it took as named, its launch names a waiting step
+  only when it names every word of it: after `api` closes, a launch described as `Tank: build the api` does not
+  name `api-orders`, which joins the lane from the member's queue instead, and the member closes it with `--step`.
+  One launch named for two steps still names the second once the first closes. A follow-up launch that names one of
+  the member's steps that is already done, and none of the steps waiting for it, is left unchanged and takes none of
+  the steps that waited at its launch. While it is the member's only lane and runs no step, it takes a step given to
+  its member by role after it started. Codex launches pick their step by `task_name` and are not changed; a
+  `task_name` that names a done step takes none.
 - **The steps given to it.** A pending step keeps its assignment on the step itself, so a lane that ends, stops, or
   resumes never drops it. `dev progress assign` with a launch description (`--to "<launch description>"`) binds the
   step to that lane; with a role (`--to Tank`), any lane of the member may take it. A lane that runs no step takes,
@@ -372,15 +383,17 @@ that launch alone, so two members launched together never swap lanes:
   the member closes another step its launch names (`dev progress step "…" --step "<name>" --check "…"`), the
   joined step yields, first for the member's next lane and never again for this one. A step its launch does not
   name waits its turn: closing it is refused, with nothing recorded, until the joined step closes, and the refusal
-  says the launch does not name it. A new launch takes a
-  step bound to an older lane once that lane has ended. When the member works in two or more lanes, the first lane
+  says the launch does not name it. A step bound to a lane that has ended goes to the member's next launch, in its
+  place in the queue, and a resume of the ended lane still takes it; `dev progress assign` to the launch description
+  of a lane that has ended tells the tech lead so. When the member works in two or more lanes, the first lane
   that frees takes a step given to the member, and the tech lead's notice gives the
   `dev progress assign "<step>" --to "<launch description>"` line that gives it to one lane instead. When the tech
   lead gives a waiting step to another member, each lane it was bound to gets a notice that names the step and its
   new owner. Reopening a step while its member works gives it back to that member the same way.
 - **The steps its evidence is about.** A member's `dev progress step "…" --check "…"` without `--step` closes its
   lane's only running step. With two or more running, it is refused and records nothing
-  (`say which with --step`); with none, it records the evidence in the lane and prints ⚠ (`it closes no step`).
+  (`say which with --step`); with none, it records the evidence in the lane and prints ⚠ (`it closes no step`). A
+  reviewer's record without `--step` is about the one review its lane runs; with two or more reviews, it names one.
   With `--step "<name>"`, it closes that step of its lane. Either way the step ends at once, by the rules of the member's end (done only with a Check
   that starts with ✓, such as `--check "✓ 12 tests pass"`; unverified with ⚠, ✗, –, or words alone), and the next
   steps start while the member works on. The command's line shows ✓ only when a step's state changed: it says which
@@ -397,15 +410,19 @@ that launch alone, so two members launched together never swap lanes:
   `--check`.
   `dev progress note "…" --step "<name>" --check "…"` keeps partial evidence on the step (its last five) and leaves
   it open: use it for a long or paused step. When a lane ends, it closes the step its launch names, a step it named with
-  `--step`, and a step its report names. Any other step it held goes back to pending, still its member's, for the
-  member's next lane, with the reason in the step's history. A step delegated into a working lane closes only on that
-  lane's own evidence.
+  `--step`, and a step its report names. Evidence counts for a step only from the moment the lane took it: a step that
+  joined the lane from its member's queue, or came back to it after a reopen, closes at the lane's end only when the
+  lane worked on it since, never on a record or a report about the work before. Any other step it held goes back to
+  pending, still its member's, for the member's next lane, with the reason in the step's history. A step delegated
+  into a working lane closes only on that lane's own evidence.
 - **A blocked step frees its lane.** While a step waits for a decision (one asked in guided mode, or one that
   approves steps), it keeps its member but holds neither the lane nor its files: the member takes its next step, with
   that step's files. When the decision is answered, the blocked step runs again in that lane, or goes first in the
   lane's queue while the lane runs another step, or goes to the member's next lane if that lane ended. The tech
   lead's `dev progress begin` on a member's blocked step returns it the same way, so a lane never runs it beside
-  another step.
+  another step. While the decision still waits for the developer, `begin` refuses, changes nothing, and names the
+  two ways out: `dev crew decide <id> "<answer>"` with the developer's answer, or `dev crew withdraw <id> --why "…"`
+  when the decision no longer matters.
 - **A launch that failed** (an unknown agent type, an interrupt) starts no agent, so its record goes at once: it
   never labels another agent or holds a slot.
 - **A resumed agent** keeps its own lane and takes no other member's step or label. When it runs no step, it takes
@@ -426,6 +443,10 @@ that launch alone, so two members launched together never swap lanes:
   stops reporting is `lost`, and its steps go back to pending the same way.
 - **A report that meets a busy hook.** When SubagentStop finds the run locked by another hook, it saves the stop and
   applies it at the next hook, so no report is dropped (`crew.stop-deferred` in the audit trail).
+- **A binding that meets a busy hook.** A member's link to its lane and step waits for the session record for most
+  of the hook's time budget. One that still cannot be made is recorded (`crew.bind-dropped`) and made by the
+  session's next hook, also when the member has already stopped (see
+  [Agent setup › The hook time budget](agent-setup.md#the-hook-time-budget)).
 
 [Work states](work-states.md#crew-lanes) explains every state of a lane and what moves it.
 
@@ -523,9 +544,13 @@ that made it, from the hook's own input (the call ledger, in devkit's state, clo
 process id to a pin file (for a single plain `dev` call without that prefix, the `dev` process writes its own). The
 token then names its caller only for a `dev` command that runs in that process or below it, and only while the call
 is open, so another process cannot use the token even with a copy. If another process wrote the pin first, the prefix
-moves that file aside, and the call names nobody. Project code that devkit runs for you (the steps of `dev ci --run`,
-the tests of `dev test`, and git hooks that `dev commit` or `dev push` starts) runs without the token, so a `dev`
-command in it changes no devkit state. A `dev` command reads its caller from the token once, when
+moves that file aside, and the call names nobody. The pins live in the temporary folder macOS gives your account
+(`devkit-calls-<uid>-<hash>/` in the folder `getconf DARWIN_USER_TEMP_DIR` prints), which no environment variable
+moves: a hook that a call runs with a `TMPDIR` of its own, or with `HOME` spelled another way, reads the same pins and
+still finds itself inside the call. A call that would carry the token in devkit's prefix, but goes out without it
+because its session record was busy, still pins its shell. Project code that devkit runs for you (the steps of
+`dev ci --run`, the tests of `dev test`, and git hooks that `dev commit` or `dev push` starts) runs without the token,
+so a `dev` command in it changes no devkit state. A `dev` command reads its caller from the token once, when
 it starts: a main-session call names the tech lead, and a member's call names that member, whatever other calls are
 open or waiting at the same time. These work for the tech lead and for members alike:
 
@@ -583,7 +608,29 @@ records it in the audit trail when:
   ends when it starts: run it in the foreground;
 - the token belongs to another session or agent, or another shell uses it (`caller.foreign-session`,
   `caller.foreign-agent`, `caller.token-foreign-use`): run it in your own call;
-- the token and the lane variable, or the Codex thread, name different callers (`caller.conflict`).
+- the token and the lane variable, or the Codex thread, name different callers (`caller.conflict`);
+- devkit cannot tell which agent process runs the call (`caller.token-unpinned`): run it again as a command of its
+  own.
+
+The token names its caller only through the agent process the call runs under, which the PreToolUse hook finds in
+the call's parent processes. devkit reads each process's facts from the kernel, never from `ps`'s text or a command
+line, which a process sets itself:
+
+- **Which program a process runs.** Its real executable, with links resolved, decides. An agent is a program named
+  `claude`, `codex`, `gemini`, or `opencode`, a program under a `/claude/versions/` path, or node running one of
+  their packages. A process that only calls itself an agent (`exec -a claude`), or starts from a link named after
+  one, is no agent, and neither are the helpers in Claude Desktop's app bundle (`Claude Helper`). A program path with
+  a space in it, such as the Claude Code of Claude Desktop's Code tab (`~/Library/Application Support/Claude/…`), is
+  read whole.
+- **Which process it is.** A session record names its agent process by its process ID and the kernel's record of
+  when that process started. A process that later gets the same ID is not the session's, and the time zone a command
+  runs in changes nothing.
+
+When an update deletes the program file of an agent that still runs, macOS keeps no executable path for it, so
+devkit cannot confirm it as an agent: the session's hooks act as no session until you restart it (see
+[Troubleshooting › Progress and gates stop after an agent update](troubleshooting.md#progress-and-gates-stop-after-an-agent-update)).
+Before 26.12.0, devkit missed Claude Code in the Code tab, and every state change there, the tech lead's and each
+member's, was refused as `caller.token-unpinned`.
 
 These commands need the tech lead, so a member's call is refused for them:
 
@@ -722,6 +769,14 @@ the canonical store, so a session not restarted yet loses nothing; restart all p
 installation. `dev gc` removes the message store of a run that ended or is gone after 30 days (the run file keeps
 its own copy), and desktop notification attempts after 7 days.
 
+A long run stays quick to read because settled messages leave it. Each save of the run moves the messages that have
+been settled for a day out of the live run and its message store, into the run's own folder under
+`~/.local/state/devkit/messaging-v2/settled/`, in files of at most 4 MiB. A message is settled when it is closed, when
+it is a question that was answered, or when it is a notice, report, or answer that its recipient read. The newest
+message always stays in the run. `dev crew read`, `dev crew inbox --all`, and the dashboard's run view still show the
+settled ones with the rest, `dev crew answer` still finds them, and `dev gc` removes them only as it removes the rest
+of a run's messages: once the run has ended, each file older than 30 days.
+
 Each message has a kind, and only a question waits:
 
 | Kind | Sent by | Waits |
@@ -858,7 +913,7 @@ pass its report. The run cannot end while a step is unverified or an approval is
 
 `dev canary` and `dev doctor` count the crew's reports apart from the main sessions' (`crew 12/13`), so you can always
 see that the kit's rules still hold inside every agent. On Codex, devkit records a launch when its agent starts, and
-a Codex member's report gets the same checks at its end (see [Agents › Hooks](agents.md#hooks) and
+a Codex member's report gets the same checks at its end (see [Agent setup › Hooks](agent-setup.md#hooks) and
 [Surfaces](surfaces.md#what-was-verified-on-codex) for what was verified live).
 
 ### CI failures go to the Release engineer
@@ -1041,6 +1096,7 @@ dashboard and the handoff read, and devkit's audit trail (`dev audit`), publishe
 | `plan.done`, `plan.running`, `plan.pending`, `plan.blocked`, `plan.skipped` | every step change, by the tech lead, a member, or devkit |
 | `crew.start`, `crew.finish`, `crew.lost`, `crew.stopped` | a member starts, finishes (with its active minutes), stops reporting, or is stopped before its report |
 | `crew.stop-deferred` | a member's stop met a busy hook and is applied at the next one |
+| `crew.bind-dropped` | a member's binding to its lane and step found the session record busy past the hook's time budget; the session's next hook makes it |
 | `crew.bind`, `crew.resume`, `crew.launch-failed`, `crew.unbound` | a lane binds to its launch, a member resumes, a launch fails, or a lane runs restricted because its launch record was lost |
 | `crew.limit`, `crew.reserve` | the effective slot limit changes, or a launch takes the slot kept for your request |
 | `crew.claim`, `crew.queued` | a free lane takes a step given to it or to its member, or a resumed member waits for a slot (records written before 26.11.27 can also hold `crew.scope-handed`, a lane that lost its scope to the lane that took its files) |
@@ -1131,4 +1187,4 @@ these pages with each other, so they cannot drift apart (see
 
 See also [Progress and communication](progress-and-communication.md), [Continuity](continuity.md),
 [CI/CD pipelines](ci-cd.md), [Concepts › Agents act with your permissions](concepts.md#agents-act-with-your-permissions),
-and [Agents](agents.md).
+and [Agent setup](agent-setup.md).

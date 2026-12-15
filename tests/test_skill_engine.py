@@ -27,7 +27,7 @@ import _hermetic  # noqa: E402
 _hermetic.activate()
 sys.path.insert(0, str(ROOT / "lib"))
 
-from devkit import audit, core, setup  # noqa: E402
+from devkit import audit, core, ext, setup  # noqa: E402
 
 PLATFORM = "darwin-arm64"
 ENGINE = b"\xcf\xfa\xed\xfe made-up engine for the tests\n"
@@ -270,12 +270,64 @@ class DoctorTests(EngineCase):
         self.assertEqual(fix, "dev install --only skills")
 
     def test_the_codex_plugin_row_follows_codex_plugin_list(self):
-        group, name, ok, detail, fix = setup.impeccable_codex_check(CODEX_LISTED)
+        group, name, ok, detail, fix = setup.impeccable_codex_check(ext.codex_plugins_from_text(CODEX_LISTED))
         self.assertEqual((group, name, ok), ("Codex", "impeccable plugin", True))
-        _, _, ok, detail, fix = setup.impeccable_codex_check("impeccable@openai-curated-remote  installed, disabled\n")
+        _, _, ok, detail, fix = setup.impeccable_codex_check(
+            ext.codex_plugins_from_text("impeccable@openai-curated-remote  installed, disabled\n"))
         self.assertFalse(ok)
         self.assertIn("not enabled", detail)
         self.assertEqual(fix, "dev install --only codex")
+
+
+class AccountRowTests(EngineCase):
+    # `dev doctor`'s impeccable sign-in row: a signed-in engine starts background workers that write the agents'
+    # settings and upload DESIGN.md, so a sign-in turns the row red with the way out. Engine 0.1.42 keeps one folder per
+    # account service, ~/.impeccable/account/<the first 8 bytes of SHA-256(service URL), in hex>/state.json, and its
+    # signed_in flag says whether this Mac is signed in: login is the generation of the sign-in, and signed_out_at the
+    # generation of the last sign-out, which a later sign-in keeps.
+    PRODUCTION = "https://api.impeccable.style"
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(setup, "HOME", self.home)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def sign_in_state(self, fields, service=PRODUCTION, raw=None):
+        folder = self.home / ".impeccable" / "account" / hashlib.sha256(service.encode()).hexdigest()[:16]
+        folder.mkdir(parents=True, exist_ok=True)
+        body = {"schema": 1, "issuer": service, "backend": "file", "token_endpoint": f"{service}/oauth/token", **fields}
+        (folder / "state.json").write_text(raw if raw is not None else json.dumps(body))
+
+    def test_no_account_folder_passes(self):
+        _, name, ok, detail, _ = setup.impeccable_account_check()
+        self.assertEqual((name, ok), ("impeccable sign-in", True), detail)
+
+    def test_a_sign_in_turns_the_row_red_with_the_sign_out_fix(self):
+        self.sign_in_state({"generation": 1, "signed_in": True, "login": 1, "signed_out_at": 0})
+        _, _, ok, detail, fix = setup.impeccable_account_check()
+        self.assertFalse(ok)
+        self.assertIn("~/.impeccable/account", detail)
+        self.assertEqual(fix, "dev impeccable logout")
+
+    def test_a_sign_out_passes(self):
+        self.sign_in_state({"generation": 2, "signed_in": False, "login": 0, "signed_out_at": 2})
+        _, _, ok, detail, _ = setup.impeccable_account_check()
+        self.assertTrue(ok, detail)
+
+    def test_a_sign_in_after_a_sign_out_is_red(self):
+        self.sign_in_state({"generation": 3, "signed_in": True, "login": 3, "signed_out_at": 2})
+        self.assertFalse(setup.impeccable_account_check()[2])
+
+    def test_a_sign_in_to_another_service_is_red(self):
+        self.sign_in_state({"generation": 2, "signed_in": False, "login": 0, "signed_out_at": 2})
+        self.sign_in_state({"generation": 1, "signed_in": True, "login": 1, "signed_out_at": 0},
+                   service="https://api.impeccable-staging.style")
+        self.assertFalse(setup.impeccable_account_check()[2])
+
+    def test_a_state_that_cannot_be_read_stays_red(self):
+        self.sign_in_state({}, raw="{not json")
+        self.assertFalse(setup.impeccable_account_check()[2])
 
 
 if __name__ == "__main__":

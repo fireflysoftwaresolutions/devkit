@@ -3,6 +3,406 @@
 All notable changes to devkit. Versions follow CalVer `YY.MM.PATCH` (PATCH restarts at 0 each month); tags are
 `vYY.MM.PATCH`. Sections follow [Keep a Changelog](https://keepachangelog.com/).
 
+## [26.12.0] - 2026-12-15
+
+### Added
+
+- New guides: Run CI on your Mac (`docs/local-ci.md`: what `dev ci --run` runs, what it skips and why, what blocks
+  the evidence, and what to do on GitLab, Bitbucket, and Azure) and Sessions on one Mac (`docs/sessions.md`: see,
+  talk to, claim from, and escalate between agent sessions on one Mac).
+- Where to use devkit has a Host versions section: the Claude Code, Claude Desktop, and Codex versions this release
+  was checked with, what devkit reads on each, and what to do on an older one.
+- A root `AGENTS.md` tells an agent that changes devkit how to test and commit here, and which files are generated.
+- Agent setup explains the hook time budget: what a hook runs first, what it leaves to the next hook, and how a
+  dropped crew binding is made later. Troubleshooting explains the `hooks.log` lines it writes and lists the
+  folders for hook times, dropped bindings, and the git answers `dev ls` keeps.
+- `dev time` shows how long devkit's hooks take on this Mac: for each hook event, its runs over the period, the
+  median (p50), the time 95 percent of runs stay under (p95) and the longest run, beside the time limit the agent gives that hook.
+  Each run is recorded in `~/.local/state/devkit/timing/hooks/`, one file per day, kept 92 days.
+- `dev desktop status --json` adds `installed_hash`, `build_matches` and `version_text`: the installed extension's
+  SHA-256, whether it is this version's bundle, and the text `dev doctor` and `dev install` show for it.
+- `dev doctor` has a **gh and Homebrew telemetry** row. It reads the telemetry setting gh saves and Homebrew's
+  analytics setting, which apps and terminals outside devkit's environment use, and warns while one is on, with
+  `gh config set telemetry disabled` or `brew analytics off` as the fix.
+- `codex.session_days` lets the unattended cleanup remove Codex chats untouched for that many days
+  (`dev config set codex.session_days 30`). It is off unless you set it: Codex keeps every chat, with the code and
+  output it saw, while Claude Code keeps 14 days.
+- Configuration has a **Data that leaves your Mac** section: what devkit turns off on each surface, what stays on by
+  design (the model providers, OSV lookups, GitHub API calls), and how to turn an opt-out back on.
+- `dev visual scrub` takes the hostnames out of the visual records devkit wrote before it named each Mac by its
+  machine id, since a hostname often names the person whose Mac it is and the records sync to the handoff
+  repository. A record then names the Mac that took it by machine id when the evidence tells which Mac that was
+  (this Mac's own hostnames and pictures, or the machine id its agent session names in other records), and names
+  no Mac otherwise. It is a dry run until `--apply`, `--all` covers every project, and a second run changes
+  nothing.
+
+### Changed
+
+- In Claude Code and Codex, the Chrome DevTools MCP server runs `chrome-devtools-mcp` 1.16.0 and the Angular CLI MCP
+  server runs `@angular/cli` 22.3.1. Chrome DevTools still starts with its usage statistics and CrUX lookups turned
+  off.
+- Third-party skills move to their newest reviewed upstream commits: `modern-web-guidance` v1.0.4, whose searches
+  run `modern-web-guidance@1.0.4`; Google's Android skills v1.0.27; `angular-developer` and `angular-new-app`;
+  `react-best-practices` and `composition-patterns`; the four design vocabulary skills; and the OpenTelemetry
+  skills. Run `dev install --only skills` to get them.
+- CI tests the docs checks with Vale 3.29.0 and markdownlint-cli2 0.24.2, scans dependencies with osv-scanner 2.7.1
+  and workflows with zizmor 1.33.1, and sets up Node.js with `actions/setup-node` 7.2.0, pinned by its commit.
+- Claude Code gets the impeccable skill at upstream commit `f62fb698` with engine 0.1.42, whose SHA-256 devkit checks
+  at install as before. Run `dev install --only skills` to get it.
+- Visual captures run `@playwright/cli` 0.1.25 with Chromium 1255 (Chrome for Testing 159). Run
+  `dev install --only tools`, then `playwright-cli install-browser chromium`, to get them; until then `dev doctor`
+  reports the old version.
+- The Agents guide is now Agent setup, `docs/agent-setup.md`. A Mac's disk ignores letter case, so `docs/agents.md`
+  also opened as `docs/AGENTS.md`, and Claude Code loads a folder's `AGENTS.md` when it reads a file there: a
+  session that read devkit's docs could take the page as instructions. Links to the old page need the new name.
+- Concepts and The crew explain that a devkit hook acts for its session only when it runs below its agent, and that
+  devkit identifies an agent by its real executable and a process by the kernel's record of when it started. When an
+  update deletes the program file of an agent that still runs, that session's hooks act as no session until you
+  restart it, and Troubleshooting now has a section for it: progress and gates stop after a Claude Code, Claude
+  Desktop, or Codex update.
+- The audit trail guide lists `caller.hook-refused` with each reason a hook acts as no session, and the
+  `caller.refused`, `caller.unverified`, and `calls.unclosed` records it left out.
+- Agent setup says that each hook's time budget comes from its own agent's limit (Codex's SessionEnd hook has 3
+  seconds) and what keeps a large crew run quick to read. The crew and Troubleshooting describe the settled messages
+  in `~/.local/state/devkit/messaging-v2/settled/`, the call pins in the account's own temporary folder, and the
+  `.unreadable` files a dropped binding's folder can keep.
+- The SubagentStart hook's time limit is 10 seconds, like the other crew hooks, instead of 5, in both Claude Code
+  and Codex. `dev install`, `dev update` and `dev config repair` write the new limit, and devkit trusts its changed
+  Codex hook again.
+- `dev install` writes `gpt-6.3-astra` for Codex's `review_model` and the `deep` and `review` profiles. An account
+  that does not list it gets the first model of `model_fallbacks` in `config/codex/config.json` that it lists
+  (`gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.2-sol`, then `gpt-6-luna`), never a hidden one, and the install says what
+  it wrote instead. When Codex's model list cannot be read, it writes the preferred models and says they were not
+  checked.
+- `dev doctor` compares Codex's `review_model` and profile models with what `dev install` writes on this account, in
+  the new rows `review model available` and `profile models available`, and warns, without failing, when the
+  `model` you chose is not on your account.
+- A remote catalog plugin that Codex updated itself, such as impeccable 4.3.1 → 4.13.8, is a warning to review in
+  `vendor plugins match the lock` ("kept current by Codex; review before accepting"), no longer a failure, and
+  `dev ext update <name> --apply` can now accept it. `dev ext outdated` reports Codex's own version for these
+  plugins. On Codex older than 0.174, which installs them without a signature check, the warning says so and names
+  `brew upgrade --cask codex`.
+- The plugins Codex installs by default for the ChatGPT account (`plugin-management`, `work-pets`, `visualize`) are
+  listed as the account's, no longer as installed outside devkit, when Codex's own answer names them at the version
+  in its cache.
+- `dev plugin validate` and the doctor's "Claude Code validator" row run `claude plugin validate --strict --json`:
+  a warning that Claude Code tolerates at load time (an unknown field, missing metadata) now fails the check, and
+  the row names the first three findings. A Claude Code without `--strict` still validates, and the row says that
+  warnings were not checked.
+- The `doc-coauthoring` skill's entry says that its upstream states no license, instead of pointing at the
+  repository.
+- A long crew run stays fast to read: each save moves the messages settled for a day (closed, answered, or read
+  by the member or session they went to) out of the live run into its settled archive,
+  `~/.local/state/devkit/messaging-v2/settled/`. `dev crew read`, `dev crew inbox --all`, `dev crew answer` and the
+  dashboard's run view still show them, and `dev gc` removes them only with the rest of an ended run's messages.
+  On a run of 7,396 messages the run file went from 11.1 MB to 6.1 MB.
+- devkit's hooks read a run once per process instead of up to 18 times, read devkit's own private state records
+  without the JSON nesting check that files from teammates and other programs keep, and no longer parse a run idle
+  for hours to learn that it is not live.
+- `dev ls` and `dev overview` answer in about 2 seconds instead of 10 to 30 on a Mac with 15 repositories and
+  14 worktrees. The projects map inspects the repositories and their checkouts at the same time, reads each
+  checkout with one `git status`, and keeps the answers that depend only on refs (branches, last commits,
+  commits to push, merged branches) in `~/.local/state/devkit/cache/git/` until a ref, a HEAD, or the git
+  configuration changes. `git status` still runs every time, so an edit shows at once, and the hourly
+  `dev sync` and `dev gc` read everything from git again.
+- A project's commit activity counts whole days: from midnight 30 days ago.
+- Every test module starts the test sandbox before it imports devkit, so running one file alone never reaches your
+  real devkit state; seven tests that only checked mocks or plain waits now check real results.
+
+### Fixed
+
+- `dev doctor`'s impeccable sign-in row reads the sign-in where engine 0.1.42 keeps it, one folder per account service
+  under `~/.impeccable/account/`, and goes red for a sign-in made after an earlier sign-out.
+- CONTRIBUTING and Developing devkit no longer tell you to edit `CHANGELOG.md`, which `dev ci --run` refuses on a
+  branch: each branch writes a change fragment in `changes/`.
+- Git and GitHub no longer says `dev ci --run` works on GitLab, Bitbucket, and Azure: there, run your suite and record
+  it with `dev ci --mark-passed --note "…"`.
+- The README and the docs index list Visual diagnosis, sessions on one Mac, and the `configuration`, `mobile`, and
+  `visual-diagnosis` skills; the code layout in Developing devkit lists every module.
+- The security policy no longer lists a program started from a link to a real agent as a way past the hook checks: a
+  link runs the program it points to. It now names what devkit takes for an agent: a program named `claude`, `codex`,
+  `gemini`, or `opencode`, any program under a `/claude/versions/` path, and node running an agent's package.
+- The `dev ext ls` example in Commands shows the pinned `chrome-devtools-mcp` 1.16.0.
+- A branch counts as one the delivery policy names only when its branch model or release flow names it as a step
+  of its own (`feat/* → staging → main`) or in backticks, and such a branch exists here or on origin. A merged
+  branch named after a word of the flow's prose, such as `dev` or `release`, is no longer kept, and the reason for a
+  kept branch names the policy field.
+- `dev pr merge --keep-branch` no longer waits on origin for an answer it does not use. After an auto-merge GitHub
+  completes at once, the merge gives GitHub a moment to delete the branch and says the branch is not deleted yet
+  when it is still there, instead of blaming a branch protection rule.
+- `dev ci --run` reads a quoted workflow value followed by a comment (`UV_LOCKED: "1" # note`) without its
+  quotes, so a step sees `1`, as on CI.
+- `dev ci --run` keeps a variable or a `cd` set inside `$(…)`, `( … )` or one element of a pipeline in that
+  subshell, as the shell does: `LOG=~/.bashrc; X=$(LOG=pytest.log; echo); pytest > "$LOG"` now blocks the
+  evidence instead of running into `~/.bashrc`.
+- `dev pr merge` never deletes a long-lived branch: the default branch, `develop` and the other permanent branches,
+  and any branch the delivery policy names in its branch model or release flow stay here and on GitHub. The merge
+  says the remote branch was deleted only once origin no longer has it. `dev branch prune`, `dev branch clean`,
+  `dev release` and the nightly cleanup keep the branches the delivery policy names too.
+- `dev docs check` reads the same files with markdownlint, lychee, Vale and the diagram check: the files git shows
+  (tracked, or untracked and not ignored), without dot folders, dependency and build folders, and test fixtures.
+  It prints this rule first, so a gitignored folder of generated Markdown no longer fails the check, and named
+  folders get their diagrams checked too.
+- `dev docs check` no longer stops with an `OSError` traceback: a long list of files runs in parts that fit the
+  system's argument limit, and a linter that cannot start fails the check with its name, the reason, and how to
+  reinstall it, while the other linters still run.
+- `dev ci init` gives a `node --test` script that names its files (`node --test test/*.test.js`) its reporter
+  flags before the files, so it writes the JUnit report.
+- `dev ci audit` reads `npm install -g` as the shell does: the value of an option such as `--prefix "$dir"` and a
+  line continuation are no packages, and `pkg@${VERSION}` is pinned. `curl --retry` in a download step no longer
+  counts as a test retry.
+- `dev config repair` no longer crashes when two repairs run at once, as they do when several sessions start
+  together or a repair's own write fires the settings hook of every open session. One repair runs at a time on a
+  Mac; the next one waits, then compares what the first one left. Each skill copy is built in a private folder and
+  renamed into place, and a backup that another process already rotated out no longer stops the rotation.
+- A repair that wrote nothing, because the settings already held devkit's values, no longer logs them as
+  repaired.
+- `dev doctor`'s "no project switches devkit off" row reads a project's `disableAllHooks` as Claude Code does:
+  any value but `false` at the top level counts, and one nested in another object does not.
+- `dev config` names the right fix for user settings that are JSON but not an object: make the file an object,
+  then run `dev install --only claude`. It no longer suggests `dev config repair` or `dev config edit`, which
+  cannot fix that file.
+- `dev config unlock` says so when it could not remove the managed-settings file: the lock is still on, devkit's
+  hooks are in both settings tiers, and it prints the command that removes the file.
+- The first commit of a new handoff repository that `dev install` creates leaves out a team policy file that no
+  Mac could load and a file over the handoff size limit, as `dev sync` does.
+- A background command's record that its writer could not finish (the process ended before the record was in
+  place) no longer leaves a temporary file in the call ledger forever: the cleanup of ended calls removes it once it
+  is older than a kept record lives.
+- Claude Desktop's helper processes (`Claude Helper.app`) no longer read as agents, and an agent whose program file
+  an update deleted while it runs still reads as one.
+- In Claude Desktop's Code tab, `dev progress start`, `dev progress step`, `dev crew ask --decision` and every other
+  command that changes the run work again, for the tech lead and for crew members. devkit did not recognize Claude
+  Code there, because the app runs it from a folder whose path has a space in it (`Application Support`), so each
+  such command was refused with "devkit could not tell which agent process runs this call." devkit now reads a
+  process's program path whole, from the kernel.
+- The cleanup of calls that ended without their session reaches every session folder alike when the call ledger's
+  folder holds many thousands of names: the folders listed first no longer wait thousands of cleanups for their turn.
+- A background command's record of its call is written whole before anyone can read it, so a `dev watch --wait` or
+  another read that a background command starts no longer loses its caller when another command reads the records at
+  that moment.
+- A crew lane's stop no longer closes a step on evidence the lane gave before it took that step. A step that joined
+  the lane from its member's queue, or came back to it after a reopen, stays open when the lane stops without working
+  on it since, and the member's next lane takes it. Before, a passing mention in the report or an earlier
+  `dev progress step` closed it as done, so a new launch of the member found no step, and `dev commit` in a resumed
+  lane refused its files: "your crew lane runs no step."
+- A step given to a lane by its launch description goes to the member's next launch once that lane has ended, as
+  the crew guide says; a resume of the ended lane still takes it. `dev progress assign` to the launch description
+  of a lane that has already ended says so. Before, only a launch that named the step took it.
+- A follow-up launch (one that names a finished step) takes a step given to its member after it started, when it
+  is the member's only lane and free. Before, the step waited for another launch.
+- `dev progress begin` refuses a member's step that waits for a decision the developer has not answered, and names
+  `dev crew decide` and `dev crew withdraw`. Before, the step ran while the developer was still asked.
+- A launch whose description names a step by one shared word (`Tank: build the api`) no longer takes a later step
+  with that word (`api-orders`) as its own once the first step closes: it joins the lane, and the member is told to
+  close it with `--step`.
+- A reviewer's `dev progress step` without `--step` is about the one review its lane runs. Before, it said the lane
+  ran no step.
+- `dev crew brief --step` assigns a step nobody was given to the briefed member, so the launch holds it. The
+  RACI and scope checks of `dev progress assign` apply; when the assignment is refused, it prints no brief and says
+  why. The brief's record command names the step (`dev progress step "…" --step "<step>" --check "…"`).
+- `dev crew owner` and the holder check of `dev commit` read a lane's files in the checkout each of its steps counts
+  in. A lane whose reviews count in two worktrees held both scopes in the first one only.
+- A Claude Desktop Code-tab session no longer reads as started by another session when an older Code-tab session's
+  record holds Claude.app's pid, so its prompts still count as the developer's. A session started from any
+  session's shell is still nested.
+- `dev du` measures each Colima profile on its own: its status, its disk on the Mac, and, for a running profile,
+  what its virtual machine uses. Only running profiles count as space to return to macOS, so stopped profiles'
+  disks are no longer reported as free space that the trim gives back.
+- `dev du` lists each stopped profile other than the default one as a `check first` plan item. The item says that
+  deleting the profile deletes its containers, images and volumes, and gives the `colima delete -p <profile> --data`
+  command to run yourself. `dev free` never deletes a profile.
+- The Colima section points only at plan items the plan shows, names the profile Docker's numbers come from, and
+  says when devkit measured Colima. `dev du` measures again instead of showing a report that an earlier version
+  cached.
+- devkit's hooks no longer run past the time limit the agent gives them, which made Claude Code and Codex stop them
+  and skip what they do for that event. Each hook run now has a time budget, its limit less a margin: every wait for
+  a busy session record ends by its deadline, and what keeps devkit correct (a call's identity and lane, a crew
+  member's binding to its step, and the checks that send a turn back) runs first. Bookkeeping that the next hook
+  does again (the reconciler, continuity, the shell prompt's facts, the status block's record, message delivery)
+  waits for a hook with time to spare once half the budget is spent, and the hook log says once what it skipped.
+- A crew member's link to its lane and step is made more often under load: the hook that makes it waits for a busy
+  session record for most of its time budget, before any bookkeeping, instead of 2 seconds. One that still cannot
+  be made is recorded (`crew.bind-dropped` in the audit trail) and made by the session's next hook, also when the
+  member has already stopped.
+- A hook that the agent stops at its limit is now recorded with the session it ran in.
+- Hooks read a large crew run faster: a run's messages are no longer copied whole on every read when they need no
+  upgrade (each body is still checked against its digest), and the audit trail reads the run once while it is
+  unchanged instead of once per record.
+- `dev doctor` no longer reports every Codex plugin as missing (`0/11 enabled`) when `codex plugin list` is slow:
+  it reads `codex plugin list --json` once per binary, devkit's own plugin from its marketplace alone (no wait on
+  OpenAI's catalog), and says "could not read" or "remote catalog unreachable" as a warning instead. A cold doctor
+  run waits for the catalog once, not twice.
+- `dev doctor` and `dev install` tell plugins OpenAI withdrew from its catalog (such as `finances` and `sites`) from
+  missing ones: the doctor row says `dev ext remove`, and the install no longer tries to add them.
+- `dev doctor` no longer rewrites Codex's live copy of devkit's marketplace to check it: it builds the copy in
+  devkit's temporary folder.
+- `dev doctor` checks the devkit plugin folder Claude Code really reads (`Read from:`), not an unused cache copy.
+- `dev ext outdated` reads the version of the plugins that live inside `claude-plugins-official` (frontend-design,
+  commit-commands, claude-md-management, claude-security) from their own `plugin.json`.
+- `dev ext outdated` exits with `1` only when an upstream could not be reached, a pin is off its default branch, or
+  a plugin was withdrawn from its catalog. Entries with nothing to compare by design, such as a marketplace entry
+  without a version, are listed as not comparable and no longer make every run fail.
+- `dev doctor` and `dev install` show the Claude Desktop extension with the text Desktop's status gives, so a
+  different build of the same version reads as a different build, no longer as `26.12.0 (this checkout is 26.12.0)`.
+- `dev desktop status` reads the devkit extension that Claude Desktop 19 installs, whose record keeps no version: it
+  takes the version from the unpacked `manifest.json` and compares the installed build with this version's bundle,
+  so a reinstall under Desktop 19 no longer reads as not current. An install of the same version from another build
+  names that build's bundle (`26.12.0, a different build than …`) instead of saying the checkout is that same version.
+- A turn that ends with no text is no longer scored by the text it said before a tool call. Since Claude Code
+  2.1.339 an empty final message means the turn had no text, and Codex sends null for it, so the status block,
+  role, language, Progress and auto-mode You rules, a crew member's report check and the development-turn test
+  read the transcript only when the host leaves the field out. A development turn that ends with no text is
+  recorded as a status block miss and reminded at the next prompt, never sent back; a crew member that ends with no
+  text still has no report.
+- `dev --help` lists `dev bug`, `dev visual` and `dev mcp`, the session coordination verbs and `dev progress note`,
+  and no longer shows `ci init` as a command of its own. A test compares the overview with the parser, so a new
+  command cannot ship without its line.
+- `dev install --only tools`, and every `dev install` and `dev update`, download the Chromium that the installed
+  `@playwright/cli` starts when its folder (`~/Library/Caches/ms-playwright/chromium-<revision>`) is missing, so
+  `dev visual` captures work after a pin moves to a new Playwright. Before, npm installed the CLI without a browser,
+  and captures failed until someone ran `playwright-cli install-browser chromium`. With `packages.auto` off, or when
+  the download fails, the step prints that command.
+- `dev docs check` reads Vale's report with devkit's depth-limited JSON reader, as it reads every other program's
+  output.
+- `dev install` and `dev update` move an npm package devkit pins (`@playwright/cli`, `axe-core`) that is installed at
+  another version to its pin, before they look for its Chromium, and the summary at the end names each move
+  (`Moved to devkit's pins: @playwright/cli 0.1.24 → 0.1.25`). Before, a Mac kept the old version until someone ran
+  the npm command `dev doctor` printed, so a new pin never reached it. A package devkit does not pin keeps the version
+  it has. With `packages.auto` off, or when a move fails, the step prints the command, and a failed move that left
+  no package behind says that the package is missing now.
+- An MCP server's `env` reaches Claude Code and Codex: `dev install` and `dev ext add` pass it as `-e` and `--env`.
+  Before, both dropped it.
+- A capture driver that fails no longer leaves its design detector running: devkit now finds the detector by the
+  run's folder in its environment after the driver has ended, and never stops another process that took the
+  ended driver's process id.
+- `dev visual verify` gives advice that works when the picture before is on another Mac: a finding found again
+  only by its old position asks the reviewer to look at the new capture before accepting it, and a comparison
+  that cannot read the picture before points to `dev visual verify`, which needs none, instead of a new capture
+  of the page as it is now.
+- A question from a crew member that had ended, which nobody waits on any more (moot), is told to the tech lead and
+  closed once, instead of coming back every minute with a rewrite of the run and a new audit record each time.
+- Once a hook has spent half its time budget, crew messages wait for the next hook instead of being delivered
+  late. A message the agent was shown at that moment comes back once more; none is lost.
+- A Codex SessionEnd hook keeps to its own 3-second limit: each agent's hooks get a time budget from that agent's
+  own limits, not from the longest limit either agent gives.
+- The retry of a crew member's dropped link to its lane no longer deletes a record it cannot read, and leaves its
+  folder alone when that folder is a symbolic link.
+- `dev` asks the developer an interactive question only when no parent process could be an agent: a parent whose
+  program the system could not confirm now counts as one.
+- `dev ls` no longer cuts two long names to the same text. A name too long for its column keeps its
+  repository name whole and shortens its owner (`acme-in…/kit-consulting`, `firefly…/kit-consulting`); a
+  wide terminal shows an `owner/name` alias without repeating the name; `dev ls --all` shortens the
+  portfolio's names the same way.
+
+### Security
+
+- CI scans the filesystem with Trivy 0.76.2, whose image is rebuilt with fixed `musl` and `libcurl` packages.
+- `dev impeccable` runs only the impeccable skill's verbs, except the ones that wire hooks or connect a service, plus
+  `logout`, and refuses `--trust-hooks` on any verb. The engine's other verbs, among them `hook-admin`, `skills`,
+  `link`, and `agent-lines-refresh`, could wire hooks into your agents' settings, link skills, or sync with a service
+  outside devkit. A refused `hooks` or `designer` says why.
+- Only an explicit `0` or `false` that you set in your own terminal, in `IMPECCABLE_HOOK_DISABLED` or
+  `IMPECCABLE_NO_SWITCH_SYNC`, turns hook wiring or switch sync back on for `dev impeccable`. In an agent's session,
+  and for an empty value, devkit's opt-out stays.
+- `dev impeccable` refuses `install`, `update`, `hooks`, `login`, `loop`, and the `switches` verbs for every caller:
+  they install or update impeccable outside devkit's pinned copy, wire its hooks into your agents' settings, sign in
+  to its account, or sync its switches. devkit installs and updates impeccable itself.
+- The engine runs with its hook wiring and switch sync turned off, and with `DO_NOT_TRACK=1`; your own
+  `IMPECCABLE_HOOK_DISABLED` and `IMPECCABLE_NO_SWITCH_SYNC` still win. Codex sessions now turn off impeccable's
+  telemetry, update check, and switch sync, as Claude Code sessions do.
+- `dev doctor` reports an Impeccable sign-in kept in `~/.impeccable/account/`, since a signed-in engine starts
+  background workers that write your agents' settings and upload DESIGN.md. Run `dev impeccable logout` to sign out.
+- The Playwright that `@playwright/cli` 0.1.25 brings no longer bundles versions of `hono` and `@hono/node-server`
+  with published advisories, and its local trace server refuses WebSocket connections from other sites and pages
+  that try to frame it.
+- The `modern-web-guidance` skill no longer sends Google usage data: devkit adds `--telemetry=false` to every call
+  of its pinned package, so the agent's searches and the guides it reads stay on the Mac. Run
+  `dev install --only skills` to get the new copy. Skills and plugins describes how to turn it back on.
+- The first push of a new handoff repository, which `dev install` makes, refuses a commit that publishes a team
+  policy file no Mac could load, as every `dev sync` push does. It names the file and the reason, and `dev sync`
+  pushes once the file is fixed.
+- The skills step does not link a skill folder that holds `.claude-plugin/`. Claude Code would load that folder
+  as a plugin, with its own hooks and MCP servers outside devkit's catalog. The step names the folder in a
+  warning.
+- devkit reads which program a process runs from the kernel (its whole argument list, the path it was started from
+  and its executable) and never by trying words of its command line on disk. An empty file planted where the first
+  word of Claude Desktop's program path would be (`~/Library/Application`) no longer hides the Code tab's Claude
+  Code, so a `claude -p` that a crew member starts there reads as nested and its prompts never count as the
+  developer's.
+- A Claude Desktop session that an earlier devkit recorded under Claude.app's process claims its own Claude Code
+  process again at its next prompt or shell call, so a `claude -p` that a crew member's shell replaces itself with
+  reads as nested too.
+- A session counts as another's parent only while its record's process is still the one that started at the recorded
+  time, not another process that took its pid.
+- A devkit hook that a crew member's tool call runs (`dev hook prompt`, `dev hook pre-tool`, `dev hook
+  session-start` with a payload the member wrote), or that the call's shell replaces itself with, acts as no session:
+  it settles none of the developer's escalations, gives no call the tech lead's identity, and takes no session's
+  process or run over. A Claude Code hook must also run below its session's agent process. Each such run is recorded
+  as `caller.hook-refused` in the audit trail.
+- A process that only calls itself `claude` or `codex` (`exec -a claude`) no longer counts as an agent: devkit reads
+  the path the process was started from and its executable from the kernel.
+- The pin of a background command's call stays while the command runs, so a hook that the command starts after its
+  call closed still reads as inside that call.
+- A session record that another session id took over gets its process back at the session's next prompt or
+  main-session tool call.
+- A session started from another session's shell reads as nested, and so never settles the developer's
+  escalations, whatever time zone it runs in: devkit compares the kernel's record of when a session's process
+  started, not a start time that `ps` prints in the caller's time zone. The same holds for the check that a Claude
+  Code hook runs below its session's process.
+- A devkit hook that a crew member's tool call runs with a `TMPDIR` of its own, or with `HOME` spelled another way,
+  still acts as no session: the call pins live in the temporary folder the system gives your account, which no
+  environment variable moves.
+- That holds for `DIRHELPER_USER_DIR_SUFFIX` too, which macOS would add to that folder's name: devkit asks for the
+  folder without it, and takes only an answer of the form `/private/var/folders/…/…/T`; with any other, the pins stay
+  in devkit's own state folder.
+- A shell call that goes out without its call token (its session record was busy) still pins its shell, so a hook it
+  runs acts as no session too.
+- Only a real executable named after an agent proves one: a process started from a link named `claude` or `codex`
+  is no agent. An agent whose program file an update deleted while it runs reads as one devkit cannot confirm, so
+  its hooks act as no session until it restarts.
+- A devkit hook with no agent among its parent processes acts as no session, on Claude Code and on Codex: a process
+  that a crew member's call left running (backgrounded, or forked twice) can no longer register a session or settle
+  the developer's escalations from outside every tool call.
+- From a command, devkit takes off only the stamp its own hook wrote for that call, compared word for word: shell
+  code shaped like the stamp (a function named `dev` hidden in it) now stays in the command devkit keeps and in the
+  crew gates' receipts, so a receipt never shows a `dev sec scan` or a `dev progress step` that did not run.
+- A hook whose origin devkit cannot check (the system's process records fail) acts as no session and is audited as
+  `caller.hook-refused`, instead of acting in the session its payload names.
+- devkit checks where every hook runs, also when its input names no session: no input, an empty object, JSON that is
+  no object, or text that is no JSON. Such a hook run from a crew member's tool call could otherwise act as the
+  session it inherited, and a `dev hook session-start` there took over the main session's process and its run. A
+  refused hook now also drops the session it inherited. A hook whose input is no JSON object no longer logs a hook
+  error.
+- A pin that is no regular file (a FIFO, a folder or a link left at a pin's name in the call-pin folder) no longer
+  makes every hook wait until its time limit. devkit reads pins without waiting and without following links, treats
+  such a pin like one that holds no text (a hook reads as inside a tool call while it is new), and removes it once it
+  is ten minutes old, or dated more than ten minutes ahead.
+- `dev sync` checks a team policy file under any letter case. macOS reads `policy/audit.json` from
+  `Policy/audit.json` or `policy/AUDIT.json` too, so a broken file under such a name was committed and pushed, and
+  every Mac then loaded it as its team policy and withheld all audit text. A sync now holds it for repair, and a push
+  refuses a commit that has it, naming the file, the reason, and the repair.
+- `dev handoff-import` commits through the same guards as `dev sync`: a file over the size a handoff file may have
+  stays on this Mac, and an import that finds the handoff repository busy leaves its files for `dev sync` instead of
+  committing without the lock.
+- `dev handoff-import` skips a document whose path in `docs.txt` would leave the initiative's `docs/` folder (a `..`
+  part, a leading `/`, a backslash, `?`, `#`, `%` or a control character), and says which line it skipped.
+- The GitHub CLI, Homebrew, the Azure CLI, the Google Cloud CLI, and tools that follow `DO_NOT_TRACK` no longer send
+  usage data from Claude Code sessions, the commands Codex runs, or your shell. Codex's commands also get the
+  scanner opt-outs Claude Code already had (Trivy, Semgrep, Syft, Grype). Run `dev install` and open a new terminal
+  to get them. Claude Code's own telemetry stays as Claude Code sets it.
+- The Chrome DevTools MCP server no longer sends usage statistics or checks for updates, and the Angular CLI MCP
+  server sends no analytics, in either agent. Servers devkit registered before still count as devkit's, so
+  `dev install` updates them.
+- `install.sh` runs every Homebrew command, Homebrew's own installer included, with analytics off, and turns
+  Homebrew's analytics setting off once Homebrew is in place.
+- `dev visual scrub` names the Mac a record's agent session names before it trusts this Mac's own evidence, so a
+  picture this Mac also holds, which may have been synced or copied in, never names this Mac for a capture another
+  Mac took.
+- A browser run of `dev visual` accepts a folder from its caller only when devkit made it for that run: new, empty,
+  owned by you, and below the temporary folder or devkit's own folders. Stopping the run finds its processes by that
+  folder, so a shared folder such as your home folder could have named processes the run never started.
+
 ## [26.11.28] - 2026-11-23
 
 ### Added

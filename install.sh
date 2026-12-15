@@ -414,6 +414,20 @@ ensure_homebrew() {
   [ "$on_path" = 1 ] || add_brew_to_zprofile "$brew_bin"
   v="$(brew --version)"
   ok "${v%%$'\n'*} in $BREW_PREFIX"
+  analytics_off
+}
+
+# HOMEBREW_NO_ANALYTICS reaches only the commands of this installer and devkit's agents and shell: Homebrew's own
+# setting keeps analytics off for a brew that any other app or terminal runs. A failure does not stop the install;
+# `dev doctor` reports the setting.
+analytics_off() {
+  log_start brew analytics off
+  if brew analytics off </dev/null >>"$LOG" 2>&1; then
+    ok "Homebrew analytics off"
+  else
+    note "Homebrew analytics stay on: run brew analytics off"
+  fi
+  log_done
 }
 
 # The step Homebrew's installer asks you to do by hand, so that new terminals find brew and what it installs.
@@ -746,8 +760,9 @@ main() {
   else TTY="" && exec </dev/null
   fi
   # Homebrew asks before it installs ("Do you want to proceed? [y/n]") unless HOMEBREW_NO_ASK is set: the switch it
-  # documents. The welcome below was the consent; --yes or no terminal stand for it.
-  export HOMEBREW_NO_ASK=1 HOMEBREW_NO_ENV_HINTS=1
+  # documents. The welcome below was the consent; --yes or no terminal stand for it. HOMEBREW_NO_ANALYTICS: no brew
+  # command of this installer sends analytics, Homebrew's own installer included (ensure_homebrew saves it too).
+  export HOMEBREW_NO_ASK=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_ANALYTICS=1
 
   if [ -n "$TTY" ] && [ "$YES" = 0 ]; then welcome; fi
   open_log

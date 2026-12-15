@@ -16,6 +16,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 sys.path.insert(0, str(HERE))
 
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import core, providers, toolchain, tui, ui, wizard  # noqa: E402
 from test_wizard import FakeTerm, fake_survey  # noqa: E402
 

@@ -16,7 +16,8 @@ share a handoff repository, and lists every file devkit touches. When devkit is 
   [support tiers](https://docs.brew.sh/Support-Tiers)).
 - A GitHub account. devkit's repository, `fireflysoftwaresolutions/devkit`, is public; your handoff repository stays
   private.
-- A Claude account for Claude Code, a ChatGPT account for Codex, or both.
+- A Claude account for Claude Code, a ChatGPT account for Codex, or both. The versions of Claude Code, Claude
+  Desktop, and Codex this release was checked with are in [Where to use devkit › Host versions](surfaces.md#host-versions).
 
 ## Your first install, step by step
 
@@ -361,7 +362,7 @@ with `dev install --only <step>`, which re-applies it from the copy that is inst
 | Step | Effect |
 | --- | --- |
 | `config` | Creates `~/.config/devkit/config.json` if it is missing, and the workspace folders |
-| `tools` | Installs the Homebrew and npm packages that are missing for your stacks, git hosts, and clouds, and the Azure DevOps CLI extension (only reports them when `packages.auto` is off) |
+| `tools` | Installs the Homebrew and npm packages that are missing for your stacks, git hosts, and clouds, and the Azure DevOps CLI extension. Moves each npm package devkit pins (a `name@version` line of `config/npm-globals.txt`) that is installed at another version to its pin, and the summary at the end of `dev install` names each move (`Moved to devkit's pins: @playwright/cli 0.1.24 → 0.1.25`); a package devkit does not pin keeps the version it has. Then downloads the Chromium that the installed Playwright CLI starts when it is missing (see [Visual diagnosis](visual-diagnosis.md#before-you-start)). With `packages.auto` off, it only reports what it would do, with the command for each |
 | `cli` | Links `~/.local/bin/dev` to the pinned copy and adds a managed block to `~/.zshrc` that sources its `shell/devkit.zsh` |
 | `git` | Sets `user.name` and `user.email` from your GitHub account, makes `gh` git's credential helper, includes the shared git defaults, and the global ignore file |
 | `handoff` | Clones your handoff repository, or creates it as a private GitHub repository and pushes the first commit; writes the multi-machine merge rules |
@@ -376,7 +377,7 @@ with `dev install --only <step>`, which re-applies it from the copy that is inst
 | `prompt` | Keeps the [prompt helper](#the-prompt-helper) as you chose it: refreshes devkit's Starship block, or asks once when you have not answered yet (`dev setup prompt`) |
 | `shell` | Keeps the [zsh helpers](#tab-completion-and-the-zsh-helpers) as you chose them, or asks once when you have not answered yet (`dev setup shell`) |
 
-Details are in [Agents](agents.md) and [Configuration](configuration.md).
+Details are in [Agent setup](agent-setup.md) and [Configuration](configuration.md).
 
 ### The pinned copy
 

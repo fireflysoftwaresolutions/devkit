@@ -19,6 +19,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import codexrpc, core, registry, setup  # noqa: E402
 
 # What an agent appends to the file devkit writes: it would run as a hook in every Codex session.
@@ -138,6 +141,31 @@ class HookTrustTests(unittest.TestCase):
         ok, detail, _ = {n: (o, d, f) for _, n, o, d, f in setup.codex_hook_checks(rpc)}["hooks devkit did not write"]
         self.assertTrue(ok)
         self.assertIn(f"preToolUse `{PLANTED['command']}` (trusted, ~/.codex/hooks.json)", detail)
+
+
+MODEL_LIST = json.loads((Path(__file__).resolve().parent / "fixtures" / "codex" / "model-list.json").read_text())
+
+
+class PagedModels(codexrpc.CodexRPC):
+    """model/list as Codex 0.167.2 answered it for a free-plan account (tests/fixtures/codex/model-list.json, asked
+    with includeHidden), served in pages of two."""
+
+    def __init__(self, timeout=30):
+        self.asked = []
+
+    def call(self, method, params=None, timeout=None):
+        self.asked.append((method, dict(params or {})))
+        data = MODEL_LIST["includeHidden"]["data"]
+        start = int((params or {}).get("cursor") or 0)
+        more = start + 2 < len(data)
+        return {"data": data[start:start + 2], "nextCursor": str(start + 2) if more else None}
+
+
+class VisibleModelsTests(unittest.TestCase):
+    def test_only_the_models_the_account_shows_across_every_page(self):
+        rpc = PagedModels()
+        self.assertEqual(rpc.visible_models(), ["gpt-6-luna", "gpt-5.6-luna"])  # gpt-reserve and two more: hidden
+        self.assertEqual([p.get("cursor") for _, p in rpc.asked], [None, "2", "4"])
 
 
 if __name__ == "__main__":

@@ -14,6 +14,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import core, docs, plans, work  # noqa: E402
 
 
@@ -83,6 +86,142 @@ class ValeOutputTests(unittest.TestCase):
         self.assertEqual(sum(1 for ln in listed if ": warning " in ln), 40)
         self.assertRegex(out, r"21 more warning\(s\) in 2 file\(s\) not listed: vale --config \S+ "
                               r"--minAlertLevel warning A\.md C\.md")
+
+
+class FileSetTests(unittest.TestCase):
+    # Vale checked the Markdown of a gitignored folder (a nested _inputs folder of text made from spreadsheets) and of
+    # paths in .git/info/exclude, and failed the check on them: the file list came from walking the folder, not from
+    # git. Every checker gets one list: the tracked files and the untracked ones git does not ignore.
+    def checkout(self, d) -> Path:
+        root = Path(d).resolve()
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(root), "-c", "user.name=Ana", "-c", "user.email=ana@example.com", *args],
+                           check=True, capture_output=True, text=True)
+        git("init", "-q")
+        files = {".gitignore": "_inputs/\n*.draft.md\n", "README.md": "# Title\n", "docs/old.md": "# Old\n",
+                 "client/_inputs/kept.md": "# Kept\n", "docs/guide.md": "# Guide\n",
+                 "client/_inputs/sheet.md": "# Sheet\n", "notes.draft.md": "# Draft\n", "private/x.md": "# X\n",
+                 ".vale.ini": "StylesPath = s\n"}
+        for name, text in files.items():
+            Path(root, name).parent.mkdir(parents=True, exist_ok=True)
+            Path(root, name).write_text(text)
+        Path(root, ".git", "info", "exclude").write_text("private/\n")
+        git("add", ".gitignore", "README.md", "docs/old.md")
+        git("add", "-f", "client/_inputs/kept.md")  # tracked, though its folder is ignored: git shows it
+        git("commit", "-q", "-m", "docs")
+        Path(root, "docs", "old.md").unlink()  # tracked, deleted here: nothing to check
+        return root
+
+    def files_each_checker_gets(self, root, paths=None, code=0):
+        seen = {}
+        saved = (core.have, docs.subprocess.run)
+        core.have = lambda tool: tool in ("markdownlint-cli2", "lychee", "vale")
+        real_run = subprocess.run
+
+        def record(args, cwd=None, **kw):
+            if args[0] == "git":  # devkit's own reads of the checkout run for real
+                return real_run(args, cwd=cwd, **kw)
+            seen[args[0]] = [a for a in args if a.endswith(".md")]
+            return subprocess.CompletedProcess(args, 0, "{}", "")
+        docs.subprocess.run = record
+        try:
+            with redirect_stdout(io.StringIO()) as out:
+                rc = docs.check(root, paths=paths)
+        finally:
+            core.have, docs.subprocess.run = saved
+        self.assertEqual(rc, code, out.getvalue())
+        self.output = out.getvalue()
+        return seen
+
+    # The Markdown checkers read the files of test fixture folders while the diagram check left them out, and the
+    # diagram check did not run at all on named folders. One rule for every checker, named in the output: a test
+    # fixture is what a test loads, not a page or picture a reader sees.
+    def test_every_checker_leaves_out_the_same_test_fixtures_and_says_so(self):
+        plain = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'
+        with tempfile.TemporaryDirectory() as d:
+            root = self.checkout(d)
+            for name, text in {"tests/fixtures/broken.md": "no title\n", "pkg/testdata/case.md": "# Case\n",
+                               "src/__fixtures__/x.md": "# X\n", "docs/images/a.svg": plain,
+                               "tests/fixtures/b.svg": plain}.items():
+                Path(root, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(root, name).write_text(text)
+            whole = self.files_each_checker_gets(root, code=1)
+            whole_output = self.output
+            named = self.files_each_checker_gets(root, paths=[str(root / "docs"), str(root / "tests")], code=1)
+            named_output = self.output
+        markdown = ["README.md", "client/_inputs/kept.md", "docs/guide.md"]
+        self.assertEqual(whole, {"markdownlint-cli2": markdown, "lychee": markdown, "vale": markdown})
+        self.assertEqual(named, {c: ["docs/guide.md"] for c in ("markdownlint-cli2", "lychee", "vale")})
+        for out in (whole_output, named_output):
+            self.assertIn("Diagrams · 1 SVG(s)", out)
+            self.assertIn("docs/images/a.svg: ", out)
+            self.assertNotIn("b.svg", out)
+            self.assertIn("test fixtures (fixtures, __fixtures__, testdata)", out)
+
+    def test_every_checker_gets_the_tracked_files_and_the_untracked_ones_git_does_not_ignore(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self.checkout(d)
+            seen = self.files_each_checker_gets(root)
+        expected = ["README.md", "client/_inputs/kept.md", "docs/guide.md"]
+        self.assertEqual(seen, {"markdownlint-cli2": expected, "lychee": expected, "vale": expected})
+
+    def test_a_named_folder_leaves_out_what_git_ignores_in_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self.checkout(d)
+            seen = self.files_each_checker_gets(root, paths=[str(root / "client")])
+        expected = ["client/_inputs/kept.md"]
+        self.assertEqual(seen, {"markdownlint-cli2": expected, "lychee": expected, "vale": expected})
+
+
+class LinterLaunchTests(unittest.TestCase):
+    # dev docs crashed with OSError in docs._run: a file list past the system's argument limit (E2BIG), and a linter
+    # on PATH that cannot start (a missing interpreter: ENOENT), raised out of the check as a traceback. Stand-in
+    # linters in the test's folder record the files each call gets; the system runs them, so its limits apply.
+    STAND_IN = ('#!/bin/sh\nfor a in "$@"; do case "$a" in *.md) echo "$a" >> "$LINT_LOG/${0##*/}";; esac; done\n'
+                '[ "${0##*/}" = vale ] && echo "{}"\nexit 0\n')
+
+    def run_check(self, root: Path, broken=()):
+        import os
+        from unittest import mock
+        stand_ins, logs = root.parent / "bin", root.parent / "logs"
+        stand_ins.mkdir()
+        logs.mkdir()
+        for tool in ("markdownlint-cli2", "lychee", "vale"):
+            (stand_ins / tool).write_text("#!/nonexistent/interpreter\n" if tool in broken else self.STAND_IN)
+            (stand_ins / tool).chmod(0o755)
+        Path(root, ".vale.ini").write_text("StylesPath = s\n")
+        # only the system's folders after the stand-ins: a start that fails moves on to the next folder on PATH, and
+        # this Mac's real linters must not be there
+        env = {"PATH": os.pathsep.join([str(stand_ins), "/usr/bin", "/bin"]), "LINT_LOG": str(logs)}
+        with mock.patch.dict(os.environ, env), redirect_stdout(io.StringIO()) as out:
+            try:
+                rc = docs.check(root)
+            except OSError as e:
+                self.fail(f"dev docs check crashed: {e!r}")
+        return rc, out.getvalue(), {f.name: sorted(f.read_text().splitlines()) for f in logs.iterdir()}
+
+    def test_a_file_list_past_the_argument_limit_is_checked_in_parts(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d, "repo")
+            root.mkdir()
+            names = sorted(f"{'a' * 200}{i}.md" for i in range(6000))  # about 1.2 MB of names; macOS allows 1 MB
+            for name in names:
+                (root / name).write_text("# Title\n")
+            rc, out, seen = self.run_check(root)
+        self.assertEqual(rc, 0, out[-2000:])
+        self.assertEqual(seen, {"markdownlint-cli2": names, "lychee": names, "vale": names})
+
+    def test_a_linter_that_cannot_start_fails_the_check_by_name_and_the_others_still_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d, "repo")
+            root.mkdir()
+            (root / "README.md").write_text("# Title\n")
+            rc, out, seen = self.run_check(root, broken=("markdownlint-cli2", "vale"))
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"markdownlint-cli2 could not run: .*No such file or directory")
+        self.assertRegex(out, r"vale could not run: .*No such file or directory")
+        self.assertEqual(seen, {"lychee": ["README.md"]})
 
 
 A = {"user": "ana", "host": "mbp1", "agent": "claude", "session": "s1"}

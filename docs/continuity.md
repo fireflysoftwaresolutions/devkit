@@ -76,7 +76,7 @@ oldest ones.
 `dev session carry` takes a run only from a session of this project, or of an initiative both projects share, that
 has ended or that this conversation continues after `/clear` or a compaction. A live session keeps its run: `carry`
 exits 2 with the reason. To ask that session's owner, run `dev session tell @<session> "…"` (see
-[Teams and machines › Sessions on one Mac](teams.md#sessions-on-one-mac)).
+[Sessions on one Mac](sessions.md)).
 
 When a session ends with its run still open, devkit marks the run orphaned, so that no view shows it as running.
 The run runs again in the session that works on it: when its own session resumes, or when `dev session carry` moves
@@ -133,5 +133,5 @@ with their paths, ids and versions, the run and the crew, the decisions waiting,
   requests.
 - **Seven days.** After that, your requests are gone from the record, and a resumed session gets the run only.
 
-See also [The crew](crew.md), [Agents › Hooks](agents.md#hooks), [Commands](commands.md), and
+See also [The crew](crew.md), [Agent setup › Hooks](agent-setup.md#hooks), [Commands](commands.md), and
 [The audit trail](audit.md).
