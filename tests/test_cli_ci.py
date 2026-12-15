@@ -17,6 +17,9 @@ from unittest import mock
 TREE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TREE / "lib"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import cistatus, cli  # noqa: E402
 
 

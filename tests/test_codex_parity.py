@@ -30,6 +30,8 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "lib"))
 sys.path.insert(0, str(REPO / "tests"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 from devkit import bugs, canary, hooks, lessonevents, lessonrules, lessons, scope  # noqa: E402
 from devkit import progress as pg  # noqa: E402
 from test_acceptance_crew_sessions import GIT_ID, HOOK_BOOT, Host, Mac  # noqa: E402  (the hermetic net)

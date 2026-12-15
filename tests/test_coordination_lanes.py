@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 from devkit import progress as pg  # noqa: E402
 from test_approvals_token import StopCase  # noqa: E402
 from test_progress import TempState, launch, member_call, progress_cli_out  # noqa: E402

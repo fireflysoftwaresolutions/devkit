@@ -20,6 +20,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 from devkit import canary, core, hooks, peers, progress, scope  # noqa: E402
 from test_progress import TempState, repo_with_worktrees  # noqa: E402
 import test_hooks_welcome  # noqa: E402

@@ -20,6 +20,9 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 import dashfixture as fx  # noqa: E402  (the Now fixture's facts the goldens do not carry)
 import now_contract  # noqa: E402  (the contract check the server's tests share)
 import test_dashboard as T  # noqa: E402  (the browser harness, the fixture and the stand-in server)

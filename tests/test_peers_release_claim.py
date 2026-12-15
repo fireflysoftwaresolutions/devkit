@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 from devkit import gitx, identity, peers  # noqa: E402
 
 from test_peers import CLAUDE_A, CLAUDE_B, PeerCase  # noqa: E402

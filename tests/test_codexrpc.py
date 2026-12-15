@@ -19,6 +19,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import codexrpc, core, registry, setup  # noqa: E402
 
 # What an agent appends to the file devkit writes: it would run as a hook in every Codex session.

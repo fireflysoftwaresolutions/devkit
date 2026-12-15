@@ -20,6 +20,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 sys.path.insert(0, str(HERE))
 
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import core, tui, ui, wizard  # noqa: E402
 import test_setup_flow as flow  # noqa: E402  (the fake Mac, its keys and the saved-run writer)
 from test_wizard import line_mode  # noqa: E402  (the line prompts with detection and commands stubbed)

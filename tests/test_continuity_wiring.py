@@ -22,6 +22,8 @@ HOME = TESTS.parent
 sys.path.insert(0, str(HOME / "lib"))
 sys.path.insert(0, str(TESTS))
 
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import canary, cli, core, desktop, hooks, mcp, prompt, skillguard, state  # noqa: E402
 from devkit import continuity as ct  # noqa: E402
 from devkit import progress as pg  # noqa: E402

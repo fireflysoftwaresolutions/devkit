@@ -11,6 +11,8 @@ from unittest import mock
 
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE / 'lib'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 from devkit import cli, core, setup, toolchain, wizard  # noqa: E402
 from tests.test_wizard import FakeTerm, fake_survey, line_mode  # noqa: E402
 

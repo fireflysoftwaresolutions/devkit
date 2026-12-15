@@ -8,6 +8,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import approvals as ap, crew  # noqa: E402
 
 ROSTER = crew.load(team=False)  # devkit's own roster, never the team's changes in the developer's handoff repository
