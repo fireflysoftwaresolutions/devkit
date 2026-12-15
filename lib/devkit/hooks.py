@@ -5329,17 +5329,20 @@ ANONYMOUS_DROPS = ("session_id", "agent_id", "agent_type", "transcript_path")  #
 
 def _provenance(event: str, agent: str, payload: dict) -> str:
     """Why this hook run may not act as the session its payload names, "" when it may. `dev hook <event>` is a command
-    any process can run with a payload it wrote, and a host starts its hooks itself, never inside one of its tool
-    calls: a hook whose own process or any parent is the pinned shell of a tool call that still runs (a crew member's
-    call running the hook, or replaced by it with exec: identity.in_tool_call) is refused, on any host. A Claude Code
-    hook must also run below its session's recorded agent process (pid and start time) when that process still runs
-    as recorded: Claude Code starts its hooks itself (the call ledger's launcher_pid is its agent_pid). Codex's
-    process tree is not captured yet, so its hooks keep the in-call rule only."""
+    any process can run with a payload it wrote, and a host starts its hooks itself, below its agent process, never
+    inside one of its tool calls: a hook whose own process or any parent is the pinned shell of a tool call that
+    still runs (a crew member's call running the hook, or replaced by it with exec: identity.in_tool_call) is
+    refused, on any host, and so is a hook with no agent process above it (_agent_above: a process that left its
+    tool call). A Claude Code hook must also run below its session's recorded agent process (pid and start time) when
+    that process still runs as recorded: Claude Code starts its hooks itself (the call ledger's launcher_pid is its
+    agent_pid). Codex's process tree is not recorded per session yet, so its hooks keep the first two rules."""
     from . import identity
     lineage = core.lineage()
     pin = identity.in_tool_call(lineage)
     if pin:
         return f"it runs inside a tool call ({pin}): a host never starts a hook there"
+    if not _agent_above(lineage):
+        return "no agent process runs above it: a host starts its hooks below its agent"
     sid = str(payload.get("session_id") or "")
     if agent != "claude" or not sid:
         return ""
@@ -5350,6 +5353,16 @@ def _provenance(event: str, agent: str, payload: dict) -> str:
     if _runs_as_recorded(rec):
         return f"it does not run below its session's agent process {pid}"
     return ""
+
+
+def _agent_above(lineage) -> bool:
+    """Does an agent process run above this hook: one of its parents in `lineage` (core.lineage) is an agent's real
+    executable (core.agent_executable: neither a command line nor a link proves one), or the developer runs the hook
+    at a terminal of their own (core.set_by_developer)? A process that left its tool call (backgrounded, its shell
+    gone, or forked twice) runs below launchd instead."""
+    if any(core.agent_executable(pid) for pid, _ in lineage[1:]):
+        return True
+    return core.set_by_developer()
 
 
 def _runs_as_recorded(rec: dict) -> bool:

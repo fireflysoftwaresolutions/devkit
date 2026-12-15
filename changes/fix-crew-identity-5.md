@@ -12,3 +12,6 @@
 - Only a real executable named after an agent proves one: a process started from a link named `claude` or `codex`
   is no agent. An agent whose program file an update deleted while it runs reads as one devkit cannot confirm, so
   its calls are refused until it restarts.
+- A devkit hook with no agent among its parent processes acts as no session, on Claude Code and on Codex: a process
+  that a crew member's call left running (backgrounded, or forked twice) can no longer register a session or settle
+  the developer's escalations from outside every tool call.

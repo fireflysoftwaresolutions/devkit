@@ -874,6 +874,20 @@ def agent_process(args: str, pid=None):
     return None if pid is not None and words[0].startswith("/") else False
 
 
+def agent_executable(pid) -> bool:
+    """Is process `pid` an agent by the kernel's facts alone: its real executable (exe_path, links resolved) is an
+    agent's program, or node running an agent's script (its first arguments, from proc_args)? Never its command line,
+    which the process sets itself, nor the path it was started from, which may be a link. False when the kernel keeps
+    no executable path for it (it exited, or its file was deleted)."""
+    exe = exe_path(pid)
+    if not exe:
+        return False
+    if _is_agent_program(exe):
+        return True
+    kernel = proc_args(pid)
+    return bool(kernel) and _node_agent(exe, kernel[1][1:3])
+
+
 def is_agent_process(args: str, pid=None) -> bool:
     """True when a command line is an agent's for certain (agent_process): with its `pid`, read from the kernel."""
     return agent_process(args, pid) is True

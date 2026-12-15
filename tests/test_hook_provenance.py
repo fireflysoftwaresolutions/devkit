@@ -5,7 +5,8 @@
 # the main session's id and settle the developer's escalation, the PreToolUse hook to mint a call token of the tech
 # lead's, or SessionStart to take the main session's process over. A host starts its hooks itself, never inside one
 # of its tool calls, so a hook whose own process or any parent is the pinned shell of a recorded call that still runs
-# acts as no session (hooks._provenance), and a Claude Code hook must run below its session's recorded agent process.
+# acts as no session (hooks._provenance), so does a hook with no agent process above it (a process that left its tool
+# call), and a Claude Code hook must run below its session's recorded agent process.
 # Every member call here goes through PreToolUse first, as Claude Code runs it, so its shell pins itself. The red team
 # tester's probes (2026-12-14), one test each, on real processes (tests/test_acceptance_crew_sessions.py).
 # Tests carry comments, not docstrings (`dev test prove` leaves out tests with one).
@@ -30,6 +31,7 @@ import _hermetic  # noqa: E402
 _hermetic.activate()
 sys.path.insert(0, str(ROOT / "lib"))
 
+from test_codex_launch import LEAD  # noqa: E402
 from test_pre_tool_hook import TANK, PreToolCase  # noqa: E402
 
 FORGED = "c0ffee00-1234-4abc-8def-0011223344ff"  # the session id a forged SessionStart names
@@ -165,6 +167,94 @@ class ForgedHookTests(PreToolCase):
         self.assertEqual(main.get("superseded_by"), None)
         self.assertFalse((self.state / "sessions" / f"claude-{FORGED}.json").exists())
         self.assertTrue(self.s.has_run())
+
+
+class OrphanHookTests(PreToolCase):
+    # A process that left every tool call (a member's call backgrounded it, or forked twice, and returned) has no
+    # agent above it: a hook it runs acts as no session, on Claude Code and on Codex
+    def setUp(self):
+        super().setUp()
+        self.s = self.lead_on("claude")
+        self.cx = self.codex(LEAD, self.api)
+
+    def payload(self, s, name, event, **fields) -> Path:
+        f = self.home / f"{name}.json"
+        f.write_text(json.dumps(dict(s.payload(event), **fields)))
+        return f
+
+    # the member's call starts `script` twice forked, so it outlives the call's shell, and waits for it to end
+    def orphan(self, script: str):
+        done = self.home / f"done-{time.time_ns()}"
+        self.s.sh(f"( ( {script}; touch {shlex.quote(str(done))} ) > /dev/null 2>&1 & ) &", member=TANK,
+                  member_type="devkit:tank")
+        end = time.time() + 60
+        while not done.exists() and time.time() < end:
+            time.sleep(0.05)
+        self.assertTrue(done.exists(), "the orphan did not finish")
+
+    def escalation(self, party) -> str:
+        eid = f"E-{int(time.time() * 1000) % 100000000:08d}"
+        path = self.state / "peers" / "escalations" / f"{eid}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"v": 1, "id": eid, "ts": time.time(), "from": party, "parties": [party],
+                                    "about": "@api", "question": "Which project releases first?",
+                                    "options": ["A: api", "B: kit"], "recommend": "A", "state": "open",
+                                    "settled": None}))
+        return eid
+
+    def escalation_state(self, eid) -> str:
+        return json.loads((self.state / "peers" / "escalations" / f"{eid}.json").read_text())["state"]
+
+    # P6: an orphan registers a session of its own (a new session id), then settles from it: nothing registers
+    def test_an_orphaned_hook_registers_no_session_and_settles_nothing(self):
+        eid = self.escalation(f"claude:{self.s.sid}")
+        start = self.payload(self.s, "o-start", "SessionStart", session_id=FORGED, source="startup")
+        prompt = self.payload(self.s, "o-prompt", "UserPromptSubmit", session_id=FORGED,
+                              prompt=f"settle {eid}: B", prompt_id="orphan-1")
+        self.orphan(f"dev hook session-start --agent claude < {shlex.quote(str(start))}; "
+                    f"dev hook prompt --agent claude < {shlex.quote(str(prompt))}")
+        self.assertFalse((self.state / "sessions" / f"claude-{FORGED}.json").exists())
+        self.assertEqual(self.escalation_state(eid), "open")
+        self.assertTrue(self.audit("caller.hook-refused"))
+
+    # B2-dfork: a Claude member's orphan forges a Codex thread's prompt hook (--agent codex): it settles nothing
+    def test_an_orphaned_codex_hook_settles_nothing(self):
+        eid = self.escalation(f"codex:{self.cx.sid}")
+        prompt = self.payload(self.cx, "o-codex", "UserPromptSubmit", prompt=f"settle {eid}: B",
+                              turn_id="01a1c178-28b7-7fa1-a67c-2bd8b74330ff")
+        self.orphan(f"dev hook prompt --agent codex < {shlex.quote(str(prompt))}")
+        self.assertEqual(self.escalation_state(eid), "open")
+        self.cx.prompt(f"settle {eid}: A")  # the Codex developer's own prompt still settles it
+        self.assertEqual(self.escalation_state(eid), "settled")
+
+
+class AgentAboveTests(unittest.TestCase):
+    # The rule itself, devkit's own hooks._agent_above (tests/_hermetic.py stands in for it in this process): a parent
+    # that is an agent's real executable counts, a program started from a link named after an agent does not, and a
+    # hook with no agent above it outside the developer's terminal has none
+    def test_only_a_real_agent_executable_above_the_hook_counts(self):
+        from devkit import core, hooks
+        rule = (_hermetic.REAL_AGENT_ABOVE or [hooks._agent_above])[0]
+        tmp = tempfile.TemporaryDirectory(dir=_hermetic.home_base())
+        self.addCleanup(tmp.cleanup)
+        root = Path(os.path.realpath(tmp.name))
+        link = root / "link" / "claude"
+        link.parent.mkdir()
+        os.symlink("/bin/bash", link)
+        me = core.lineage()[:1]
+        copy = subprocess.Popen([str(_hermetic.agent_program(root / "copy" / "claude")), "-c", "sleep 30; :"])
+        # sh replaces itself with the link (tests/_sandbox.py refuses a start of a link named after an agent)
+        linked = subprocess.Popen(["/bin/sh", "-c", 'exec "$0" "$@"', str(link), "-c", "sleep 30; :"])
+        for p in (copy, linked):
+            self.addCleanup(lambda p=p: (p.kill(), p.wait()))
+        end = time.time() + 10
+        while os.path.basename(core.exe_path(linked.pid)) != "bash" and time.time() < end:
+            time.sleep(0.02)
+        with mock.patch.object(core, "set_by_developer", lambda *a, **k: False):
+            for p, counts in ((copy, True), (linked, False)):
+                with self.subTest(counts=counts):
+                    self.assertIs(rule(me + [(p.pid, core.proc_info(p.pid)[1])]), counts)
+            self.assertIs(rule(me), False)
 
 
 class RefusedHookTests(unittest.TestCase):
