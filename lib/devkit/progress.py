@@ -329,7 +329,7 @@ def nested(sess: dict) -> bool:
             # (`ps` prints start times in the caller's time zone, which the caller sets); without one it counts
             started = s.get("pid_started")
             info = core.proc_info(s["pid"]) if isinstance(started, (int, float)) else None
-            if info is not None and abs(info[1] - float(started)) >= 0.01:
+            if info is not None and abs(info[1] - float(started)) >= core.START_SLACK_S:
                 continue
             return True
     return False

@@ -780,6 +780,9 @@ def user_temp_dir() -> str:
     return real if _USER_TEMP.fullmatch(real) and os.path.isdir(real) else ""
 
 
+START_SLACK_S = 0.01  # seconds two readings of one process's kernel start time (proc_info) may differ by (rounding)
+
+
 def proc_info(pid):
     """(parent pid, start time in seconds with microseconds) of process `pid`, from the kernel: proc_pidinfo on macOS,
     /proc on Linux. None when it has exited or the system does not say."""
