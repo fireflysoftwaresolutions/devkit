@@ -553,16 +553,71 @@ def runner_env(env=None) -> dict:
     return {k: v for k, v in (os.environ if env is None else env).items() if k not in RUNNER_DROPS}
 
 
-def strip_token(cmd):
-    """A shell command without the call token the PreToolUse hook put in front of it, or the pin's write alone that a
-    call whose token could not go out carries there, as devkit keeps command text (the ledger, the records of closed
-    calls, the audit trail, notices)."""
+_PIN_WRITE = "(set -C; printf '%s\\n' \"$$\" > "  # how pin_stamp's text starts
+_TOKEN_EXPORT = re.compile(r"export DEVKIT_CALL=([A-Za-z0-9_.-]+); readonly DEVKIT_CALL; ")
+
+
+def _own_pin_write(cmd: str, sid: str = "", tid: str = "") -> tuple:
+    """(the pin's write that devkit's PreToolUse hook put in front of `cmd`, with its leading space when it has one,
+    the call id its pin names), or ("", "") when `cmd` does not start with one. With the call's ids it is that call's
+    own write, pin_stamp(pin_path(sid, tid)); without them, the write for a pin in this account's pin folder,
+    <pin_dir>/<session folder>/<call id>.pin. Either way the write is built again and compared as literal text, so
+    shell code that only looks like it is never taken for it."""
+    body = cmd[1:] if cmd.startswith(" ") else cmd
+    if not body.startswith(_PIN_WRITE):
+        return "", ""
+    if sid and tid:
+        pin = pin_path(sid, tid)
+    else:
+        import shlex
+        from pathlib import Path
+        end = body.find(") 2>/dev/null || mv -f ", len(_PIN_WRITE))
+        try:
+            words = shlex.split(body[len(_PIN_WRITE):end]) if end > 0 else []
+        except ValueError:
+            words = []
+        pin = Path(words[0]) if len(words) == 1 else None
+        if pin is None or pin.parent.parent != pin_dir() or not re.fullmatch(r"[0-9a-f]{16}", pin.parent.name) \
+                or not pin.name.endswith(".pin") or not _TID.fullmatch(pin.name[:-4]) \
+                or tid and pin.name[:-4] != tid:
+            return "", ""
+    stamp = pin_stamp(pin)
+    return (cmd[:len(cmd) - len(body)] + stamp, pin.name[:-4]) if body.startswith(stamp) else ("", "")
+
+
+def _token_for(value: str, tid: str, digest: str) -> bool:
+    """Is DEVKIT_CALL's `value` a token of call `tid` (any value, without one), whose nonce hashes to the ledger's
+    `digest` when one is given?"""
+    if not tid and not digest:
+        return True
+    parsed = parse_token(value)
+    if not parsed or tid and parsed[0] != tid:
+        return False
+    return not digest or hmac.compare_digest(hashlib.sha256(parsed[1].encode()).hexdigest(), str(digest))
+
+
+def strip_token(cmd, sid: str = "", tid: str = "", digest: str = ""):
+    """A shell command without the stamp devkit's PreToolUse hook put in front of it, as devkit keeps command text
+    (the ledger, the records of closed calls, the audit trail, notices, a receipt's words): the pin's write, exactly
+    as the hook wrote it (_own_pin_write: for call `tid` of session `sid` when given), then the call token's export
+    (`export DEVKIT_CALL=<token>; readonly DEVKIT_CALL; `), or the plain form's `DEVKIT_CALL=<token> ` among
+    devkit's variables. A token comes off only when it is that call's (the ledger's `digest`, when given, is its
+    nonce's hash); a token's value holds no shell code. Anything else stays, word for word."""
     if not isinstance(cmd, str):
         return cmd
-    token = r"export DEVKIT_CALL=[A-Za-z0-9_.-]+; readonly DEVKIT_CALL; "
-    cmd = re.sub(r"\A ?(?:\(set -C; printf '%s\\n' \"\$\$\" > .+?\) 2>/dev/null \|\| mv -f .+? 2>/dev/null \|\| "
-                 rf"\(: > .+?\) 2>/dev/null; (?:{token})?|{token})", "", cmd)
-    return re.sub(r"\A((?:DEVKIT_[A-Z_]+=[A-Za-z0-9_.:-]+ )*)DEVKIT_CALL=[A-Za-z0-9_.-]+ ", r"\1", cmd)
+    lead, pinned = _own_pin_write(cmd, sid, tid)
+    rest = cmd[len(lead):]
+    if not lead and rest.startswith(" "):
+        rest = rest[1:]
+    m = _TOKEN_EXPORT.match(rest)
+    if m and _token_for(m.group(1), tid or pinned, digest):
+        return rest[m.end():]
+    if lead:
+        return rest
+    m = re.match(r"((?:DEVKIT_[A-Z_]+=[A-Za-z0-9_.:-]+ )*)DEVKIT_CALL=([A-Za-z0-9_.-]+) ", cmd)
+    if m and _token_for(m.group(2), tid, digest):
+        return m.group(1) + cmd[m.end():]
+    return cmd
 
 
 def codex_ttl(inp: dict):

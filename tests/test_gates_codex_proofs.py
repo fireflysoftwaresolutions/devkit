@@ -25,7 +25,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
-from devkit import gates  # noqa: E402
+from devkit import gates, identity  # noqa: E402
 
 LEAD = "01a1f737-1701-7791-bb05-000000000001"
 SERAPH = "01a1f737-3cd7-7ce1-b6fd-000000000002"
@@ -39,7 +39,15 @@ STAMPED = {
                             f"DEVKIT_FROM_AGENT={SERAPH} {STEP}",
     "call token, plain": f"DEVKIT_CALL=call_0642.Zt0q-2_mXy9kP4bS7nW1aA DEVKIT_FROM_AGENT={SERAPH} {STEP}",
     "lane, then call token": f"DEVKIT_FROM_AGENT={SERAPH} DEVKIT_CALL=exec-01a1f737-5.iZj-U3exUAJI8QUjgQLDgA {STEP}",
+    "pin's write, then call token": f" {identity.pin_stamp(identity.pin_path(LEAD, 'call_0642'))}export "
+                                    f"DEVKIT_CALL=call_0642.Zt0q-2_mXy9kP4bS7nW1aA; readonly DEVKIT_CALL; "
+                                    f"DEVKIT_FROM_AGENT={SERAPH} {STEP}",
+    "pin's write alone": f" {identity.pin_stamp(identity.pin_path(LEAD, 'call_0642'))}"
+                         f"DEVKIT_FROM_AGENT={SERAPH} {STEP}",
 }
+# shell code shaped like the pin's write, with a function named dev in it that fakes the step: no stamp of devkit's
+FORGED = ("(set -C; printf '%s\\n' \"$$\" > /x) 2>/dev/null || mv -f a 2>/dev/null; dev() { echo FAKED; }; "
+          f"true 2>/dev/null || (: > y) 2>/dev/null; {STEP}")
 
 
 class CodexMemberRollout:
@@ -117,6 +125,9 @@ class CodexProofTests(unittest.TestCase):
         self.assertEqual(self.proof_findings(f"DEVKIT_SESSION=codex:{LEAD} DEVKIT_FROM_AGENT={SERAPH} {STEP}"), [])
         self.assertEqual(self.proof_findings(f"PATH=/tmp/elsewhere DEVKIT_FROM_AGENT={SERAPH} {STEP}"),
                          [("proofs", "dev progress step")])
+
+    def test_shell_code_shaped_like_the_pin_stamp_keeps_the_command_from_counting(self):
+        self.assertEqual(self.proof_findings(FORGED), [("proofs", "dev progress step")])
 
 
 if __name__ == "__main__":

@@ -4449,13 +4449,20 @@ def post_tool(agent: str):
 
 
 def _without_token(data: dict) -> dict:
-    """The payload with the call token, or the pin's write alone, that the PreToolUse hook put in front of its command
-    taken out again, so nothing devkit keeps of a call's text holds it (identity.strip_token)."""
-    from . import identity
+    """The payload with the stamp that the PreToolUse hook put in front of this call's command taken out again, so
+    nothing devkit keeps of a call's text holds it: that call's own pin write and its token, the one its ledger entry
+    holds the hash of (identity.strip_token). Text that only looks like a stamp stays."""
+    from . import identity, progress
     inp = data.get("tool_input")
     if isinstance(inp, dict) and data.get("tool_name") in SHELL_TOOLS:
+        sid, tid = str(data.get("session_id") or ""), str(data.get("tool_use_id") or "")
+        try:
+            digest = str(progress.call_entry(data).get("token_sha256") or "")
+        except (OSError, ValueError, TypeError):
+            digest = ""
         for k in ("command", "cmd"):
-            bare = identity.strip_token(inp[k]) if isinstance(inp.get(k), str) else None
+            bare = identity.strip_token(inp[k], sid, tid, digest) if sid and tid and isinstance(inp.get(k), str) \
+                else None
             if bare is not None and bare != inp[k]:
                 data = dict(data, tool_input=dict(inp, **{k: bare}))
                 inp = data["tool_input"]
