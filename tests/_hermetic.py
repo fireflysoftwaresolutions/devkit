@@ -650,6 +650,21 @@ def home_base() -> str:
 def _cleanup(root: str, owner: int):
     if os.getpid() == owner:
         shutil.rmtree(root, ignore_errors=True)
+        drop_pin_folders()
+
+
+def drop_pin_folders(base=None) -> list:
+    """Remove the call-pin folders in the account's temporary folder (`base`, default the real one) whose devkit state
+    folder is gone: the run's homes and the tests' own, once removed (devkit.identity.stale_pin_folders). A folder
+    whose state folder is there, a live session's or another run's, stays. -> the folders removed."""
+    try:
+        from devkit import identity
+    except ImportError:
+        return []
+    gone = identity.stale_pin_folders(base)
+    for folder in gone:
+        shutil.rmtree(folder, ignore_errors=True)
+    return gone
 
 
 def _record_real(home: str, homes: set):
