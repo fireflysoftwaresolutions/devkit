@@ -16,7 +16,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _hermetic  # noqa: E402  (activates the run's sandbox before devkit is first imported)
+import _hermetic  # noqa: E402
+
+_hermetic.activate()  # run alone, or imported as a helper, this module gets the suite's temporary home too
 
 from devkit import core  # noqa: E402
 
