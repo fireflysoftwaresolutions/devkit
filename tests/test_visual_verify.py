@@ -658,13 +658,11 @@ def png_with_square(width, height, square):
             chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
 
 
-class OldPositionElsewhereTest(base.StoreCase):
+class OldPositionElsewhereCase(base.StoreCase):
     # A check finding on a capture another Mac took (m-studio01): its picture and its description stayed there. The
     # recipe captured again here no longer shows the check, but nothing on the new capture carries the anchor's keys,
-    # so the anchor is found by its old position only and a reviewer decides. With no picture before here, the
-    # outcome sends the reviewer to the new capture, never to a before and after it cannot show, and the reviewer's
-    # --accept, with its reason, verifies it. The capture again is the new capture's record, written by hand, so the
-    # test needs no browser.
+    # so the anchor is found by its old position only and a reviewer decides. The capture again is the new capture's
+    # record, written by hand, so these tests need no browser.
     RECIPE = {"viewport": [390, 844], "theme": "light", "steps": [], "emulation": {}}
 
     def setUp(self):
@@ -693,6 +691,10 @@ class OldPositionElsewhereTest(base.StoreCase):
             return [after]
         self.patched(store, "capture_again", new=again)
 
+
+class OldPositionElsewhereTest(OldPositionElsewhereCase):
+    # with no picture before here, the outcome sends the reviewer to the new capture, never to a before and after it
+    # cannot show
     def test_an_old_position_check_finding_with_the_picture_before_elsewhere_sends_the_reviewer_to_the_new_capture(self):
         [out] = store.verify(P, "VF-gzzzzfinding")
         self.assertEqual((out["result"], out["status"], out["verification"]["compared"]), ("none", "fixed", False))
@@ -701,6 +703,13 @@ class OldPositionElsewhereTest(base.StoreCase):
                                          "another Mac (m-studio01) and is not on this Mac, so its status stays fixed "
                                          "until a reviewer looks at VC-gzzzzafter01 and accepts it: dev visual verify "
                                          "VF-gzzzzfinding --accept --why \"…\"")
+
+
+@unittest.skipUnless(base.NODE and base.GITLEAKS, "node and gitleaks check a reason for secrets")
+class OldPositionElsewhereAcceptTest(OldPositionElsewhereCase):
+    # the reviewer's --accept, with its reason, verifies the finding the outcome sent it to
+    def test_the_reviewers_accept_verifies_an_old_position_finding_whose_picture_before_is_elsewhere(self):
+        store.verify(P, "VF-gzzzzfinding")
         [out] = store.verify(P, "VF-gzzzzfinding", accept=True, why="Export sits clear of Amount on the new capture")
         doc = self.record("VF-gzzzzfinding")
         self.assertEqual((out["result"], doc["status"], doc["verification"]["compared"]), ("accepted", "verified", False))
