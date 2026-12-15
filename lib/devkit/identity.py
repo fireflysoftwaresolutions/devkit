@@ -554,12 +554,14 @@ def runner_env(env=None) -> dict:
 
 
 def strip_token(cmd):
-    """A shell command without the call token the PreToolUse hook put in front of it, as devkit keeps command text
-    (the ledger, the records of closed calls, the audit trail, notices)."""
+    """A shell command without the call token the PreToolUse hook put in front of it, or the pin's write alone that a
+    call whose token could not go out carries there, as devkit keeps command text (the ledger, the records of closed
+    calls, the audit trail, notices)."""
     if not isinstance(cmd, str):
         return cmd
+    token = r"export DEVKIT_CALL=[A-Za-z0-9_.-]+; readonly DEVKIT_CALL; "
     cmd = re.sub(r"\A ?(?:\(set -C; printf '%s\\n' \"\$\$\" > .+?\) 2>/dev/null \|\| mv -f .+? 2>/dev/null \|\| "
-                 r"\(: > .+?\) 2>/dev/null; )?export DEVKIT_CALL=[A-Za-z0-9_.-]+; readonly DEVKIT_CALL; ", "", cmd)
+                 rf"\(: > .+?\) 2>/dev/null; (?:{token})?|{token})", "", cmd)
     return re.sub(r"\A((?:DEVKIT_[A-Z_]+=[A-Za-z0-9_.:-]+ )*)DEVKIT_CALL=[A-Za-z0-9_.-]+ ", r"\1", cmd)
 
 
@@ -1064,15 +1066,18 @@ _PIN_TEXT = re.compile(r"\d{1,10}\n?")
 
 
 def pin_dir():
-    """The per-user folder of call pins: devkit-calls-<uid>-<state> in the user's own $TMPDIR (macOS: /var/folders/…/T/,
-    which Codex's workspace-write sandbox and Claude Code's bash sandbox let a shell write), one per devkit state
-    folder; never the shared /tmp: devkit's state folder when $TMPDIR is unset or is /tmp."""
+    """The per-user folder of call pins: devkit-calls-<uid>-<state> in the temporary folder the system gives this
+    account (core.user_temp_dir; macOS: /var/folders/…/T/, which Codex's workspace-write sandbox and Claude Code's bash
+    sandbox let a shell write), one per devkit state folder, named by that folder's path with every link and `..`
+    resolved. Nothing a caller's environment says moves it: a hook that sets TMPDIR, or spells HOME another way, reads
+    the pins the PreToolUse hook wrote. Where the system names no such folder: devkit's state folder, resolved."""
     from pathlib import Path
     from . import core, progress
-    base = os.environ.get("TMPDIR") or ""
-    if not base or os.path.realpath(base).rstrip("/") in ("/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"):
-        return progress.CALLS / ".pins"
-    return Path(base) / f"devkit-calls-{os.getuid()}-{hashlib.sha256(str(core.STATE).encode()).hexdigest()[:8]}"
+    state = os.path.realpath(str(core.STATE))
+    base = core.user_temp_dir()
+    if not base:
+        return Path(os.path.realpath(str(progress.CALLS))) / ".pins"
+    return Path(base) / f"devkit-calls-{os.getuid()}-{hashlib.sha256(state.encode()).hexdigest()[:8]}"
 
 
 def pin_path(sid: str, tid: str):

@@ -195,12 +195,24 @@ Out of scope:
   vendors;
 - attacks that need an already compromised machine or account;
 - a crew member, or another process of your user, that edits devkit's state files (the call ledger, the session
-  records, the audit log) to act as another caller;
+  records, the audit log, and the call pins in the account's temporary folder, `devkit-calls-<uid>-…`) to act as
+  another caller: deleting or back-dating its own call's pin, or planting thousands of pins (past 5,000, every hook
+  acts as no session until they go) is such an edit;
 - a process of your user that runs outside every agent's tool call and runs one of devkit's hooks by hand
   (`dev hook prompt`, `dev hook session-start`) with a payload it wrote, to act as a session: the hooks read what the
   agent sends them, and such a process can always send them something else. A hook that a crew member's tool call
   runs, or that the call's shell replaces itself with, acts as no session (`caller.hook-refused` in the audit trail),
-  and so does a Claude Code hook that does not run below its session's agent process;
+  and so does a hook with no agent among its parent processes (a process that left its tool call), and a Claude Code
+  hook that does not run below its session's agent process. What still gets through:
+  - a call in an asking permission mode (`default`, `acceptEdits`, `plan`), whose command you approve: devkit leaves
+    it as the agent wrote it, so its shell writes no pin;
+  - a Codex call whose shell is not sh, bash or zsh (fish, nu), or any call of a Codex that asks for approval: it
+    carries no pin either;
+  - a process detached from its call that clears the agents' variables and runs under a terminal of its own
+    (`script`), which devkit's check for the developer's own terminal takes for one;
+  - a program a crew member copies under the name `claude` or `codex` (or starts from a link to a real agent):
+    devkit checks an executable's path and name, not its code signature, so such a process counts as an agent, and a
+    session it starts while detached from every call registers as a session of its own;
 - what an agent runs with the permissions you gave it: devkit does not limit agents (see
   [devkit is not a security boundary](#devkit-is-not-a-security-boundary)).
 

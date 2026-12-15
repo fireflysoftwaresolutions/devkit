@@ -508,9 +508,12 @@ def _claim_process(agent: str, sid: str, f: Path, pid=None, takeover: bool = Fal
         return
     rec = state.read(f) or {}
     start = approvals.pid_start(pid)  # ps, before any lock
-    if rec.get("pid") != pid or rec.get("pid_start") != start or rec.get("superseded_by"):
+    info = core.proc_info(pid)  # the kernel's start time, which no caller's time zone or locale changes
+    started = round(info[1], 3) if info else None
+    if rec.get("pid") != pid or rec.get("pid_start") != start or rec.get("superseded_by") or \
+            (started is not None and rec.get("pid_started") != started):
         def claim(d):
-            d.update(pid=pid, pid_start=start)
+            d.update(pid=pid, pid_start=start, **({"pid_started": started} if started is not None else {}))
             for k in ("pid_superseded", "superseded_by", "superseded_at"):
                 d.pop(k, None)
         state.update(f, claim, create=False)
@@ -1972,8 +1975,8 @@ def _stamped_token(agent: str, data: dict, new, token: str, digest: str):
     token and is audited, and so is a rewrite that could not take the token."""
     from . import identity, progress
     sid, tid = str(data.get("session_id") or ""), str(data.get("tool_use_id") or "")
-    if not token:
-        return None
+    if not token:  # its ledger entry could not be written: the call still pins its shell
+        return _pin_only(agent, data, new)
     formed = _with_token(agent, data, new, token)
     if formed is None:
         if new is not None:
@@ -2005,11 +2008,33 @@ def _stamped_token(agent: str, data: dict, new, token: str, digest: str):
             ttl is not None and entry.get("ttl") != ttl or agent == "claude" and entry.get("host_thread", "") != host \
             or entry.get("pin") != pin or entry.get("pin_by") != by or bool(entry.get("background")) != background:
         _token_skipped(agent, data, "its call ledger entry does not hold the token")
-        return None
+        return _pin_only(agent, data, new)
     if not identity.note_opened(agent, sid, tid, every=_unasked(agent, data) and _sh_family(agent, data)):
         _token_skipped(agent, data, "the session record is busy")
-        return None
+        return _pin_only(agent, data, new)
     return tokened
+
+
+def _pin_only(agent: str, data: dict, new):
+    """The input a shell call goes out with when its call token cannot (its ledger entry or the session record could
+    not take it): the pin's write alone, first, where the token's stamp would have put it (sh, bash and zsh where the
+    agent does not ask), so the call's shell still pins itself and a hook it runs reads as inside a tool call
+    (identity.in_tool_call). None otherwise: the call goes out as `new` or as it is."""
+    from . import identity
+    sid, tid = str(data.get("session_id") or ""), str(data.get("tool_use_id") or "")
+    if not sid or not tid or not _unasked(agent, data) or not _sh_family(agent, data):
+        return None
+    base = new or data.get("tool_input") or {}
+    cmds = _shell_inputs({"tool_name": data.get("tool_name"), "tool_input": base})
+    if len(cmds) != 1 or not cmds[0][0]:
+        return None
+    key, cmd = cmds[0]
+    try:
+        identity.make_pin_folder(sid)
+    except OSError:
+        return None
+    out = {**base, key: f" {identity.pin_stamp(identity.pin_path(sid, tid))}{cmd}"}
+    return out if agent != "codex" or _codex_may_rewrite(data, out) else None
 
 
 def _heal_process(agent: str, data: dict):
@@ -3666,6 +3691,8 @@ def _stamp_session(agent: str, data: dict):
 
 def _pre_tool(agent: str, data: dict):
     from . import progress
+    if _NO_SESSION:  # a call its host did not make: no ledger entry, no route, and no stamp in any session's name
+        return
     tool = data.get("tool_name")
     try:
         progress.tool_started(data)
@@ -4422,14 +4449,15 @@ def post_tool(agent: str):
 
 
 def _without_token(data: dict) -> dict:
-    """The payload with the call token the PreToolUse hook put in front of its command taken out again, so nothing
-    devkit keeps of a call's text holds it (identity.strip_token)."""
+    """The payload with the call token, or the pin's write alone, that the PreToolUse hook put in front of its command
+    taken out again, so nothing devkit keeps of a call's text holds it (identity.strip_token)."""
     from . import identity
     inp = data.get("tool_input")
     if isinstance(inp, dict) and data.get("tool_name") in SHELL_TOOLS:
         for k in ("command", "cmd"):
-            if isinstance(inp.get(k), str) and identity.CALL_VAR in inp[k]:
-                data = dict(data, tool_input=dict(inp, **{k: identity.strip_token(inp[k])}))
+            bare = identity.strip_token(inp[k]) if isinstance(inp.get(k), str) else None
+            if bare is not None and bare != inp[k]:
+                data = dict(data, tool_input=dict(inp, **{k: bare}))
                 inp = data["tool_input"]
     return data
 
@@ -5076,6 +5104,7 @@ def _capture_stdin(event: str, agent: str):
 
 
 def run(event: str, agent: str) -> int:
+    global _NO_SESSION
     if capture_enabled():  # DEVKIT_HOOK_CAPTURE=1: unknown events are captured too (spikes register them)
         _capture_stdin(event, agent)
     fn = HANDLERS.get(event)
@@ -5103,7 +5132,8 @@ def run(event: str, agent: str) -> int:
                 saved = _own_identity(event, agent)  # in the try: a hook with no stdin fails open like any error
                 if marked:
                     _bug_marks_session(event, agent)
-                _retry_binds(agent)
+                if not _NO_SESSION:  # a hook that acts as no session retries no member's binding either
+                    _retry_binds(agent)
                 fn(agent)
             except SystemExit:
                 raise
@@ -5112,6 +5142,7 @@ def run(event: str, agent: str) -> int:
                 _bug_hook_error(event, e)
             finally:
                 _restore_identity(saved)
+                _NO_SESSION = False  # what one run found never holds for the next one in this process
     finally:
         ran = _end_budget(event, agent)
         if marked:
@@ -5287,14 +5318,15 @@ def _own_identity(event: str, agent: str) -> dict:
     saved = {k: os.environ.get(k) for k in IDENTITY_VARS}
     try:
         raw = sys.stdin.read()
+        sys.stdin = io.StringIO(raw)  # the handler reads the payload as it came, whatever the reads below make of it
         payload = core.load_json(raw) if raw.strip() else {}
         sid = str(payload.get("session_id") or "") if isinstance(payload, dict) else ""
         why = _provenance(event, agent, payload) if isinstance(payload, dict) and payload else ""
         _NO_SESSION = bool(why)
         if why:
             _refuse_provenance(event, agent, payload, why)
-            raw, sid = json.dumps({k: v for k, v in payload.items() if k not in ANONYMOUS_DROPS}), ""
-        sys.stdin = io.StringIO(raw)
+            sid = ""
+            sys.stdin = io.StringIO(json.dumps({k: v for k, v in payload.items() if k not in ANONYMOUS_DROPS}))
     except (OSError, ValueError, TypeError):
         sid = ""
     try:
@@ -5315,17 +5347,20 @@ ANONYMOUS_DROPS = ("session_id", "agent_id", "agent_type", "transcript_path")  #
 
 def _provenance(event: str, agent: str, payload: dict) -> str:
     """Why this hook run may not act as the session its payload names, "" when it may. `dev hook <event>` is a command
-    any process can run with a payload it wrote, and a host starts its hooks itself, never inside one of its tool
-    calls: a hook whose own process or any parent is the pinned shell of a tool call that still runs (a crew member's
-    call running the hook, or replaced by it with exec: identity.in_tool_call) is refused, on any host. A Claude Code
-    hook must also run below its session's recorded agent process (pid and start time) when that process still runs
-    as recorded: Claude Code starts its hooks itself (the call ledger's launcher_pid is its agent_pid). Codex's
-    process tree is not captured yet, so its hooks keep the in-call rule only."""
-    from . import approvals, identity
+    any process can run with a payload it wrote, and a host starts its hooks itself, below its agent process, never
+    inside one of its tool calls: a hook whose own process or any parent is the pinned shell of a tool call that
+    still runs (a crew member's call running the hook, or replaced by it with exec: identity.in_tool_call) is
+    refused, on any host, and so is a hook with no agent process above it (_agent_above: a process that left its
+    tool call). A Claude Code hook must also run below its session's recorded agent process (pid and start time) when
+    that process still runs as recorded: Claude Code starts its hooks itself (the call ledger's launcher_pid is its
+    agent_pid). Codex's process tree is not recorded per session yet, so its hooks keep the first two rules."""
+    from . import identity
     lineage = core.lineage()
     pin = identity.in_tool_call(lineage)
     if pin:
         return f"it runs inside a tool call ({pin}): a host never starts a hook there"
+    if not _agent_above(lineage):
+        return "no agent process runs above it: a host starts its hooks below its agent"
     sid = str(payload.get("session_id") or "")
     if agent != "claude" or not sid:
         return ""
@@ -5333,9 +5368,44 @@ def _provenance(event: str, agent: str, payload: dict) -> str:
     pid = rec.get("pid")
     if not isinstance(pid, int) or isinstance(pid, bool) or pid in {p for p, _ in lineage}:
         return ""
-    if approvals.pid_alive(pid, rec.get("pid_start")) is True:
+    if _runs_as_recorded(rec):
         return f"it does not run below its session's agent process {pid}"
     return ""
+
+
+def _agent_above(lineage) -> bool:
+    """Does an agent process run above this hook: one of its parents in `lineage` (core.lineage) is an agent's real
+    executable (core.agent_executable: neither a command line nor a link proves one), or the developer runs the hook
+    at a terminal of their own (core.set_by_developer)? A process that left its tool call (backgrounded, its shell
+    gone, or forked twice) runs below launchd instead."""
+    if any(core.agent_executable(pid) for pid, _ in lineage[1:]):
+        return True
+    return core.set_by_developer()
+
+
+def _runs_as_recorded(rec: dict) -> bool:
+    """Does the process a session record names still run, the very one it recorded: the kernel's start time
+    (pid_started) when the record keeps one, else the `ps` start time it recorded (pid_start), read with the system's
+    own time zone and locale so a caller's TZ cannot change it."""
+    pid = rec.get("pid")
+    info = core.proc_info(pid)
+    if info is None:
+        return False
+    if isinstance(rec.get("pid_started"), (int, float)) and not isinstance(rec.get("pid_started"), bool):
+        return abs(info[1] - float(rec["pid_started"])) < START_SLACK_S
+    if not rec.get("pid_start"):
+        return True
+    env = {k: v for k, v in os.environ.items() if k != "TZ"}
+    try:
+        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=2,
+                             env=dict(env, LC_ALL="C")).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
+    now = " ".join(out.split())
+    return not now or now == " ".join(str(rec["pid_start"]).split())
+
+
+START_SLACK_S = 0.01  # seconds two readings of one process's kernel start time may differ by (rounding)
 
 
 def _refuse_provenance(event: str, agent: str, payload: dict, why: str):

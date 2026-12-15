@@ -748,6 +748,28 @@ def proc_args(pid):
     return (exe_path(pid), argv) if argv else None
 
 
+_CS_DARWIN_USER_TEMP_DIR = 65537  # confstr's name for the account's temporary folder (<unistd.h>)
+
+
+def user_temp_dir() -> str:
+    """The temporary folder the system gives this account, links resolved: on macOS confstr(_CS_DARWIN_USER_TEMP_DIR)
+    (/var/folders/…/T/), which no environment variable changes (TMPDIR only usually names the same folder). "" where
+    the system names none (Linux) or the call fails."""
+    if sys.platform != "darwin":
+        return ""
+    try:
+        import ctypes
+        libc = user_temp_dir.libc = getattr(user_temp_dir, "libc", None) or ctypes.CDLL("/usr/lib/libc.dylib")
+        buf = ctypes.create_string_buffer(1024)
+        n = libc.confstr(ctypes.c_int(_CS_DARWIN_USER_TEMP_DIR), buf, ctypes.c_size_t(len(buf)))
+    except (OSError, AttributeError):
+        return ""
+    if not 0 < n <= len(buf):
+        return ""
+    path = buf.value.decode("utf-8", "surrogateescape")
+    return os.path.realpath(path) if os.path.isabs(path) and os.path.isdir(path) else ""
+
+
 def proc_info(pid):
     """(parent pid, start time in seconds with microseconds) of process `pid`, from the kernel: proc_pidinfo on macOS,
     /proc on Linux. None when it has exited or the system does not say."""
@@ -827,14 +849,15 @@ def agent_process(args: str, pid=None):
     when devkit cannot tell.
 
     With the process's `pid`, the program is read from the kernel (proc_args, exe_path) when the command line is that
-    process's (it starts with the kernel's argv[0]): the path it was started from and its real executable, each read
-    whole, so a path with spaces in it (Claude Desktop runs Claude Code from …/Library/Application Support/Claude/…/
-    claude.app/Contents/MacOS/claude) and the helpers in its bundle (…/Claude Helper.app/Contents/MacOS/Claude Helper)
-    are judged by their own name, an agent whose file an update deleted is still one (the start path outlives it),
-    and a process that only names itself an agent (`exec -a claude`: argv[0]) is not. Otherwise the line's first word
-    decides; nothing is ever tried on disk. None: a pid whose line starts with an absolute path, which may have spaces
-    in it, that the kernel did not confirm (it exited, a sandbox denies the read, or the pid is another process now):
-    a caller that must not miss an agent counts it as one, one that trusts an agent never does (is_agent_process)."""
+    process's (it starts with the kernel's argv[0]): its real executable, links resolved and read whole, decides, so a
+    path with spaces in it (Claude Desktop runs Claude Code from …/Library/Application Support/Claude/…/claude.app/
+    Contents/MacOS/claude) and the helpers in its bundle (…/Claude Helper.app/Contents/MacOS/Claude Helper) are judged
+    by their own name, and a process that only names itself an agent (`exec -a claude`: argv[0]) or starts from a
+    link named after one is not. The path it started from proves nothing alone: when the kernel keeps no executable
+    path (an update deleted the file), an agent-named start path is unknown. Otherwise the line's first word decides;
+    nothing is ever tried on disk. None: a pid whose line starts with an absolute path, which may have spaces in it,
+    that the kernel did not confirm (it exited, a sandbox denies the read, or the pid is another process now): a
+    caller that must not miss an agent counts it as one, one that trusts an agent never does (is_agent_process)."""
     words = (args or "").split()
     if not words:
         return False
@@ -842,11 +865,27 @@ def agent_process(args: str, pid=None):
     kernel = proc_args(pid) if pid is not None else None
     if kernel and kernel[1] and kernel[1][0] and line.startswith(kernel[1][0]):
         path, argv = kernel
-        programs = [p for p in (path, exe_path(pid)) if p]
-        return any(_is_agent_program(p) for p in programs) or any(_node_agent(p, argv[1:3]) for p in programs)
+        exe = exe_path(pid)
+        if exe:
+            return _is_agent_program(exe) or _node_agent(exe, argv[1:3])
+        return None if _is_agent_program(path) or _node_agent(path, argv[1:3]) else False
     if _is_agent_program(words[0]) or _node_agent(words[0], words[1:3]):
         return True
     return None if pid is not None and words[0].startswith("/") else False
+
+
+def agent_executable(pid) -> bool:
+    """Is process `pid` an agent by the kernel's facts alone: its real executable (exe_path, links resolved) is an
+    agent's program, or node running an agent's script (its first arguments, from proc_args)? Never its command line,
+    which the process sets itself, nor the path it was started from, which may be a link. False when the kernel keeps
+    no executable path for it (it exited, or its file was deleted)."""
+    exe = exe_path(pid)
+    if not exe:
+        return False
+    if _is_agent_program(exe):
+        return True
+    kernel = proc_args(pid)
+    return bool(kernel) and _node_agent(exe, kernel[1][1:3])
 
 
 def is_agent_process(args: str, pid=None) -> bool:

@@ -62,9 +62,12 @@ class SettleOnlyByTheDeveloperTests(PeerHookCase):
     def test_nested_session_prompt_settles_nothing(self):
         eid = self.escalation()
         self.session("claude", NESTED, pid=99500, surface="VS Code")  # the entrypoint it inherited from its parent
-        # its process runs under Claude A's, and it starts its own prompt hook (which claims its process again)
+        # its process runs under Claude A's, and it starts its own prompt hook (which claims its process again); the
+        # made-up processes are no application, whatever real process holds their pids on this Mac now
+        real_exe = pg._exe_path
         with mock.patch.object(pg, "_ancestor_pids", lambda: [99500, 99101, 1]), \
-                mock.patch.object(pg, "agent_pid", lambda procs=None: 99500):
+                mock.patch.object(pg, "agent_pid", lambda procs=None: 99500), \
+                mock.patch.object(pg, "_exe_path", lambda pid: "" if pid in (99500, 99101) else real_exe(pid)):
             self.prompt("claude", NESTED, f"settle {eid}: A")
         self.assertEqual([e["id"] for e in peers.escalations("open")], [eid])
         self.assertEqual(peers.escalations("settled"), [])

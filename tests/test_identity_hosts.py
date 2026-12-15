@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 
 from devkit import approvals, core  # noqa: E402
 from devkit import progress as pg  # noqa: E402
+from _hermetic import agent_program  # noqa: E402
 from test_acceptance_crew_sessions import S1, Crew, Host, Session  # noqa: E402
 from test_pre_tool_hook import TANK as TANK_ID, PreToolCase  # noqa: E402
 
@@ -44,13 +45,6 @@ HELPER = Path("Applications", "Claude.app", "Contents", "Frameworks", "Claude He
 MEMBER = "a5f247ce6e1693117"  # a crew member's agent id, as Claude Code gives it
 
 
-def agent_link(path: Path, target="/bin/bash") -> Path:
-    # a program at `path` (a link to a shell): started from it, the kernel records `path` as where it started from
-    path.parent.mkdir(parents=True, exist_ok=True)
-    os.symlink(target, path)
-    return path
-
-
 def plant_first_word(path: Path):
     # an empty file where the program path's first word, read alone, would be (…/Library/Application)
     first = Path(str(path).split(" ", 1)[0])
@@ -61,7 +55,7 @@ def plant_first_word(path: Path):
 def started(test, argv, executable_=None) -> int:
     # a process whose argument list, argv[0] included, is `argv`, started from `executable_` (default argv[0], which
     # sh replaces itself with: tests/_sandbox.py refuses a program named after an agent that this process starts from
-    # outside the temporary folders, a link to a shell included); ended with the test
+    # outside the temporary folders through a link); ended with the test
     if executable_ is None:
         argv = ["/bin/sh", "-c", 'exec "$0" "$@"', *argv]
     p = subprocess.Popen(argv, executable=executable_, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -91,30 +85,43 @@ class AgentProgramTests(unittest.TestCase):
         for program in (self.root / DESKTOP, self.root / "Ana Maria" / ".local" / "share" / "claude" / "versions" /
                         "2.1.346"):
             with self.subTest(program=str(program)[len(str(self.root)):]):
-                agent_link(program)
+                agent_program(program)
                 plant_first_word(program)
                 pid = started(self, [str(program), "-c", "sleep 30; :", *DESKTOP_ARGS.split()])
                 self.assertTrue(core.is_agent_process(line_of(pid), pid))
 
-    # a process that only calls itself claude (`exec -a claude`, argv[0]) is no agent: the kernel's record of the
-    # path it started from and its executable say what it runs
+    # a process that only calls itself claude (`exec -a claude`, argv[0]) is no agent: the kernel's executable path
+    # says what it runs
     def test_a_process_named_claude_by_its_argv0_alone_is_no_agent(self):
         for argv0 in ("claude", str(self.root / DESKTOP)):
             with self.subTest(argv0=argv0[-30:]):
                 pid = started(self, [argv0, "-c", "sleep 30; :"], "/bin/bash")
                 self.assertFalse(core.is_agent_process(line_of(pid), pid))
 
+    # a process started from a link named claude is no agent either: the link names the path it started from, and
+    # its executable, the one the link points at, is a shell
+    def test_a_process_started_from_a_link_named_claude_is_no_agent(self):
+        for name in ("claude", "codex"):
+            with self.subTest(name=name):
+                link = self.root / "links" / name
+                link.parent.mkdir(exist_ok=True)
+                os.symlink("/bin/bash", link)
+                pid = started(self, [str(link), "-c", "sleep 30; :"])
+                self.assertFalse(core.is_agent_process(line_of(pid), pid))
+
     # Claude Desktop's helper processes are no agents, though the first word of their path ends in Claude
     def test_claude_desktops_helper_processes_are_no_agents(self):
         for program in (HELPER, Path(str(HELPER).replace("Claude Helper", "Claude Helper (Plugin)"))):
             with self.subTest(program=program.name):
-                pid = started(self, [str(agent_link(self.root / program)), "-c", "sleep 30; :",
+                pid = started(self, [str(agent_program(self.root / program)), "-c", "sleep 30; :",
                                      "--type=gpu-process"])
                 self.assertFalse(core.is_agent_process(line_of(pid), pid))
 
-    # an agent whose program file was deleted or replaced while it runs (an update) is still an agent
+    # an agent whose program file was deleted while it runs (an update) is one devkit cannot tell: the kernel keeps
+    # no executable path for it, and the path it started from proves nothing alone; a caller that must not miss an
+    # agent counts it (core.agent_process None), one that trusts an agent never does
     @unittest.skipUnless(shutil.which("cc"), "needs a C compiler for a program of its own")
-    def test_an_agent_whose_program_file_was_deleted_is_still_an_agent(self):
+    def test_an_agent_whose_program_file_was_deleted_is_unknown(self):
         source = self.root / "sleeper.c"
         source.write_text('#include <unistd.h>\nint main(void) { write(1, "r", 1); sleep(30); return 0; }\n')
         program = self.root / "App Support" / "claude.app" / "Contents" / "MacOS" / "claude"
@@ -126,7 +133,8 @@ class AgentProgramTests(unittest.TestCase):
         pid = p.pid
         program.unlink()
         line = line_of(pid)
-        self.assertTrue(core.is_agent_process(line, pid), (line, core.proc_args(pid), core.exe_path(pid)))
+        self.assertIsNone(core.agent_process(line, pid), (line, core.proc_args(pid), core.exe_path(pid)))
+        self.assertFalse(core.is_agent_process(line, pid))
 
     # a process devkit cannot read from the kernel, whose program path may have spaces, is unknown: never an agent
     # for a call's identity, and one a nested session's check counts (core.agent_process None); a command line read
@@ -145,7 +153,7 @@ class AgentProgramTests(unittest.TestCase):
 class DesktopCodeTabTests(Crew):
     # A Claude Desktop Code-tab conversation: Claude Code runs from the app's own copy, whose path has a space
     def desktop(self, sid=S1) -> Session:
-        program = agent_link(self.home / DESKTOP)
+        program = agent_program(self.home / DESKTOP)
         self.hosts["desktop"] = Host(self, str(program), self.env)
         s = Session(self, self.hosts["desktop"], "claude", sid, self.api)
         s.start()
@@ -233,16 +241,39 @@ class DesktopCodeTabTests(Crew):
                 self.assertEqual(json.loads(record.read_text()).get("pid"), self.hosts["desktop"].proc.pid)
                 self.assertTrue(self.reads_nested(self.nested_claude(s, exec_=True)))
 
-    # a record names its process by pid and start time: one whose start time is another process's (an ended session
-    # whose pid the Code tab's Claude Code took) makes no session below it nested, while the right one does
+    # a record names its process by pid and the kernel's start time: one whose start is another process's (an ended
+    # session whose pid the Code tab's Claude Code took) makes no session below it nested, while the right one does,
+    # whatever time zone the process that asks runs in (`ps` prints start times in the caller's TZ); a record that
+    # keeps no kernel start time cannot tell another process from its own, so it counts
     def test_a_record_whose_process_started_at_another_time_is_no_parent(self):
+        import time as clock
         s = self.desktop()
         child = self.nested_claude(s)
         record = self.state / "sessions" / f"claude-{s.sid}.json"
         doc = json.loads(record.read_text())
-        self.assertTrue(self.reads_nested(child))
-        record.write_text(json.dumps(dict(doc, pid_start="Thu Jan  1 00:00:00 2026")))
+        for zone in ("Asia/Tokyo", "UTC"):
+            with self.subTest(zone=zone), mock.patch.dict(os.environ, {"TZ": zone}):
+                clock.tzset()
+                self.assertTrue(self.reads_nested(child))
+        clock.tzset()
+        self.assertIsInstance(doc.get("pid_started"), float)
+        record.write_text(json.dumps(dict(doc, pid_started=doc["pid_started"] - 3600)))
         self.assertFalse(self.reads_nested(child))
+        legacy = {k: v for k, v in doc.items() if k != "pid_started"}
+        record.write_text(json.dumps(dict(legacy, pid_start="Thu Jan  1 00:00:00 2026")))
+        self.assertTrue(self.reads_nested(child))
+
+    # a hook that runs outside the session's agent process, with a time zone of its own, still reads as not below
+    # it: the start time it compares is the kernel's, never a time string `ps` prints in the caller's zone
+    def test_a_hook_outside_the_sessions_agent_is_refused_whatever_its_time_zone(self):
+        from test_acceptance_crew_sessions import HOOK_BOOT
+        s = self.desktop()
+        payload = s.payload("UserPromptSubmit", prompt="Go on", prompt_id="tz-forged")
+        r = subprocess.run([sys.executable, "-I", "-S", "-c", HOOK_BOOT, str(ROOT / "lib"), "prompt", "claude",
+                            str(self.spawns)], input=json.dumps(payload), capture_output=True, text=True,
+                           env=dict(self.env, TZ="Pacific/Kiritimati"), cwd=str(s.repo), timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+        self.assertEqual([a.get("ref", {}).get("session") for a in self.audit("caller.hook-refused")], [s.sid])
 
     # a record another session id superseded (a compaction, or a process of the developer's that forged a session
     # start) takes its process back at the main session's next prompt or shell call: only the live conversation makes

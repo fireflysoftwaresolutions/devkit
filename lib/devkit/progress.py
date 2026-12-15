@@ -303,8 +303,9 @@ def _parents_of(pid: int):
 def nested(sess: dict) -> bool:
     """Does this session's agent process run below another agent session's process? Then another session started it
     (`claude -p`, `codex exec`, or any entrypoint set on a command line), whatever surface it recorded, and its
-    prompts are that session's text. A parent counts when another session's record holds its pid, the record's
-    process start time is that parent's (or either cannot be read), and it is an agent process or devkit cannot tell
+    prompts are that session's text. A parent counts when another session's record holds its pid, the kernel's start
+    time the record keeps is that parent's (or the record keeps none, or it cannot be read), and it is an agent
+    process or devkit cannot tell
     (core.agent_process, read from the kernel: a file planted where a path's first word would be changes nothing),
     or devkit could not read its command line: a pid an ended session left behind that now names a shell or a
     terminal is no session, and neither is a process that took an ended session's pid. Codex threads of one process
@@ -324,11 +325,12 @@ def nested(sess: dict) -> bool:
     for f in SESSIONS.glob("*.json") if SESSIONS.exists() else []:
         s = core.read_json(f, {}) or {}
         if isinstance(s, dict) and s.get("pid") in cands and (s.get("agent"), s.get("session")) != me:
-            if s.get("pid_start"):  # a parent is a running process: only its start time can say it is another one
-                from . import approvals
-                now = approvals.pid_start(s["pid"])
-                if now and now != " ".join(str(s["pid_start"]).split()):
-                    continue
+            # a parent is a running process: only the kernel's start time the record keeps can say it is another one
+            # (`ps` prints start times in the caller's time zone, which the caller sets); without one it counts
+            started = s.get("pid_started")
+            info = core.proc_info(s["pid"]) if isinstance(started, (int, float)) else None
+            if info is not None and abs(info[1] - float(started)) >= 0.01:
+                continue
             return True
     return False
 
