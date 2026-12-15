@@ -751,12 +751,18 @@ def proc_args(pid):
 _CS_DARWIN_USER_TEMP_DIR = 65537  # confstr's name for the account's temporary folder (<unistd.h>)
 
 
+_DIRHELPER_SUFFIX = "DIRHELPER_USER_DIR_SUFFIX"  # confstr adds it to the folder it names, and makes that folder
+_USER_TEMP = re.compile(r"/private/var/folders/[^/]+/[^/]+/T")  # the account's temporary folder, links resolved
+
+
 def user_temp_dir() -> str:
     """The temporary folder the system gives this account, links resolved: on macOS confstr(_CS_DARWIN_USER_TEMP_DIR)
-    (/var/folders/…/T/), which no environment variable changes (TMPDIR only usually names the same folder). "" where
-    the system names none (Linux) or the call fails."""
+    (/private/var/folders/<x>/<y>/T), which no environment variable changes: TMPDIR only usually names the same
+    folder, and DIRHELPER_USER_DIR_SUFFIX, which confstr would add to it, is out of the environment during the call
+    and back after it. "" where the system names none (Linux), the call fails, or its answer is not such a folder."""
     if sys.platform != "darwin":
         return ""
+    suffix = os.environ.pop(_DIRHELPER_SUFFIX, None)
     try:
         import ctypes
         libc = user_temp_dir.libc = getattr(user_temp_dir, "libc", None) or ctypes.CDLL("/usr/lib/libc.dylib")
@@ -764,10 +770,17 @@ def user_temp_dir() -> str:
         n = libc.confstr(ctypes.c_int(_CS_DARWIN_USER_TEMP_DIR), buf, ctypes.c_size_t(len(buf)))
     except (OSError, AttributeError):
         return ""
+    finally:
+        if suffix is not None:
+            os.environ[_DIRHELPER_SUFFIX] = suffix
     if not 0 < n <= len(buf):
         return ""
     path = buf.value.decode("utf-8", "surrogateescape")
-    return os.path.realpath(path) if os.path.isabs(path) and os.path.isdir(path) else ""
+    real = os.path.realpath(path) if os.path.isabs(path) else ""
+    return real if _USER_TEMP.fullmatch(real) and os.path.isdir(real) else ""
+
+
+START_SLACK_S = 0.01  # seconds two readings of one process's kernel start time (proc_info) may differ by (rounding)
 
 
 def proc_info(pid):

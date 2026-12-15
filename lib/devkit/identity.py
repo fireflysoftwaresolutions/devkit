@@ -1128,11 +1128,59 @@ def pin_dir():
     the pins the PreToolUse hook wrote. Where the system names no such folder: devkit's state folder, resolved."""
     from pathlib import Path
     from . import core, progress
-    state = os.path.realpath(str(core.STATE))
     base = core.user_temp_dir()
     if not base:
         return Path(os.path.realpath(str(progress.CALLS))) / ".pins"
-    return Path(base) / f"devkit-calls-{os.getuid()}-{hashlib.sha256(state.encode()).hexdigest()[:8]}"
+    return Path(base) / _pin_folder_name(os.path.realpath(str(core.STATE)))
+
+
+PIN_STATE = ".state"  # in each pin folder: the real path of the devkit state folder whose calls it pins
+
+
+def _pin_folder_name(state: str) -> str:
+    return f"devkit-calls-{os.getuid()}-{hashlib.sha256(state.encode()).hexdigest()[:8]}"
+
+
+def _mark_pin_folder(folder):
+    """Write `folder`'s PIN_STATE marker, the real path of devkit's state folder, when it has none (never through a
+    link planted there): what tells a pin folder whose state folder is gone (stale_pin_folders) from a live one."""
+    from . import core
+    try:
+        fd = os.open(os.path.join(str(folder), PIN_STATE), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except OSError:  # there already, or the folder refuses it: the pins work without it
+        return
+    with os.fdopen(fd, "w") as f:
+        f.write(os.path.realpath(str(core.STATE)) + "\n")
+
+
+def stale_pin_folders(base=None) -> list:
+    """The pin folders in `base` (default this account's temporary folder, core.user_temp_dir) whose devkit state
+    folder is gone, such as a test's home that was removed: the folder's marker (PIN_STATE) names its state folder,
+    the folder's own name is that path's hash, and nothing is at that path any more. A folder without a marker, or
+    whose marker does not match its name, is never listed, nor is one whose state folder is there (a live session's,
+    or a test's that still runs)."""
+    from pathlib import Path
+    from . import core
+    base = str(base or core.user_temp_dir() or "")
+    prefix = f"devkit-calls-{os.getuid()}-"
+    try:
+        entries = sorted((e for e in os.scandir(base) if e.name.startswith(prefix)), key=lambda e: e.name) \
+            if base else []
+    except OSError:
+        return []
+    out = []
+    for e in entries:
+        try:
+            if not e.is_dir(follow_symlinks=False):
+                continue
+            fd = os.open(os.path.join(e.path, PIN_STATE), os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd) as f:
+                state = f.read(4096).strip()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if os.path.isabs(state) and _pin_folder_name(state) == e.name and not os.path.lexists(state):
+            out.append(Path(e.path))
+    return out
 
 
 def pin_path(sid: str, tid: str):
@@ -1161,6 +1209,7 @@ def make_pin_folder(sid: str):
             os.fchmod(fd, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions (0700 is owner-only: this tightens the folder)
         finally:
             os.close(fd)
+    _mark_pin_folder(folder.parent)
     return folder
 
 
@@ -1202,15 +1251,41 @@ def _children(parents) -> list:
 
 
 def _read_pin(path):
-    """The pid a pin names; None when there is no pin; -1 when it holds anything but digits."""
+    """The pid a pin names; None when there is no pin; -1 when it holds anything but digits, bytes that are no text
+    included (read as bytes, never decoded in a way that fails)."""
+    text = _pin_text(path)
+    if text is None:
+        return None
+    return int(text) if text and _PIN_TEXT.fullmatch(text) else -1
+
+
+def _pin_text(path):
+    """A pin's first bytes as ASCII text, "" when they are no ASCII text or cannot be read, None when there is no pin."""
     try:
-        with open(path) as fh:
-            text = fh.read(32)
+        with open(path, "rb") as fh:
+            raw = fh.read(32)
     except FileNotFoundError:
         return None
     except OSError:
-        return -1
-    return int(text) if _PIN_TEXT.fullmatch(text) else -1
+        return ""
+    try:
+        return raw.decode("ascii")
+    except UnicodeDecodeError:
+        return ""
+
+
+def _pin_is_no_text(path) -> bool:
+    """Does the pin hold bytes that are no ASCII text? No shell's write makes one (the stamp writes digits): its
+    provenance cannot be checked."""
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(32)
+        raw.decode("ascii")
+    except UnicodeDecodeError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 # The pinned process writes its pin (the shell, as the stamp's first action, once its snapshot or login profile ran)
@@ -1256,7 +1331,8 @@ def in_tool_call(lineage: list) -> str:
     (the stamp's first action writes the shell's $$), and `exec` keeps that pid, so a `dev hook` that a call runs, or
     that a call's shell replaces itself with, has the pinned process among its own. -> the call's pin file name, ""
     when none holds one of them. Pins whose process is gone go once they are PIN_GONE_S old; more than _PINS_MAX pin
-    files read as inside a call."""
+    files, and a pin younger than that which holds bytes that are no text (its provenance cannot be checked), read as
+    inside a call."""
     want = {pid: start for pid, start in lineage}
     base, seen = pin_dir(), 0
     try:
@@ -1280,8 +1356,11 @@ def in_tool_call(lineage: list) -> str:
                 try:
                     if now - os.lstat(e.path).st_mtime > PIN_GONE_S:
                         os.unlink(e.path)
+                        continue
                 except OSError:
-                    pass
+                    continue
+            if named == -1 and _pin_is_no_text(e.path):
+                return f"{e.name}, a pin that is no text"
     return ""
 
 

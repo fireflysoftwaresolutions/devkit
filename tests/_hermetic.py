@@ -650,6 +650,21 @@ def home_base() -> str:
 def _cleanup(root: str, owner: int):
     if os.getpid() == owner:
         shutil.rmtree(root, ignore_errors=True)
+        drop_pin_folders()
+
+
+def drop_pin_folders(base=None) -> list:
+    """Remove the call-pin folders in the account's temporary folder (`base`, default the real one) whose devkit state
+    folder is gone: the run's homes and the tests' own, once removed (devkit.identity.stale_pin_folders). A folder
+    whose state folder is there, a live session's or another run's, stays. -> the folders removed."""
+    try:
+        from devkit import identity
+    except ImportError:
+        return []
+    gone = identity.stale_pin_folders(base)
+    for folder in gone:
+        shutil.rmtree(folder, ignore_errors=True)
+    return gone
 
 
 def _record_real(home: str, homes: set):
@@ -723,7 +738,9 @@ def agent_program(path) -> Path:
     neither argv[0] nor a link proves an agent). A test starts a hook below one when the hook must run below an agent
     (devkit.hooks._agent_above), as a host starts it: `[agent, "-c", '"$@"; exit $?', name, hook...]` keeps bash the
     hook's parent. macOS kills a copy of a system binary, so on macOS the copy is re-signed ad hoc, once per test run,
-    and each name gets a copy of that signed file."""
+    and each name gets a copy of that signed file, made with its mode beside the template and moved into place whole:
+    macOS refuses changes inside an app bundle once a program in it has run, so nothing but that rename happens at
+    `path`, and a test gives each such program a bundle of its own."""
     path = Path(path)
     if os.path.lexists(path):
         return path
@@ -744,9 +761,9 @@ def agent_program(path) -> Path:
                 raise RuntimeError(f"codesign could not sign the stand-in agent's copy of /bin/bash: {r.stderr[-500:]}")
         os.replace(tmp, template)  # whole or not at all, for test processes that share the run's root
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    shutil.copyfile(template, tmp)
-    tmp.chmod(0o755)
+    fd, tmp = tempfile.mkstemp(dir=str(template.parent), prefix="copy.")
+    os.close(fd)
+    shutil.copy2(str(template), tmp)  # the template's bytes and its mode, 0755
     os.replace(tmp, path)
     return path
 

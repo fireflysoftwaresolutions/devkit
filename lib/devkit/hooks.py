@@ -5406,7 +5406,7 @@ def _runs_as_recorded(rec: dict) -> bool:
     if info is None:
         return False
     if isinstance(rec.get("pid_started"), (int, float)) and not isinstance(rec.get("pid_started"), bool):
-        return abs(info[1] - float(rec["pid_started"])) < START_SLACK_S
+        return abs(info[1] - float(rec["pid_started"])) < core.START_SLACK_S
     if not rec.get("pid_start"):
         return True
     env = {k: v for k, v in os.environ.items() if k != "TZ"}
@@ -5417,9 +5417,6 @@ def _runs_as_recorded(rec: dict) -> bool:
         return True
     now = " ".join(out.split())
     return not now or now == " ".join(str(rec["pid_start"]).split())
-
-
-START_SLACK_S = 0.01  # seconds two readings of one process's kernel start time may differ by (rounding)
 
 
 def _refuse_provenance(event: str, agent: str, payload: dict, why: str):
