@@ -3,12 +3,14 @@
 """Each devkit state folder gets a call-pin folder of its own in the account's temporary folder (identity.pin_dir),
 so every test home makes one there. Each pin folder names the state folder it serves, and the end of a test run
 (tests/_hermetic.py) removes those whose state folder is gone, never one whose state folder is still there (a live
-session's, or another run's). The account's temporary folder is a stand-in here, never the real one.
+session's, or another run's). A pin that holds bytes that are no text cannot be checked, so it reads as inside a call.
+The account's temporary folder and the pin folder are stand-ins here, never the real ones.
 Run: python3 -m unittest tests.test_identity_pin_folders -v (and with /usr/bin/python3, for Python 3.9)"""
 import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -49,6 +51,28 @@ class PinFolderLeakTests(unittest.TestCase):
         shutil.rmtree(root / "home")  # the test ends, and its home with it
         _hermetic.drop_pin_folders(str(account))  # the run ends
         self.assertEqual(sorted(p.name for p in account.iterdir()), sorted([folders["live"].name, edited.name]))
+
+
+class UnreadablePinTests(unittest.TestCase):
+    # a pin whose bytes are no text (a member wrote them over its call's pin) cannot be checked: a hook reads as inside
+    # a tool call, never as outside every one, until the pin is PIN_GONE_S old and goes
+    def test_a_pin_that_is_no_text_reads_as_inside_a_call(self):
+        tmp = tempfile.TemporaryDirectory(dir=_hermetic.home_base())
+        self.addCleanup(tmp.cleanup)
+        pins = Path(os.path.realpath(tmp.name)) / "pins"
+        with mock.patch.object(identity, "pin_dir", lambda: pins):
+            pin = identity.pin_path("s1", "toolu_bytes")
+            identity.make_pin_folder("s1")
+            pin.write_bytes(b"\xff\xfe72001\n")
+            try:
+                why = identity.in_tool_call(core.lineage())
+            except UnicodeDecodeError as e:
+                self.fail(f"in_tool_call raised {e!r}")
+            self.assertIn(pin.name, why)
+            gone = time.time() - identity.PIN_GONE_S - 5
+            os.utime(pin, (gone, gone))
+            self.assertEqual(identity.in_tool_call(core.lineage()), "")
+            self.assertFalse(pin.exists())
 
 
 if __name__ == "__main__":
