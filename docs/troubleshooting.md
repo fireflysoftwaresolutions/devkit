@@ -22,9 +22,11 @@ Claude Desktop, or Codex update, compare your versions with [Where to use devkit
 | `~/.local/state/devkit/status/` | The latest status block per project, stored as one line |
 | `~/.local/state/devkit/sessions/` | Session records (expire after 7 days) |
 | `~/.local/state/devkit/runs/` | `dev progress` runs, one file per session |
+| `~/.local/state/devkit/messaging-v2/settled/` | Crew messages settled for a day (closed, answered, or read by their recipient), moved out of the live run, one folder per run. `dev crew read`, `dev crew inbox --all`, and the dashboard still show them; once the run has ended, `dev gc` removes each file older than 30 days |
+| `devkit-calls-<uid>-<hash>/` in the temporary folder macOS gives your account (`getconf DARWIN_USER_TEMP_DIR`) | The call pins: one folder per session, one file per open shell call, which holds the process ID of the call's shell. No environment variable moves this folder. A hook removes a pin whose process is gone once it is 10 minutes old |
 | `~/.local/state/devkit/timing/` | Turns, slow commands, subagents, and finished runs, one file per month (`dev time`) |
 | `~/.local/state/devkit/timing/hooks/` | How long each hook run took, with its session and what its time budget skipped, one file per day, kept 92 days (`dev time`) |
-| `~/.local/state/devkit/binds/` | Crew members' bindings that a busy hook dropped, one folder per session, until the session's next hook makes them (at most a day) |
+| `~/.local/state/devkit/binds/` | Crew members' bindings that a busy hook dropped, one folder per session, until the session's next hook makes them (at most a day). A file there that does not parse, or a link, is renamed `<name>.unreadable` and kept for you to look at: devkit never reads it again and never removes it |
 | `~/.local/state/devkit/trash.jsonl` | Every `dev rm` (and replaced file of `dev mv` and `dev cp`): what went to the Trash, from where, and why |
 | `~/.local/state/devkit/cache/ci/` | Recent CI/CD runs and typical durations for `dev ci status` |
 | `~/.local/state/devkit/backups/` | Copies of every file devkit rewrote |
@@ -433,6 +435,28 @@ the records ([The audit trail › Caller identity records](audit.md#caller-ident
 bypass mode, or with a Codex approval policy other than `never`, a call of one plain `dev` command in sh, bash, or zsh
 goes out as written and its own shell names its caller ([The crew › Who is calling](crew.md#who-is-calling)): do not add an allow rule for
 `export` to get a token on every call, since it would allow any command that starts with an export.
+
+### Progress and gates stop after an agent update
+
+When Claude Code, Claude Desktop, or Codex updates itself while a session runs, that session can stop working with
+devkit: its `dev progress` and `dev crew` changes are refused, crew messages stop arriving, and the end-of-turn
+checks and crew gates no longer run. The update deleted the program file of the agent that still runs the session,
+and macOS keeps no executable path for a process whose file is gone. devkit then cannot confirm that the session's
+hooks run below an agent, so each of them acts as no session, and it refuses rather than guess.
+
+| What you see | Fix |
+| --- | --- |
+| `hooks.log` lines such as `<event> <agent>: acts as no session: no agent process runs above it: a host starts its hooks below its agent`, each with a `caller.hook-refused` record in the audit trail | Restart the session. A new session runs the updated program, and its hooks work again |
+
+To check for these lines:
+
+```bash
+grep "acts as no session" ~/.local/state/devkit/logs/hooks.log | tail -5
+dev audit --action caller.hook-refused
+```
+
+A line with another reason, such as `it runs inside a tool call`, means a tool call ran a devkit hook itself, which
+an agent never does: see [The audit trail › Caller identity records](audit.md#caller-identity-records).
 
 ### A hook skipped work or ran out of time
 

@@ -328,9 +328,10 @@ record.
 ### The hook time budget
 
 Claude Code and Codex stop a hook that runs past the time limit in its settings (the Claude Code and Codex columns of
-the hooks table), and what the hook was doing for that event is lost. Every hook run therefore has a time budget: its limit
-less 2 seconds, or less a fifth of a limit under 10 seconds, which leaves time for Python to start and for the hook's
-output. A 10-second hook has 8 seconds. Inside the budget:
+the hooks table), and what the hook was doing for that event is lost. Every hook run therefore has a time budget: the
+limit that its own agent gives the event in the settings devkit writes, less 2 seconds, or less a fifth of a limit
+under 10 seconds, which leaves time for Python to start and for the hook's output. A 10-second hook has 8 seconds, and
+Codex's SessionEnd hook, whose limit is 3 seconds, has 2.4 seconds, not the 8 of Claude Code's. Inside the budget:
 
 - **What keeps devkit correct runs first**, with whatever time is left: a call's identity and call token, the route
   of a member's call to its lane, a member's binding to its step, and every check that sends a turn or a report back.
@@ -340,10 +341,17 @@ output. A 10-second hook has 8 seconds. Inside the budget:
   busy, it may wait for most of the budget, before any bookkeeping, and keeps a quarter of it for the work that must
   run after it. A binding that still cannot be made is recorded (`crew.bind-dropped` in the audit trail, and a file
   in `~/.local/state/devkit/binds/`), and the session's next hook makes it, also when the member has already
-  stopped. A dropped binding older than a day is let go.
+  stopped. A dropped binding older than a day is let go. A file there that does not parse, or a link, is renamed
+  `<name>.unreadable`, and devkit never reads it again or removes it; when the binds folder is itself a link, devkit
+  leaves it alone.
 - **Bookkeeping gives way.** Work that the next hook does again (reconciling the main session's calls, continuity,
   the shell prompt's facts, the status block's record, message delivery, and the scratch-folder checks) starts only
   while more than half of the budget is left. What a run skipped is written once to `hooks.log`.
+- **A large run costs little to read.** A hook process reads a run once while the run is unchanged, however many of
+  its parts need it. A run file that no one wrote for 12 hours is not parsed to learn that it is idle (24 hours for
+  the check that finds a member's stop under a new session ID). Messages settled for a day leave the live run for its
+  settled archive (see [The crew › Messages](crew.md#messages)). devkit's own private state records are read without
+  the JSON nesting check that files from teammates and other programs still get.
 
 `dev time` shows each hook event's runs, median, P95 (the time 95 percent of runs stay under), and longest run beside its limit (see
 [Progress and communication › Where the time goes](progress-and-communication.md#where-the-time-goes-dev-time)). A run

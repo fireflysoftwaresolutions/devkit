@@ -83,11 +83,11 @@ profile's own containers, images, and volumes, not free space. `dev du` lists ea
 `default` as a `check first` plan item with the command to delete it, which you run yourself:
 
 ```text
-  2  38.7 GB  Colima profile koinon-link-a57a, stopped                              check first
+  2  38.7 GB  Colima profile acme-widget-a57a, stopped                              check first
               Deleting it removes its virtual machine and every container, image and volume in it,
-              for good. To look first: colima start -p koinon-link-a57a, then docker --context
-              colima-koinon-link-a57a ps -a and docker --context colima-koinon-link-a57a volume ls.
-              colima delete -p koinon-link-a57a --data   (run it yourself; dev free never does)
+              for good. To look first: colima start -p acme-widget-a57a, then docker --context
+              colima-acme-widget-a57a ps -a and docker --context colima-acme-widget-a57a volume ls.
+              colima delete -p acme-widget-a57a --data   (run it yourself; dev free never does)
 ```
 
 The `default` profile is never offered for deletion, and `dev free` never deletes a profile. The Colima section of

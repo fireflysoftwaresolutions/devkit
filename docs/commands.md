@@ -1857,9 +1857,9 @@ own files and starts no process, so agents may run it.
 ```text
 $ dev ext ls --agent claude
 NAME             KIND    SOURCE                   PIN                       STATE      ON   LICENSE     LAYER
-superpowers      plugin  claude-plugins-official  ⚠ observed 7.0.0 bb92a77  installed  yes  MIT         team
+superpowers      plugin  claude-plugins-official  ⚠ observed 7.0.2 22f0b46  installed  yes  MIT         team
+chrome-devtools  mcp     npm chrome-devtools-mcp  version 1.16.0            added      yes  Apache-2.0  team
 impeccable       skill   pbakaus/impeccable       sha f62fb698              linked     yes  Apache-2.0  team
-chrome-devtools  mcp     npm chrome-devtools-mcp  version 1.12.0            added      yes  Apache-2.0  team
 ```
 
 | Column | Meaning |

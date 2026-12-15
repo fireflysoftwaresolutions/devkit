@@ -203,16 +203,23 @@ Out of scope:
   agent sends them, and such a process can always send them something else. A hook that a crew member's tool call
   runs, or that the call's shell replaces itself with, acts as no session (`caller.hook-refused` in the audit trail),
   and so does a hook with no agent among its parent processes (a process that left its tool call), and a Claude Code
-  hook that does not run below its session's agent process. What still gets through:
+  hook that does not run below its session's agent process. These checks fail closed: when an update deletes the
+  program file of an agent that is still running, macOS keeps no executable path for that process, so devkit cannot
+  confirm it as an agent, and that session's hooks act as no session until you restart the session. What still gets
+  through:
   - a call in an asking permission mode (`default`, `acceptEdits`, `plan`), whose command you approve: devkit leaves
     it as the agent wrote it, so its shell writes no pin;
   - a Codex call whose shell is not sh, bash or zsh (fish, nu), or any call of a Codex that asks for approval: it
     carries no pin either;
   - a process detached from its call that clears the agents' variables and runs under a terminal of its own
     (`script`), which devkit's check for the developer's own terminal takes for one;
-  - a program a crew member copies under the name `claude` or `codex` (or starts from a link to a real agent):
-    devkit checks an executable's path and name, not its code signature, so such a process counts as an agent, and a
-    session it starts while detached from every call registers as a session of its own;
+  - a program a crew member copies where devkit takes it for an agent: under the name `claude`, `codex`, `gemini`,
+    or `opencode`, in any letter case; anywhere under a `/claude/versions/` path, whatever its name; or as a script
+    that node runs, named after one of them or in a path that holds an agent's package name (`claude-code`,
+    `@openai/codex`, `@google/gemini-cli`, `opencode-ai`). devkit checks the real executable's path and name, not
+    its code signature, so such a process counts as an agent, and a session it starts while detached from every call
+    registers as a session of its own. A link counts as the program it points to: a link to a real agent runs that
+    agent, and a link named `claude` that points to another program is no agent;
 - what an agent runs with the permissions you gave it: devkit does not limit agents (see
   [devkit is not a security boundary](#devkit-is-not-a-security-boundary)).
 
