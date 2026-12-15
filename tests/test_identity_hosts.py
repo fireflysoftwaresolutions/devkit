@@ -270,16 +270,21 @@ class DesktopCodeTabTests(Crew):
         self.assertTrue(self.reads_nested(child))
 
     # a hook that runs outside the session's agent process, with a time zone of its own, still reads as not below
-    # it: the start time it compares is the kernel's, never a time string `ps` prints in the caller's zone
+    # it: the start time it compares is the kernel's, never a time string `ps` prints in the caller's zone. It runs
+    # below an agent of its own, so that rule, not the one for a hook with no agent above it, is what refuses it
     def test_a_hook_outside_the_sessions_agent_is_refused_whatever_its_time_zone(self):
         from test_acceptance_crew_sessions import HOOK_BOOT
         s = self.desktop()
         payload = s.payload("UserPromptSubmit", prompt="Go on", prompt_id="tz-forged")
-        r = subprocess.run([sys.executable, "-I", "-S", "-c", HOOK_BOOT, str(ROOT / "lib"), "prompt", "claude",
-                            str(self.spawns)], input=json.dumps(payload), capture_output=True, text=True,
+        argv = _hermetic.below_agent("claude", [sys.executable, "-I", "-S", "-c", HOOK_BOOT, ROOT / "lib", "prompt",
+                                                "claude", self.spawns], self.home / "agent-bin")
+        r = subprocess.run(argv, input=json.dumps(payload), capture_output=True, text=True,
                            env=dict(self.env, TZ="Pacific/Kiritimati"), cwd=str(s.repo), timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr[-1500:])
-        self.assertEqual([a.get("ref", {}).get("session") for a in self.audit("caller.hook-refused")], [s.sid])
+        refused = self.audit("caller.hook-refused")
+        self.assertEqual([a.get("ref", {}).get("session") for a in refused], [s.sid])
+        self.assertTrue(refused[0].get("detail", "").startswith("it does not run below its session's agent process"),
+                        refused[0].get("detail"))
 
     # a record another session id superseded (a compaction, or a process of the developer's that forged a session
     # start) takes its process back at the main session's next prompt or shell call: only the live conversation makes
