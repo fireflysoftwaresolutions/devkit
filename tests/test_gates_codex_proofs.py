@@ -39,6 +39,9 @@ STAMPED = {
                             f"DEVKIT_FROM_AGENT={SERAPH} {STEP}",
     "call token, plain": f"DEVKIT_CALL=call_0642.Zt0q-2_mXy9kP4bS7nW1aA DEVKIT_FROM_AGENT={SERAPH} {STEP}",
     "lane, then call token": f"DEVKIT_FROM_AGENT={SERAPH} DEVKIT_CALL=exec-01a1f737-5.iZj-U3exUAJI8QUjgQLDgA {STEP}",
+}
+# the pin's write devkit's hook puts first, with the call token after it or alone
+PINNED = {
     "pin's write, then call token": f" {identity.pin_stamp(identity.pin_path(LEAD, 'call_0642'))}export "
                                     f"DEVKIT_CALL=call_0642.Zt0q-2_mXy9kP4bS7nW1aA; readonly DEVKIT_CALL; "
                                     f"DEVKIT_FROM_AGENT={SERAPH} {STEP}",
@@ -126,8 +129,12 @@ class CodexProofTests(unittest.TestCase):
         self.assertEqual(self.proof_findings(f"PATH=/tmp/elsewhere DEVKIT_FROM_AGENT={SERAPH} {STEP}"),
                          [("proofs", "dev progress step")])
 
+    # only the pin's write devkit itself writes comes off, compared word for word: shell code shaped like it stays
     def test_shell_code_shaped_like_the_pin_stamp_keeps_the_command_from_counting(self):
         self.assertEqual(self.proof_findings(FORGED), [("proofs", "dev progress step")])
+        for form, command in PINNED.items():
+            with self.subTest(form=form):
+                self.assertEqual(self.proof_findings(command), [])
 
 
 if __name__ == "__main__":

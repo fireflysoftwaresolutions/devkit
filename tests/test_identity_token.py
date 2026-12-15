@@ -160,9 +160,6 @@ class StampTests(TokenCase):
         self.assertEqual(new, f" (set -C; printf '%s\\n' \"$$\" > {p}) 2>/dev/null || mv -f {p} {c} 2>/dev/null || "
                               f"(: > {c}) 2>/dev/null; export DEVKIT_CALL={token}; readonly DEVKIT_CALL; git status")
         self.assertEqual(identity.strip_token(new), "git status")
-        self.assertEqual(gates._unstamped(new), "git status")  # a receipt's words
-        self.assertEqual(hooks._without_token(dict(data, tool_input={"command": new}))["tool_input"],
-                         {"command": "git status"})  # the command its PostToolUse reports
         tid, nonce = identity.parse_token(token)
         entry = pg.call_entry(data)
         self.assertEqual(tid, data["tool_use_id"])
@@ -202,7 +199,12 @@ class StampTests(TokenCase):
         self.assertEqual(gates._unstamped(forged), forged)
         self.assertEqual(hooks._without_token(dict(data, tool_input={"command": forged}))["tool_input"],
                          {"command": forged})
-        # with a stamp that is devkit's own but another call's, the call's PostToolUse keeps it too
+        # devkit's own stamp on a call it stamps still comes off, in a receipt's words and in its PostToolUse
+        stamped, _, new = self.hook("git status")
+        self.assertEqual(gates._unstamped(new), "git status")
+        self.assertEqual(hooks._without_token(dict(stamped, tool_input={"command": new}))["tool_input"],
+                         {"command": "git status"})
+        # with a stamp that is devkit's own but another call's, the call's PostToolUse keeps it
         other = f" {identity.pin_stamp(identity.pin_path('s1', 'toolu_other'))}dev sec scan"
         self.assertEqual(hooks._without_token(dict(data, tool_input={"command": other}))["tool_input"],
                          {"command": other})
