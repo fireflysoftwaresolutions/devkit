@@ -9,3 +9,6 @@
   environment variable moves.
 - A shell call that goes out without its call token (its session record was busy) still pins its shell, so a hook it
   runs acts as no session too.
+- Only a real executable named after an agent proves one: a process started from a link named `claude` or `codex`
+  is no agent. An agent whose program file an update deleted while it runs reads as one devkit cannot confirm, so
+  its calls are refused until it restarts.
