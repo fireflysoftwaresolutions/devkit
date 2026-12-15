@@ -55,7 +55,7 @@ def plant_first_word(path: Path):
 def started(test, argv, executable_=None) -> int:
     # a process whose argument list, argv[0] included, is `argv`, started from `executable_` (default argv[0], which
     # sh replaces itself with: tests/_sandbox.py refuses a program named after an agent that this process starts from
-    # outside the temporary folders through a link); ended with the test
+    # outside the temporary folders through a link), once it runs that program; ended with the test
     if executable_ is None:
         argv = ["/bin/sh", "-c", 'exec "$0" "$@"', *argv]
     p = subprocess.Popen(argv, executable=executable_, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -66,6 +66,10 @@ def started(test, argv, executable_=None) -> int:
             p.kill()
         p.wait()
     test.addCleanup(end)
+    if executable_ is None:  # Popen returns once sh runs, before sh replaces itself with the program
+        shell, until = os.path.realpath("/bin/sh"), time.time() + 10
+        while core.exe_path(p.pid) == shell and p.poll() is None and time.time() < until:
+            time.sleep(0.01)
     return p.pid
 
 
@@ -109,11 +113,13 @@ class AgentProgramTests(unittest.TestCase):
                 pid = started(self, [str(link), "-c", "sleep 30; :"])
                 self.assertFalse(core.is_agent_process(line_of(pid), pid))
 
-    # Claude Desktop's helper processes are no agents, though the first word of their path ends in Claude
+    # Claude Desktop's helper processes are no agents, though the first word of their path ends in Claude (each in a
+    # Claude.app of its own: macOS refuses changes inside a bundle once a program in it has run)
     def test_claude_desktops_helper_processes_are_no_agents(self):
         for program in (HELPER, Path(str(HELPER).replace("Claude Helper", "Claude Helper (Plugin)"))):
             with self.subTest(program=program.name):
-                pid = started(self, [str(agent_program(self.root / program)), "-c", "sleep 30; :",
+                root = Path(tempfile.mkdtemp(dir=str(self.root)))
+                pid = started(self, [str(agent_program(root / program)), "-c", "sleep 30; :",
                                      "--type=gpu-process"])
                 self.assertFalse(core.is_agent_process(line_of(pid), pid))
 
