@@ -273,6 +273,31 @@ class RefusedHookTests(unittest.TestCase):
         self.assertNotIn("DEVKIT_SPEAKER", out.getvalue())
         self.assertNotIn("updatedInput", out.getvalue())
 
+    # a hook whose provenance cannot be checked (the check fails on the system's answer) is refused, never let through:
+    # its handler runs as no session, the payload's session gone, and the refusal is audited
+    def test_a_hook_whose_provenance_cannot_be_checked_acts_as_no_session(self):
+        from devkit import audit, hooks
+        seen = []
+        payload = {"session_id": "s-unchecked", "hook_event_name": "UserPromptSubmit", "prompt": "settle E-1: B"}
+
+        def broken(*a):
+            raise OSError("proc_pidinfo failed")
+
+        with mock.patch.object(hooks, "_provenance", broken), \
+                mock.patch.dict(hooks.HANDLERS, {"prompt": lambda agent: seen.append((hooks._NO_SESSION,
+                                                                                       sys.stdin.read()))}), \
+                mock.patch.dict(os.environ), mock.patch("sys.stdin", io.StringIO(json.dumps(payload))), \
+                contextlib.redirect_stdout(io.StringIO()):
+            hooks.run("prompt", "claude")
+        self.assertEqual(len(seen), 1)
+        flag, stdin = seen[0]
+        self.assertTrue(flag)
+        self.assertNotIn("session_id", json.loads(stdin))
+        self.assertEqual(json.loads(stdin)["prompt"], "settle E-1: B")
+        refused = [r for r in audit.records(1, action="caller.hook-refused")
+                   if (r.get("ref") or {}).get("session") == "s-unchecked"]
+        self.assertEqual([r.get("detail") for r in refused], ["provenance could not be checked"])
+
 
 class CallPinLifeTests(unittest.TestCase):
     # The pin a background call's shell wrote stays while that shell runs, after its kept record went: a hook it starts
