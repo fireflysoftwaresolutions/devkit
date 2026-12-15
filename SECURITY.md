@@ -196,8 +196,11 @@ Out of scope:
 - attacks that need an already compromised machine or account;
 - a crew member, or another process of your user, that edits devkit's state files (the call ledger, the session
   records, the audit log, and the call pins in the account's temporary folder, `devkit-calls-<uid>-…`) to act as
-  another caller: deleting, overwriting, emptying or back-dating its own call's pin, or planting thousands of pins
-  (past 5,000, every hook acts as no session until they go) is such an edit;
+  another caller: deleting, overwriting, emptying, back-dating or changing the permissions of its own call's pin, or
+  planting thousands of pins (past 5,000, every hook acts as no session until they go) is such an edit. A member
+  that edits its own pin this way can run `dev hook prompt` by hand as your session, so a forged `settle E-…`
+  settles your escalation: the agent's permission mode and the Git host's required reviews are the controls that
+  hold there;
 - a process of your user that runs outside every agent's tool call and runs one of devkit's hooks by hand
   (`dev hook prompt`, `dev hook session-start`) with a payload it wrote, to act as a session: the hooks read what the
   agent sends them, and such a process can always send them something else. A hook that a crew member's tool call
