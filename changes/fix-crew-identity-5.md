@@ -23,3 +23,8 @@
   crew gates' receipts, so a receipt never shows a `dev sec scan` or a `dev progress step` that did not run.
 - A hook whose origin devkit cannot check (the system's process records fail) acts as no session and is audited as
   `caller.hook-refused`, instead of acting in the session its payload names.
+- devkit checks where every hook runs, also when its input names no session: no input, an empty object, JSON that is
+  no object, or text that is no JSON. Such a hook run from a crew member's tool call could otherwise act as the
+  session it inherited, and a `dev hook session-start` there took over the main session's process and its run. A
+  refused hook now also drops the session it inherited. A hook whose input is no JSON object no longer logs a hook
+  error.
