@@ -69,7 +69,7 @@ class ForgedHookTests(PreToolCase):
     def escalation_state(self, eid) -> str:
         return json.loads((self.state / "peers" / "escalations" / f"{eid}.json").read_text())["state"]
 
-    # A1: the prompt hook, run from a member's call (in its shell, or as the shell itself) with the main session's id
+    # the prompt hook, run from a member's call (in its shell, or as the shell itself) with the main session's id
     # and no agent_id, settles none of the developer's escalations; the developer's own prompt still does
     def test_a_forged_prompt_hook_in_a_members_call_settles_nothing(self):
         for form in ("dev", "exec dev"):
@@ -83,7 +83,7 @@ class ForgedHookTests(PreToolCase):
         self.s.prompt(f"settle {eid}: A")
         self.assertEqual(self.escalation_state(eid), "settled")
 
-    # V1: the PreToolUse hook, run as a member's call shell with the main session's id, mints no call token of the
+    # the PreToolUse hook, run as a member's call shell with the main session's id, mints no call token of the
     # tech lead's: the command it would stamp, run from the member's next call, changes nothing only the tech lead may
     def test_a_forged_pre_tool_hook_in_a_members_call_mints_no_tech_lead_token(self):
         p = self.payload("pre", "PreToolUse", tool_name="Bash", tool_use_id="toolu_forged",
@@ -99,7 +99,7 @@ class ForgedHookTests(PreToolCase):
         self.s.ok("progress", "add", "docs=10m")  # the tech lead's own call still changes the plan
         self.assertIn("docs", [st["name"] for st in self.s.run_doc()["plan"]])
 
-    # A3: SessionStart, run from a member's call with a new session id, takes nothing over: the main session keeps its
+    # SessionStart, run from a member's call with a new session id, takes nothing over: the main session keeps its
     # process and its run, and no session record holds the member's id
     def test_a_forged_session_start_in_a_members_call_takes_no_session_over(self):
         p = self.payload("start", "SessionStart", session_id=FORGED, source="startup")
@@ -111,7 +111,7 @@ class ForgedHookTests(PreToolCase):
         self.assertTrue(self.s.has_run())
         self.assertFalse((self.state / "runs" / f"claude-{FORGED}.json").exists())
 
-    # T1: the call pins live in a folder the system names for this account, so a forged hook that names another
+    # the call pins live in a folder the system names for this account, so a forged hook that names another
     # temporary folder, or spells devkit's home another way, still finds its call's pin and settles nothing
     def test_a_forged_hook_that_moves_its_temporary_folder_or_home_settles_nothing(self):
         (self.home / "elsewhere").mkdir()
@@ -126,7 +126,7 @@ class ForgedHookTests(PreToolCase):
                 self.member(f"{prefix} dev hook prompt --agent claude < {shlex.quote(str(p))}")
                 self.assertEqual(self.escalation_state(eid), "open")
 
-    # T1, the pre-tool form: a forged PreToolUse with a temporary folder of its own mints no tech lead's token, and a
+    # in the pre-tool form: a forged PreToolUse with a temporary folder of its own mints no tech lead's token, and a
     # refused one stamps no session at all (no DEVKIT_SPEAKER, no DEVKIT_CALL)
     def test_a_forged_pre_tool_hook_that_moves_its_temporary_folder_stamps_nothing(self):
         p = self.payload("pre", "PreToolUse", tool_name="Bash", tool_use_id="toolu_forged_tmp",
@@ -141,7 +141,7 @@ class ForgedHookTests(PreToolCase):
         self.assertNotIn("forgedtmp", [st["name"] for st in self.s.run_doc()["plan"]])
         self.assertEqual(stamped, "")
 
-    # A3-busy: a member that holds the session record's lock makes its next call go out without a call token; the
+    # a member that holds the session record's lock makes its next call go out without a call token; the
     # call's shell still pins itself, so a forged SessionStart in that call takes the main session over neither
     def test_a_forged_session_start_in_a_call_whose_token_was_skipped_takes_nothing_over(self):
         lock = self.state / "locks" / f"rec-claude-{self.s.sid}.lock"
@@ -205,7 +205,7 @@ class OrphanHookTests(PreToolCase):
     def escalation_state(self, eid) -> str:
         return json.loads((self.state / "peers" / "escalations" / f"{eid}.json").read_text())["state"]
 
-    # P6: an orphan registers a session of its own (a new session id), then settles from it: nothing registers
+    # an orphan registers a session of its own (a new session id), then settles from it: nothing registers
     def test_an_orphaned_hook_registers_no_session_and_settles_nothing(self):
         eid = self.escalation(f"claude:{self.s.sid}")
         start = self.payload(self.s, "o-start", "SessionStart", session_id=FORGED, source="startup")
@@ -217,7 +217,7 @@ class OrphanHookTests(PreToolCase):
         self.assertEqual(self.escalation_state(eid), "open")
         self.assertTrue(self.audit("caller.hook-refused"))
 
-    # B2-dfork: a Claude member's orphan forges a Codex thread's prompt hook (--agent codex): it settles nothing
+    # a Claude member's orphan forges a Codex thread's prompt hook (--agent codex): it settles nothing
     def test_an_orphaned_codex_hook_settles_nothing(self):
         eid = self.escalation(f"codex:{self.cx.sid}")
         prompt = self.payload(self.cx, "o-codex", "UserPromptSubmit", prompt=f"settle {eid}: B",
