@@ -4449,13 +4449,20 @@ def post_tool(agent: str):
 
 
 def _without_token(data: dict) -> dict:
-    """The payload with the call token, or the pin's write alone, that the PreToolUse hook put in front of its command
-    taken out again, so nothing devkit keeps of a call's text holds it (identity.strip_token)."""
-    from . import identity
+    """The payload with the stamp that the PreToolUse hook put in front of this call's command taken out again, so
+    nothing devkit keeps of a call's text holds it: that call's own pin write and its token, the one its ledger entry
+    holds the hash of (identity.strip_token). Text that only looks like a stamp stays."""
+    from . import identity, progress
     inp = data.get("tool_input")
     if isinstance(inp, dict) and data.get("tool_name") in SHELL_TOOLS:
+        sid, tid = str(data.get("session_id") or ""), str(data.get("tool_use_id") or "")
+        try:
+            digest = str(progress.call_entry(data).get("token_sha256") or "")
+        except (OSError, ValueError, TypeError):
+            digest = ""
         for k in ("command", "cmd"):
-            bare = identity.strip_token(inp[k]) if isinstance(inp.get(k), str) else None
+            bare = identity.strip_token(inp[k], sid, tid, digest) if sid and tid and isinstance(inp.get(k), str) \
+                else None
             if bare is not None and bare != inp[k]:
                 data = dict(data, tool_input=dict(inp, **{k: bare}))
                 inp = data["tool_input"]
@@ -5311,24 +5318,31 @@ def _own_identity(event: str, agent: str) -> dict:
     started from a Claude Code terminal carries that session, from a crew member's shell its lane too. The member a
     hook acts for is its payload's agent_id, never DEVKIT_FROM_AGENT, and the main session is never DEVKIT_SPEAKER
     (the stamp the PreToolUse hook puts on the main session's `dev watch` and `dev session` calls). The payload stays
-    on stdin, without the session and member it names when the hook did not come from its host (_provenance): the
-    hook then acts as no session. -> the variables as they were, for _restore_identity."""
+    on stdin, without the session and member it names when the hook did not come from its host (_provenance), or when
+    that could not be checked: the hook then acts as no session. -> the variables as they were, for
+    _restore_identity."""
     global _NO_SESSION
     _NO_SESSION = False
     saved = {k: os.environ.get(k) for k in IDENTITY_VARS}
+    payload, sid = None, ""
     try:
         raw = sys.stdin.read()
         sys.stdin = io.StringIO(raw)  # the handler reads the payload as it came, whatever the reads below make of it
         payload = core.load_json(raw) if raw.strip() else {}
         sid = str(payload.get("session_id") or "") if isinstance(payload, dict) else ""
-        why = _provenance(event, agent, payload) if isinstance(payload, dict) and payload else ""
+    except (OSError, ValueError, TypeError):
+        sid = ""
+    if isinstance(payload, dict) and payload:
+        try:
+            why = _provenance(event, agent, payload)
+        except Exception:  # noqa: BLE001 - what cannot be checked is refused, never let through
+            _log(f"{event} {agent}: provenance check failed: {traceback.format_exc()[-300:]}")
+            why = "provenance could not be checked"
         _NO_SESSION = bool(why)
         if why:
             _refuse_provenance(event, agent, payload, why)
             sid = ""
             sys.stdin = io.StringIO(json.dumps({k: v for k, v in payload.items() if k not in ANONYMOUS_DROPS}))
-    except (OSError, ValueError, TypeError):
-        sid = ""
     try:
         os.environ["DEVKIT_AGENT"] = agent
         if sid:

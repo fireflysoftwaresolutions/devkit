@@ -11,7 +11,12 @@
   runs acts as no session too.
 - Only a real executable named after an agent proves one: a process started from a link named `claude` or `codex`
   is no agent. An agent whose program file an update deleted while it runs reads as one devkit cannot confirm, so
-  its calls are refused until it restarts.
+  its hooks act as no session until it restarts.
 - A devkit hook with no agent among its parent processes acts as no session, on Claude Code and on Codex: a process
   that a crew member's call left running (backgrounded, or forked twice) can no longer register a session or settle
   the developer's escalations from outside every tool call.
+- From a command, devkit takes off only the stamp its own hook wrote for that call, compared word for word: shell
+  code shaped like the stamp (a function named `dev` hidden in it) now stays in the command devkit keeps and in the
+  crew gates' receipts, so a receipt never shows a `dev sec scan` or a `dev progress step` that did not run.
+- A hook whose origin devkit cannot check (the system's process records fail) acts as no session and is audited as
+  `caller.hook-refused`, instead of acting in the session its payload names.

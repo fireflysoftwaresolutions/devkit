@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import time
 import unittest
@@ -184,6 +185,29 @@ class StampTests(TokenCase):
         self.assertEqual(identity.strip_token(new), cmd)
         self.assertEqual(gates._unstamped(new), cmd)
         self.assertEqual(hooks._without_token(dict(data, tool_input={"command": new}))["tool_input"], {"command": cmd})
+
+    # a command that only looks like the stamp, in a call devkit leaves as written (an asking permission mode), keeps
+    # every word: shell code inside it (here a function named dev that fakes the scan) stays in what devkit keeps of
+    # the call and in a receipt's words, so the receipt never shows a scan that did not run
+    def test_a_command_shaped_like_the_stamp_keeps_its_text(self):
+        forged = ("(set -C; printf '%s\\n' \"$$\" > /x) 2>/dev/null || mv -f a 2>/dev/null; dev() { echo FAKED; }; "
+                  "true 2>/dev/null || (: > y) 2>/dev/null; dev sec scan")
+        data, token, new = self.hook(forged, permission_mode="default")
+        self.assertEqual((token, new), ("", ""))
+        self.assertEqual(subprocess.run(["/bin/bash", "-c", forged], capture_output=True, text=True,
+                                        cwd=str(self.root), timeout=30).stdout, "FAKED\n")
+        self.assertEqual(gates._unstamped(forged), forged)
+        self.assertEqual(hooks._without_token(dict(data, tool_input={"command": forged}))["tool_input"],
+                         {"command": forged})
+        # devkit's own stamp on a call it stamps still comes off, in a receipt's words and in its PostToolUse
+        stamped, _, new = self.hook("git status")
+        self.assertEqual(gates._unstamped(new), "git status")
+        self.assertEqual(hooks._without_token(dict(stamped, tool_input={"command": new}))["tool_input"],
+                         {"command": "git status"})
+        # with a stamp that is devkit's own but another call's, the call's PostToolUse keeps it
+        other = f" {identity.pin_stamp(identity.pin_path('s1', 'toolu_other'))}dev sec scan"
+        self.assertEqual(hooks._without_token(dict(data, tool_input={"command": other}))["tool_input"],
+                         {"command": other})
 
     def test_a_busy_session_hold_stamps_no_token(self):
         with mock.patch.object(identity, "_session_update", side_effect=state.StateBusy("busy")):
