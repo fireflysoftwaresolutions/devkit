@@ -9,8 +9,38 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 from devkit import progress as pg  # noqa: E402
 from test_progress import TempState  # noqa: E402
+
+
+# a stand-in for bin/dev: it prints the arguments, pid and environment it was started with, as one line of the log
+# its starter gives it
+RECORDER = ("import json, os, sys\n"
+            "print('STARTED ' + json.dumps({'argv': sys.argv, 'pid': os.getpid(), 'env': dict(os.environ)}), "
+            "flush=True)\n")
+
+
+def started(log: Path, within: float = 30.0) -> dict:
+    """What the stand-in printed to `log` once the detached child ran it; fails when it never ran."""
+    import json
+    import time
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        lines = [ln for ln in (log.read_text().splitlines() if log.exists() else []) if ln.startswith("STARTED ")]
+        if lines:
+            return json.loads(lines[-1][len("STARTED "):])
+        time.sleep(0.02)
+    raise AssertionError(f"the detached child printed nothing to {log} within {within}s")
+
+
+def reap(pid: int):
+    # the starter drops its Popen by design (the child is detached), so the test waits for that child itself
+    import os
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
 
 
 def call(tid):
@@ -65,15 +95,26 @@ class HistoryMarksTests(unittest.TestCase):
         self.assertFalse([h for h in pg.load_run("claude", "s1")["history"] if "tid" in h])
 
     def test_the_background_sync_starts_without_the_call_token(self):
+        import shutil
+        import tempfile
+        import warnings
         from unittest import mock
-        from devkit import cli, identity
+        from devkit import cli, core, identity
+        release = Path(tempfile.mkdtemp(prefix="release-"))
+        self.addCleanup(shutil.rmtree, release, True)
+        (release / "bin").mkdir()
+        (release / "bin" / "dev").write_text(RECORDER)
         with mock.patch.dict("os.environ", {identity.CALL_VAR: "toolu_hist2." + "a" * 22}), \
                 mock.patch.dict("os.environ", {"DEVKIT_NO_AUTOSYNC": ""}), \
-                mock.patch("subprocess.Popen") as popen:
-            popen.return_value.pid = 4242
-            cli._spawn_flusher(0)
-        self.assertTrue(popen.called)
-        self.assertNotIn(identity.CALL_VAR, popen.call_args.kwargs.get("env") or {identity.CALL_VAR: ""})
+                mock.patch.object(core, "release_home", return_value=release), \
+                warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)  # the dropped Popen of the detached child
+            pid = cli._spawn_flusher(0)
+        ran = started(core.STATE / "logs" / "sync.log")
+        reap(pid)
+        self.assertEqual(ran["pid"], pid)
+        self.assertEqual(ran["argv"][1:], ["sync", "--quiet", "--flush-at", "0"])
+        self.assertNotIn(identity.CALL_VAR, ran["env"])
 
 
 if __name__ == "__main__":

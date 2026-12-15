@@ -16,6 +16,12 @@ from devkit import messaging, peers, progress, state, watch
 TIMING = False
 
 
+
+def evidence_line(label, data, sort_keys=False):
+    """One line of the timing evidence a --timings run reports (never asserted: timings depend on the machine)."""
+    sys.stdout.write(label + " " + json.dumps(data, sort_keys=sort_keys) + "\n")
+
+
 def measured(call, count=10):
     samples = []
     result = None
@@ -50,7 +56,7 @@ class MailboxQualification(unittest.TestCase):
                     stats["output_bytes"] = len(output.encode())
                     evidence[name] = {"candidate": stats}
         if timing:
-            print("MAILBOX_TIMINGS " + json.dumps(evidence, sort_keys=True))
+            evidence_line("MAILBOX_TIMINGS", evidence, sort_keys=True)
 
     def test_capacity_rejection_preserves_the_durable_record(self):
         timing = TIMING
@@ -70,8 +76,8 @@ class MailboxQualification(unittest.TestCase):
             rejected, _ = measured(reject, 10 if timing else 1)
             self.assertEqual(state.read(path), document)
             if timing:
-                print("DURABILITY_TIMINGS " + json.dumps({"fsync_1MiB": stats, "capacity_rejection": rejected,
-                      "baseline_quota": "No equivalent byte quota; legacy retention truncates at 200 messages."}))
+                evidence_line("DURABILITY_TIMINGS", {"fsync_1MiB": stats, "capacity_rejection": rejected,
+                              "baseline_quota": "No equivalent byte quota; legacy retention truncates at 200 messages."})
 
 
 if __name__ == "__main__":
