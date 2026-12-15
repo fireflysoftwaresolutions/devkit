@@ -13,6 +13,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+import _hermetic  # noqa: E402
+
+_hermetic.activate()  # run alone, this module gets the suite's temporary home too
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from devkit import gates  # noqa: E402

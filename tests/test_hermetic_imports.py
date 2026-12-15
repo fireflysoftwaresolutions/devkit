@@ -54,12 +54,6 @@ if "devkit.core" in sys.modules:
 sys.stdout.write("\nPROBE " + json.dumps(out) + "\n")
 """
 
-# The test modules that import devkit before the sandbox is active, as of this file. Their own import lines move
-# below the activation in a later change; until then this list keeps the guard green for them while it fails for
-# any other module, and a module that no longer needs its entry fails the guard too, so the list only shrinks.
-NOT_YET_HERMETIC = frozenset((
-    'test_gates_codex_proofs', 'test_gates_judgment', 'test_gates_skills', 'test_gates_writes',
-))
 
 
 def probe(body: str, home: str) -> dict:
@@ -118,8 +112,7 @@ class HelperActivates(Fresh):
 
 
 class EveryModule(Fresh):
-    # no test module imports devkit before the sandbox is active, when a probe imports it by path; a module the list
-    # still names must still need its entry
+    # no test module imports devkit before the sandbox is active, when a probe imports it by path
     def test_no_test_module_imports_devkit_before_the_sandbox_is_active(self):
         home = self.home()
         with ThreadPoolExecutor(max_workers=max(2, min(8, os.cpu_count() or 2))) as pool:
@@ -128,11 +121,9 @@ class EveryModule(Fresh):
         self.assertEqual({}, broken, "these modules fail when a probe imports them by path, so the guard cannot see "
                                      "whether they import devkit before the sandbox")
         early = sorted(m for m, r in results.items() if r["devkit"] and not r["active_first"])
-        self.assertEqual([], sorted(set(early) - NOT_YET_HERMETIC),
+        self.assertEqual([], early,
                          "these modules import devkit before tests/_hermetic.py activates the sandbox: import "
                          "_hermetic (or a helper that does) above their first devkit import")
-        self.assertEqual([], sorted(NOT_YET_HERMETIC - set(early)),
-                         "these modules are hermetic now: take them out of NOT_YET_HERMETIC")
 
 
 if __name__ == "__main__":

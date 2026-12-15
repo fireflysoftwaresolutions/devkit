@@ -15,8 +15,11 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "lib"))
 sys.path.insert(0, str(ROOT / "tests"))
+import _hermetic  # noqa: E402
+
+_hermetic.activate()  # run alone, this module gets the suite's temporary home too
+sys.path.insert(0, str(ROOT / "lib"))
 from devkit import audit, gates  # noqa: E402
 from devkit import progress as pg  # noqa: E402
 from test_acceptance_crew_sessions import HOOK_BOOT  # noqa: E402
