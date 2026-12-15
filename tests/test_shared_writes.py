@@ -404,6 +404,11 @@ class LockWaitTimerTests(unittest.TestCase):
         signal.setitimer(signal.ITIMER_REAL, seconds, period)
         self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
 
+    def until_tick(self):
+        # waits until the caller's timer ticks: its handler raises _Late out of the wait; WAIT bounds a lost tick
+        import threading
+        threading.Event().wait(self.WAIT)
+
     # The bounds below are the waits each behavior would otherwise run to, not guesses at the machine's speed: a
     # loaded machine passes as soon as the caller's tick comes, and only a lost or late tick takes the whole wait.
     WAIT = 20.0
@@ -423,10 +428,10 @@ class LockWaitTimerTests(unittest.TestCase):
         with self.assertRaises(_Late):
             self.assertFalse(core._flock_within(self.fd, 0.1))  # its own wait ends first: the lock is not taken
             try:
-                time.sleep(self.WAIT)  # code that swallows the caller's first tick
+                self.until_tick()  # code that swallows the caller's first tick
             except _Late:
                 pass
-            time.sleep(self.WAIT)  # the next tick still comes
+            self.until_tick()  # the next tick still comes
         self.assertLess(time.monotonic() - started, self.WAIT)  # both ticks came during the first sleep's time
 
     def test_an_earlier_outer_timer_reaches_its_handler_during_the_wait_and_the_wait_goes_on(self):

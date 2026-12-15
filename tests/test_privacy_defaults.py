@@ -21,6 +21,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 from devkit import core, ext, gc, policy, setup  # noqa: E402
 
 # Usage data and crash reports of the CLIs a developer or an agent runs: the cross-vendor convention, the GitHub CLI

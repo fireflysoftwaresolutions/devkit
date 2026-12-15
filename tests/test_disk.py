@@ -20,6 +20,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import audit, cli, core, disk, gc, registry, ui  # noqa: E402
 
 ISOLATE = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "Ana Dev",
@@ -175,7 +178,7 @@ class Sandbox(unittest.TestCase):
         # the developer's Mac: the default profile runs; two profiles another project made are stopped
         self.fake_profiles(("default", "Running", 80, 6000, 3000),
                            ("koinon-chroma-preflight", "Stopped", 96, 40000, None),
-                           ("koinon-link-a57a", "Stopped", 40, 20000, None))
+                           ("acme-widget-a57a", "Stopped", 40, 20000, None))
 
     def repo(self, name="kit-consulting"):
         # a checkout whose origin is a bare repository, with one pushed commit and an ignore file
@@ -366,14 +369,14 @@ class ColimaTests(Sandbox):
         by = {p["name"]: p for p in c["by_profile"]}
         self.assertEqual([(p["name"], p["status"]) for p in c["by_profile"]],
                          [("default", "running"), ("koinon-chroma-preflight", "stopped"),
-                          ("koinon-link-a57a", "stopped")])
+                          ("acme-widget-a57a", "stopped")])
         default = by["default"]
         self.assertGreaterEqual(default["on_mac_kb"], 6008)  # its data disk and its virtual machine's disk
         self.assertLess(default["on_mac_kb"], 6100)
         self.assertEqual(default["vm_used_kb"], 3000)
         self.assertEqual(default["returnable_kb"], default["on_mac_kb"] - 3000)
         self.assertEqual(c["returnable_kb"], default["returnable_kb"])
-        for name, data_kb in (("koinon-chroma-preflight", 40000), ("koinon-link-a57a", 20000)):
+        for name, data_kb in (("koinon-chroma-preflight", 40000), ("acme-widget-a57a", 20000)):
             self.assertGreaterEqual(by[name]["on_mac_kb"], data_kb + 8)
             self.assertIsNone(by[name]["returnable_kb"])
             self.assertEqual(by[name]["not_measured"], "stopped")
@@ -381,7 +384,7 @@ class ColimaTests(Sandbox):
                          ["colima ssh -p default -- df -k /var/lib/docker /"])
         self.assertEqual(item(rep, "trim")["kb"], c["returnable_kb"])
         # what dev du --json gave before keeps its keys
-        self.assertEqual(c["profiles"], ["default", "koinon-chroma-preflight", "koinon-link-a57a"])
+        self.assertEqual(c["profiles"], ["default", "koinon-chroma-preflight", "acme-widget-a57a"])
         self.assertEqual(c["running"], ["default"])
         self.assertEqual(c["vm_used_kb"], 3000)
         self.assertEqual(c["logical_kb"], (80 + 96 + 40) * GB)
@@ -396,12 +399,12 @@ class ColimaTests(Sandbox):
         self.assertEqual([(i["what"], i["safety"], i["runs"], i["manual"]) for i in items],
                          [("Colima profile koinon-chroma-preflight, stopped", "check first", None,
                            "colima delete -p koinon-chroma-preflight --data"),
-                          ("Colima profile koinon-link-a57a, stopped", "check first", None,
-                           "colima delete -p koinon-link-a57a --data")])
+                          ("Colima profile acme-widget-a57a, stopped", "check first", None,
+                           "colima delete -p acme-widget-a57a --data")])
         self.assertGreaterEqual(items[0]["kb"], 40008)
         self.assertIn("every container, image and volume in it", items[0]["risk"])
         self.assertIn("docker --context colima-koinon-chroma-preflight volume ls", items[0]["risk"])
-        self.assertIn("colima delete -p koinon-link-a57a --data", self.text(rep))
+        self.assertIn("colima delete -p acme-widget-a57a --data", self.text(rep))
 
     # The Colima section names each profile with its status and disk on the Mac, says which profile Docker's numbers
     # come from, says the stopped ones were not measured, and every plan item it points at is one the plan shows.

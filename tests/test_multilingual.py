@@ -13,6 +13,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import approvals, cli, crew, raci  # noqa: E402
 
 # Every row of The Oracle's misroutes table (29 tasks: 21 written in English, 8 in Spanish), each in both languages,

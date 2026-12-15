@@ -2048,7 +2048,7 @@ class BugConsentTests(unittest.TestCase):
 
     def test_ctrl_d_at_the_question_declines_and_dev_update_finishes(self):
         def ctrl_d(prompt=""):
-            print(prompt, end="")
+            sys.stdout.write(prompt)  # input() shows its prompt before it reads
             raise EOFError
 
         class Terminal(io.StringIO):

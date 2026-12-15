@@ -24,6 +24,9 @@ TESTS = Path(__file__).resolve().parent
 LIB = TESTS.parent / "lib"
 sys.path.insert(0, str(LIB))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import audit, canary, hooks, scope  # noqa: E402
 from devkit import progress as pg  # noqa: E402
 

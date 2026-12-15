@@ -23,6 +23,8 @@ TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent / "lib"))
 sys.path.insert(0, str(TESTS))
 
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import canary, cli, hooks, plans, readonly, skillguard, state  # noqa: E402
 from test_language_neutral_hooks import HookCase  # noqa: E402
 

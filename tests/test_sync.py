@@ -23,6 +23,9 @@ TREE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TREE / "lib"))
 sys.path.insert(0, str(TREE / "tests"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import audit, cli, core, lessons, notes, registry, setup, work  # noqa: E402
 from test_work import A, B, TwoMacs, _git  # noqa: E402
 

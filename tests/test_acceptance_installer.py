@@ -36,6 +36,8 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "lib"))
 sys.path.insert(0, str(HERE))
 
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
 from devkit import audit, cli, core, setup, tui, wizard  # noqa: E402
 import test_install as inst  # noqa: E402  (the stub Mac install.sh runs on, and its terminal helpers)
 import test_pinned_install as pinned  # noqa: E402  (the pinned-install sandbox)
