@@ -22,9 +22,11 @@ Claude Desktop, or Codex update, compare your versions with [Where to use devkit
 | `~/.local/state/devkit/status/` | The latest status block per project, stored as one line |
 | `~/.local/state/devkit/sessions/` | Session records (expire after 7 days) |
 | `~/.local/state/devkit/runs/` | `dev progress` runs, one file per session |
+| `~/.local/state/devkit/messaging-v2/settled/` | Crew messages settled for a day (closed, answered, or read by their recipient), moved out of the live run, one folder per run. `dev crew read`, `dev crew inbox --all`, and the dashboard still show them; once the run has ended, `dev gc` removes each file older than 30 days |
+| `devkit-calls-<uid>-<hash>/` in the temporary folder macOS gives your account (`getconf DARWIN_USER_TEMP_DIR`) | The call pins: one folder per session, one file per open shell call, which holds the process ID of the call's shell. No environment variable moves this folder. A hook removes a pin whose process is gone once it is 10 minutes old |
 | `~/.local/state/devkit/timing/` | Turns, slow commands, subagents, and finished runs, one file per month (`dev time`) |
 | `~/.local/state/devkit/timing/hooks/` | How long each hook run took, with its session and what its time budget skipped, one file per day, kept 92 days (`dev time`) |
-| `~/.local/state/devkit/binds/` | Crew members' bindings that a busy hook dropped, one folder per session, until the session's next hook makes them (at most a day) |
+| `~/.local/state/devkit/binds/` | Crew members' bindings that a busy hook dropped, one folder per session, until the session's next hook makes them (at most a day). A file there that does not parse, or a link, is renamed `<name>.unreadable` and kept for you to look at: devkit never reads it again and never removes it |
 | `~/.local/state/devkit/trash.jsonl` | Every `dev rm` (and replaced file of `dev mv` and `dev cp`): what went to the Trash, from where, and why |
 | `~/.local/state/devkit/cache/ci/` | Recent CI/CD runs and typical durations for `dev ci status` |
 | `~/.local/state/devkit/backups/` | Copies of every file devkit rewrote |

@@ -769,6 +769,14 @@ the canonical store, so a session not restarted yet loses nothing; restart all p
 installation. `dev gc` removes the message store of a run that ended or is gone after 30 days (the run file keeps
 its own copy), and desktop notification attempts after 7 days.
 
+A long run stays quick to read because settled messages leave it. Each save of the run moves the messages that have
+been settled for a day out of the live run and its message store, into the run's own folder under
+`~/.local/state/devkit/messaging-v2/settled/`, in files of at most 4 MiB. A message is settled when it is closed, when
+it is a question that was answered, or when it is a notice, report, or answer that its recipient read. The newest
+message always stays in the run. `dev crew read`, `dev crew inbox --all`, and the dashboard's run view still show the
+settled ones with the rest, `dev crew answer` still finds them, and `dev gc` removes them only as it removes the rest
+of a run's messages: once the run has ended, each file older than 30 days.
+
 Each message has a kind, and only a question waits:
 
 | Kind | Sent by | Waits |
