@@ -439,10 +439,11 @@ goes out as written and its own shell names its caller ([The crew › Who is cal
 ### Progress and gates stop after an agent update
 
 When Claude Code, Claude Desktop, or Codex updates itself while a session runs, that session can stop working with
-devkit: its `dev progress` and `dev crew` changes are refused, crew messages stop arriving, and the end-of-turn
-checks and crew gates no longer run. The update deleted the program file of the agent that still runs the session,
-and macOS keeps no executable path for a process whose file is gone. devkit then cannot confirm that the session's
-hooks run below an agent, so each of them acts as no session, and it refuses rather than guess.
+devkit: the tech lead's `dev progress` and `dev crew decide` commands are refused, crew messages stop arriving,
+and the end-of-turn checks and crew gates no longer run. The update deleted the program file of the agent that
+still runs the session, and macOS keeps no executable path for a process whose file is gone. devkit then cannot
+confirm that the session's hooks run below an agent, so rather than guess, it lets each of them act as no session.
+The agent's own tool calls still run.
 
 | What you see | Fix |
 | --- | --- |
