@@ -47,12 +47,18 @@ class PinFolderLeakTests(unittest.TestCase):
             with self.subTest(marked=name):
                 self.assertTrue((folder / ".state").is_file(), "the pin folder names no state folder")
         # a marker that does not match its folder's name (edited, or copied from another folder) removes nothing
-        edited = account / f"devkit-calls-{os.getuid()}-26ff8324"
+        edited = account / f"devkit-calls-{os.getuid()}-0a1b2c3d"
         edited.mkdir()
         (edited / ".state").write_text(str(root / "gone" / "state") + "\n")
+        # nor does a folder with no marker, such as the one an older devkit made for a session that still runs
+        unmarked = account / f"devkit-calls-{os.getuid()}-4e5f6a7b"
+        unmarked.mkdir()
+        (unmarked / "toolu_acme.pin").write_text("72001\n")
         shutil.rmtree(root / "home")  # the test ends, and its home with it
         _hermetic.drop_pin_folders(str(account))  # the run ends
-        self.assertEqual(sorted(p.name for p in account.iterdir()), sorted([folders["live"].name, edited.name]))
+        self.assertEqual(sorted(p.name for p in account.iterdir()),
+                         sorted([folders["live"].name, edited.name, unmarked.name]))
+        self.assertTrue((unmarked / "toolu_acme.pin").is_file())
 
 
 class _Waited(Exception):
