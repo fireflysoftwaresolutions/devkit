@@ -341,8 +341,10 @@ When the hook itself fails, it logs the error and the call runs.
 and never inside one of its tool calls. A hook acts for the session its input names only when it runs that way. A
 hook with no agent process among its parent processes acts as no session, and so does a hook inside a tool call (a
 crew member's call that runs `dev hook …`, or whose shell replaces itself with one) and a Claude Code hook that does
-not run below its session's agent process. Such a hook registers no session, records no call, and acts for no
-member, and the audit trail records `caller.hook-refused`. devkit identifies an agent process by its real
+not run below its session's agent process. devkit checks this for every hook, whatever its input: an empty one, `{}`,
+or input that is not a JSON object is checked too. Such a hook registers no session, records no call, acts for no
+member, and drops the session it inherited from its parent's environment, and the audit trail records
+`caller.hook-refused`. devkit identifies an agent process by its real
 executable, which it reads from the kernel, never by a command line. Your own terminal is the exception: a hook you
 run there, with no agent among its parent processes and none of the agents' variables in its environment, passes
 the check (`set_by_developer` in `lib/devkit/core.py`). When an agent updates itself while a session runs, that session's

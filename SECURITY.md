@@ -206,7 +206,8 @@ Out of scope:
   agent sends them, and such a process can always send them something else. A hook that a crew member's tool call
   runs, or that the call's shell replaces itself with, acts as no session (`caller.hook-refused` in the audit trail),
   and so does a hook with no agent among its parent processes (a process that left its tool call), and a Claude Code
-  hook that does not run below its session's agent process. These checks fail closed: when an update deletes the
+  hook that does not run below its session's agent process, whatever the hook's input, an empty one included. These
+  checks fail closed: when an update deletes the
   program file of an agent that is still running, macOS keeps no executable path for that process, so devkit cannot
   confirm it as an agent, and that session's hooks act as no session until you restart the session. What still gets
   through:
