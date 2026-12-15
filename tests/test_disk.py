@@ -177,7 +177,7 @@ class Sandbox(unittest.TestCase):
     def three_profiles(self):
         # the developer's Mac: the default profile runs; two profiles another project made are stopped
         self.fake_profiles(("default", "Running", 80, 6000, 3000),
-                           ("koinon-chroma-preflight", "Stopped", 96, 40000, None),
+                           ("acme-reports-preflight", "Stopped", 96, 40000, None),
                            ("acme-widget-a57a", "Stopped", 40, 20000, None))
 
     def repo(self, name="kit-consulting"):
@@ -368,7 +368,7 @@ class ColimaTests(Sandbox):
         self.assertLess(c["returnable_kb"], 7000)  # the default profile's 6 MB disk at most, not the stopped 60 MB
         by = {p["name"]: p for p in c["by_profile"]}
         self.assertEqual([(p["name"], p["status"]) for p in c["by_profile"]],
-                         [("default", "running"), ("koinon-chroma-preflight", "stopped"),
+                         [("default", "running"), ("acme-reports-preflight", "stopped"),
                           ("acme-widget-a57a", "stopped")])
         default = by["default"]
         self.assertGreaterEqual(default["on_mac_kb"], 6008)  # its data disk and its virtual machine's disk
@@ -376,7 +376,7 @@ class ColimaTests(Sandbox):
         self.assertEqual(default["vm_used_kb"], 3000)
         self.assertEqual(default["returnable_kb"], default["on_mac_kb"] - 3000)
         self.assertEqual(c["returnable_kb"], default["returnable_kb"])
-        for name, data_kb in (("koinon-chroma-preflight", 40000), ("acme-widget-a57a", 20000)):
+        for name, data_kb in (("acme-reports-preflight", 40000), ("acme-widget-a57a", 20000)):
             self.assertGreaterEqual(by[name]["on_mac_kb"], data_kb + 8)
             self.assertIsNone(by[name]["returnable_kb"])
             self.assertEqual(by[name]["not_measured"], "stopped")
@@ -384,7 +384,7 @@ class ColimaTests(Sandbox):
                          ["colima ssh -p default -- df -k /var/lib/docker /"])
         self.assertEqual(item(rep, "trim")["kb"], c["returnable_kb"])
         # what dev du --json gave before keeps its keys
-        self.assertEqual(c["profiles"], ["default", "koinon-chroma-preflight", "acme-widget-a57a"])
+        self.assertEqual(c["profiles"], ["default", "acme-reports-preflight", "acme-widget-a57a"])
         self.assertEqual(c["running"], ["default"])
         self.assertEqual(c["vm_used_kb"], 3000)
         self.assertEqual(c["logical_kb"], (80 + 96 + 40) * GB)
@@ -397,13 +397,13 @@ class ColimaTests(Sandbox):
         rep = self.measure()
         items = [i for i in rep["plan"] if i["kind"] == "profile"]
         self.assertEqual([(i["what"], i["safety"], i["runs"], i["manual"]) for i in items],
-                         [("Colima profile koinon-chroma-preflight, stopped", "check first", None,
-                           "colima delete -p koinon-chroma-preflight --data"),
+                         [("Colima profile acme-reports-preflight, stopped", "check first", None,
+                           "colima delete -p acme-reports-preflight --data"),
                           ("Colima profile acme-widget-a57a, stopped", "check first", None,
                            "colima delete -p acme-widget-a57a --data")])
         self.assertGreaterEqual(items[0]["kb"], 40008)
         self.assertIn("every container, image and volume in it", items[0]["risk"])
-        self.assertIn("docker --context colima-koinon-chroma-preflight volume ls", items[0]["risk"])
+        self.assertIn("docker --context colima-acme-reports-preflight volume ls", items[0]["risk"])
         self.assertIn("colima delete -p acme-widget-a57a --data", self.text(rep))
 
     # The Colima section names each profile with its status and disk on the Mac, says which profile Docker's numbers
@@ -415,7 +415,7 @@ class ColimaTests(Sandbox):
         text = self.text(rep, cols=120)
         self.assertRegex(text, r"default \d+ MB running, can grow to 80 GB · 3 MB used inside · "
                                r"3 MB to return to macOS")
-        self.assertRegex(text, r"koinon-chroma-preflight 39 MB stopped, can grow to 96 GB · not measured: stopped")
+        self.assertRegex(text, r"acme-reports-preflight 39 MB stopped, can grow to 96 GB · not measured: stopped")
         self.assertIn("Docker in the default profile holds", text)
         self.assertNotIn("Docker holds", text)
         trim, (chroma, link) = item(rep, "trim")["n"], [i["n"] for i in rep["plan"] if i["kind"] == "profile"]
@@ -875,9 +875,9 @@ class FreeTests(Sandbox):
         self.assertEqual(rc, 1)
         self.assertEqual(asked, [])
         self.assertIn("devkit never deletes a Colima profile", text)
-        self.assertIn("colima delete -p koinon-chroma-preflight --data", text)
+        self.assertIn("colima delete -p acme-reports-preflight --data", text)
         self.assertFalse([c for c in self.calls() if "delete" in c or "fstrim" in c])
-        self.assertTrue((self.home / ".colima" / "_lima" / "_disks" / "colima-koinon-chroma-preflight").exists())
+        self.assertTrue((self.home / ".colima" / "_lima" / "_disks" / "colima-acme-reports-preflight").exists())
         rc, out = self.free(profile["n"], item(rep, "cache")["n"])
         self.assertEqual(rc, 1, out)
         self.assertIn("npm cache clean --force", self.calls())
