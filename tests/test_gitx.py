@@ -867,8 +867,9 @@ class LocalCiTests(unittest.TestCase):
 
     def test_a_run_survives_a_step_that_removes_its_output_folder(self):
         with Sandbox() as s:
-            rm = self._removing_step("import glob, shutil; [shutil.rmtree(d, ignore_errors=True) "
-                                     "for d in glob.glob(%r)]" % str(Path(tempfile.gettempdir()) / "devkit-ci-outputs-*"))
+            # Delete only this step's own output folder, not every devkit-ci-outputs-* folder in the shared temp dir:
+            # an outer `dev ci --run` (for example the Unit tests step) keeps its observer state in another one.
+            rm = self._removing_step("import os, shutil; shutil.rmtree(os.path.dirname(os.environ['GITHUB_OUTPUT']), ignore_errors=True)")
             self.setup_ci(s, "      - name: Clean outputs\n        run: " + rm + "\n      - name: After\n        run: echo after")
             rc, out, err = dev("ci", "--run")
             self.assertEqual(rc, 0, out + err)
