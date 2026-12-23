@@ -70,7 +70,9 @@ every step. A step past its limit ends with exit 124, prints the limit and where
 every process the step started, and `dev` then exits 124, 130, 143, or 129; under `nohup`, SIGHUP leaves the step
 running. Each checkout keeps its own step logs and step records, so two worktrees of one repository can run
 `dev ci --run` at once: the logs are in `~/.local/state/devkit/ci/logs/<repo>@<checkout>/`, where `<checkout>` is a
-short hash of the checkout's path, and a checkout's logs and records go after 30 days without a run. A step's limit
+short hash of the checkout's path, and a checkout's logs and records go after 30 days without a run. A step that
+removes its log file, the logs folder or the folder for `$GITHUB_OUTPUT` does not stop the run: the folders are
+made again before the next step, and a log that is gone reads as empty text. A step's limit
 still comes from its longest pass in any checkout of the repository. When macOS has only `python3`, a `python` shim
 stands in for what `setup-python` provides on the runner.
 

@@ -3398,6 +3398,14 @@ def _read_outputs(path) -> dict:
     return out
 
 
+def _log_text(path, fallback: str = "") -> str:
+    """A step's log text, or `fallback` when the log is gone: a step can remove the folder the log lives in."""
+    try:
+        return Path(path).read_text(errors="replace")
+    except OSError:
+        return fallback
+
+
 def _flatten(prefix: str, v) -> dict:
     """An object under the dotted names expressions read: matrix, matrix.shard, matrix.config.arch …"""
     out = {prefix: v}
@@ -3813,6 +3821,8 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
         count[0] += 1
         n = count[0]
         key = _step_key(s)
+        logs.mkdir(parents=True, exist_ok=True)  # a step may have removed its log folder; the run goes on
+        outdir.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, CI="true")
         env.update({k: v for k, v in s["env"].items() if "${{" not in v})
         env = identity.runner_env(env)  # the step is the project's code: a dev command in it names nobody
@@ -3880,20 +3890,26 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
                 invocation.mkdir()
                 completion = testx.unittest_completion(invocation)
                 argv[-1] = testx.observe_unittest_shell(s["run"], invocation, completion)
-            timed_out = False
+            timed_out, launch_error = False, ""
             try:
                 with open(log, "w") as fh:
                     rc = _step_shell(argv, cwd=s["cwd"], stdout=fh, env=env, timeout=limit * 60).returncode
             except subprocess.TimeoutExpired:
                 rc, timed_out = 124, True
-                with open(log, "a") as fh:
-                    fh.write(f"\ndevkit: the step passed its limit of {limit:g} min; its processes were stopped\n")
+                try:
+                    with open(log, "a") as fh:
+                        fh.write(f"\ndevkit: the step passed its limit of {limit:g} min; its processes were stopped\n")
+                except OSError:
+                    pass
             except OSError as e:
-                log.write_text(str(e))
-                rc = 127
+                rc, launch_error = 127, str(e)
+                try:
+                    log.write_text(launch_error)
+                except OSError:
+                    pass
             secs = time.time() - t0
             outputs = _read_outputs(output)
-            output_text = log.read_text(errors="replace")
+            output_text = _log_text(log, launch_error)
             # a runner without a completion receipt finished its selection when it failed with the failures it named
             parsed = testx.step_failures(runner, output_text, c.top, t0) if runner else None
             complete = testx.run_complete(runner, rc, completion, parsed or ()) if runner else None
@@ -3914,7 +3930,7 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
             if s.get("dropped"):
                 print(f"      {ui.dim('setup left out here: ' + '; '.join(s['dropped']))}")
             if rc != 0:
-                tail = [ln.rstrip()[:200] for ln in log.read_text(errors="replace").splitlines() if ln.strip()][-20:]
+                tail = [ln.rstrip()[:200] for ln in _log_text(log, launch_error).splitlines() if ln.strip()][-20:]
                 for ln in tail:
                     print(f"      {ui.dim(ui.ANSI_RE.sub('', ln))}")
                 if timed_out:  # distinct from a test failure: say which limit stopped it, so a slow step is not misread
