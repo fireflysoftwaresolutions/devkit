@@ -839,6 +839,42 @@ class LocalCiTests(unittest.TestCase):
             self.assertIn("exit 3", out)
             self.assertIsNone(gitx.evidence(s.ctx()))
 
+    # devkit's step logs and $GITHUB_OUTPUT folder live under the developer's state and temp folders, which a
+    # project's step can remove. A gone log or folder must not end `dev ci --run` with an unhandled
+    # FileNotFoundError: the folder comes back before the next step, and a gone log reads as empty text.
+    def _removing_step(self, code):
+        return "python3 -c \"" + code.replace('"', '\\"') + "\""
+
+    def test_a_run_survives_a_step_that_removes_its_log(self):
+        with Sandbox() as s:
+            logs = gitx._ci_dir() / "logs"
+            rm = self._removing_step("import glob, os; [os.remove(f) for f in glob.glob(%r)]"
+                                     % str(logs / "*" / "*.log"))
+            self.setup_ci(s, "      - name: Clean logs\n        run: " + rm + "\n      - name: After\n        run: echo after")
+            rc, out, err = dev("ci", "--run")
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("local CI passed: 4 step(s)", out)
+            self.assertEqual(dev("ci", "--evidence")[0], 0)
+
+    def test_a_run_survives_a_step_that_removes_the_logs_folder(self):
+        with Sandbox() as s:
+            rm = self._removing_step("import shutil; shutil.rmtree(%r, ignore_errors=True)" % str(gitx._ci_dir() / "logs"))
+            self.setup_ci(s, "      - name: Clean logs\n        run: " + rm + "\n      - name: After\n        run: echo after")
+            rc, out, err = dev("ci", "--run")
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("local CI passed: 4 step(s)", out)
+            self.assertTrue(list((gitx._ci_dir() / "logs").rglob("*.log")), "logs folder not recreated")
+
+    def test_a_run_survives_a_step_that_removes_its_output_folder(self):
+        with Sandbox() as s:
+            rm = self._removing_step("import glob, shutil; [shutil.rmtree(d, ignore_errors=True) "
+                                     "for d in glob.glob(%r)]" % str(Path(tempfile.gettempdir()) / "devkit-ci-outputs-*"))
+            self.setup_ci(s, "      - name: Clean outputs\n        run: " + rm + "\n      - name: After\n        run: echo after")
+            rc, out, err = dev("ci", "--run")
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("local CI passed: 4 step(s)", out)
+            self.assertEqual(dev("ci", "--evidence")[0], 0)
+
     # A hosted runner's housekeeping frees disk on a throwaway machine; on this Mac it deletes the developer's files.
     # Steps that delete a path not inside the checkout (literal, ~, a variable that is unset here, a command's output)
     # or prune Docker are skipped, without sudo too; a deletion inside the checkout still runs.
