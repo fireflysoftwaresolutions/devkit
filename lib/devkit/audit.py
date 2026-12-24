@@ -630,15 +630,15 @@ NAME_TEXT = {
 # dev's options that take no value: with TEXT_OPTIONS and NAME_OPTIONS, every option name dev's parser knows
 FLAG_OPTIONS = frozenset((
     "--abort --accept-ci --affected --age --all --all-branches --all-jobs --all-projects --allow-behind --amend "
-    "--apply --as-pinned --ast --auto --auto-only --cached --case-sensitive --changed --ci-passed --claim --commands "
-    "--comment --comments --continue --count --cross --delete --discard --draft --dry-run --edit --fail-fast "
+    "--apply --as-pinned --ast --auto --auto-only --baseline --cached --case-sensitive --changed --ci-passed --claim --commands "
+    "--comment --comments --continue --count --cross --delete --discard --draft --dry-run --duplicates --edit --fail-fast "
     "--failed --fill --final --finish --fixed --for-chat --force --force-in-use --force-with-lease --forced-colors --full-path "
     "--github --global --help --history --ignore-case --include-heavy --interactive --isolated-imports --json "
     "--keep-branch --keep-going --later --latest --lift --list --listed --local --mark-passed --markdown --md --members "
     "--merge --mermaid --mine --move --name-only --names --new --no-check --no-copy --no-deps --no-git --no-index "
     "--no-open --no-prose --no-push --no-template --no-validate --now --offline --old-format --online --open --outline "
     "--outside "
-    "--patch --pending --pending-launch --prerelease --preview --public --publish --queue --quiet --ready --rebase "
+    "--patch --pending --pending-launch --prerelease --preview --prune --public --publish --queue --quiet --ready --rebase "
     "--record --recursive --refresh --regex --regions --remote --remove --replace --request-changes --resume --run "
     "--safe --scheduled --security --show --sign --skip --skip-heavy --skip-packages --squash --staged --standby --stat "
     "--stdin --stop --strict --syntax --tab --tasks --team --tracked --untraced --untriaged --unverified --unwip --urgent "
