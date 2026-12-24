@@ -8,3 +8,6 @@
   each part of the transcript once, matches a repeated command once, and gives up after 4 seconds.
 - A hook that the agent stops at its time limit is reported with how long it ran and where it was, not only by name.
 - A disk-size measurement stopped halfway keeps the sizes it had measured, so the next run does not start from zero.
+- The installer can be run again after a first download that stopped halfway. It downloads devkit beside its folder and
+  moves it into place when it is complete; a folder that an earlier installer left without its files is replaced.
+  Before, the next run said the folder was "a git checkout, but not of devkit" and stopped.

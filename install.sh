@@ -144,6 +144,7 @@ fail_step() {
   local what="$1" rc="$2" cmd="${3:-the command}" reason="${4:-}"
   trap - ERR INT
   unbusy
+  drop_download
   [ -n "$reason" ] || reason="$(tail -n +"$((LOG_MARK + 1))" "$LOG" 2>/dev/null | error_line || true)"
   [ -n "$reason" ] || reason="$cmd stopped with exit code $rc and gave no reason."
   {
@@ -176,6 +177,7 @@ on_interrupt() {
   trap - INT ERR
   stop_reader
   unbusy
+  drop_download
   {
     printf '\n'
     printf '  %s!%s Stopped during "%s".\n' "$C_WARN" "$C_OFF" "$STEP"
@@ -468,6 +470,7 @@ get_devkit() {
   step 3 "devkit" "devkit itself: the newest release, in your Development folder."
   local ref tags where at
   where="$(tildify "$DEVKIT_HOME")"
+  if unfinished_clone; then rm -rf "$DEVKIT_HOME"; fi
   if [ -e "$DEVKIT_HOME/.git" ]; then
     [ -f "$DEVKIT_HOME/bin/dev" ] || die "$where is a git checkout, but not of devkit. Choose another folder with DEVKIT_HOME."
     update_existing "$where"
@@ -486,13 +489,20 @@ get_devkit() {
     ref="$(printf '%s\n' "$tags" | sed 's#.*refs/tags/##' | newest_release)"
     [ -n "$ref" ] || { unbusy; note "$DEVKIT_REPO has no release tag yet: using its default branch"; }
   fi
+  # In a folder of its own beside DEVKIT_HOME, moved into place whole: a download that stops halfway (no network,
+  # Ctrl+C, a kill, a full disk) never leaves a DEVKIT_HOME that the next run cannot use.
   mkdir -p "$(dirname "$DEVKIT_HOME")"
+  drop_dead_downloads
+  DOWNLOAD="$(dirname "$DEVKIT_HOME")/.devkit-download.$$"
   if [ -n "$ref" ]; then
-    run_logged "devkit did not download." git clone --quiet --no-checkout "$DEVKIT_REPO" "$DEVKIT_HOME"
-    check_out "$ref"
+    run_logged "devkit did not download." git clone --quiet --no-checkout "$DEVKIT_REPO" "$DOWNLOAD"
+    check_out "$DOWNLOAD" "$ref"
   else
-    run_logged "devkit did not download." git clone --quiet "$DEVKIT_REPO" "$DEVKIT_HOME"
+    run_logged "devkit did not download." git clone --quiet "$DEVKIT_REPO" "$DOWNLOAD"
   fi
+  if [ -d "$DEVKIT_HOME" ]; then run_logged "devkit did not download." rmdir "$DEVKIT_HOME"; fi  # empty: see above
+  run_logged "devkit did not download." mv "$DOWNLOAD" "$DEVKIT_HOME"
+  DOWNLOAD=""
   unbusy
   DOWNLOADED=1
   at="$(describe)"
@@ -507,18 +517,41 @@ get_devkit() {
 # branch the clone made. Not `git clone --branch <tag>`: for an annotated tag, which every release is, git prints
 # "warning: refs/tags/… is not a commit!". The tag stays on HEAD, which dev install checks before it pins devkit.
 check_out() {
-  local ref="$1" made
-  made="$(git -C "$DEVKIT_HOME" symbolic-ref -q --short HEAD || true)"
-  if git -C "$DEVKIT_HOME" rev-parse -q --verify "refs/tags/$ref^{commit}" >/dev/null ||
-    git -C "$DEVKIT_HOME" fetch --quiet origin "refs/tags/$ref:refs/tags/$ref" >>"$LOG" 2>&1; then
+  local dir="$1" ref="$2" made
+  made="$(git -C "$dir" symbolic-ref -q --short HEAD || true)"
+  if git -C "$dir" rev-parse -q --verify "refs/tags/$ref^{commit}" >/dev/null ||
+    git -C "$dir" fetch --quiet origin "refs/tags/$ref:refs/tags/$ref" >>"$LOG" 2>&1; then
     run_logged "devkit did not download." \
-      git -C "$DEVKIT_HOME" -c advice.detachedHead=false checkout --quiet --detach "refs/tags/$ref^{commit}"
+      git -C "$dir" -c advice.detachedHead=false checkout --quiet --detach "refs/tags/$ref^{commit}"
   else
-    run_logged "devkit did not download." git -C "$DEVKIT_HOME" checkout --quiet "$ref"
+    run_logged "devkit did not download." git -C "$dir" checkout --quiet "$ref"
   fi
-  if [ -n "$made" ] && [ "$(git -C "$DEVKIT_HOME" symbolic-ref -q --short HEAD || true)" != "$made" ]; then
-    run_logged "devkit did not download." git -C "$DEVKIT_HOME" branch --quiet -D "$made"
+  if [ -n "$made" ] && [ "$(git -C "$dir" symbolic-ref -q --short HEAD || true)" != "$made" ]; then
+    run_logged "devkit did not download." git -C "$dir" branch --quiet -D "$made"
   fi
+}
+
+# The download that has not moved into place yet goes with a run that stops.
+drop_download() {
+  if [ -n "$DOWNLOAD" ]; then rm -rf "$DOWNLOAD"; DOWNLOAD=""; fi
+}
+
+# What a run that was killed left behind: a download whose process is gone. Another installer's, still running, stays.
+drop_dead_downloads() {
+  local d
+  for d in "$(dirname "$DEVKIT_HOME")"/.devkit-download.*; do
+    if [ -d "$d" ] && ! kill -0 "${d##*.}" 2>/dev/null; then rm -rf "$d"; fi
+  done
+}
+
+# Whether DEVKIT_HOME is a download that an earlier installer left without its files (they cloned in place): a clone of
+# this repository that holds nothing but .git, and in it no commit and no stash of anyone's own.
+unfinished_clone() {
+  [ -d "$DEVKIT_HOME/.git" ] && [ "$(ls -A "$DEVKIT_HOME")" = .git ] || return 1
+  [ "$(git -C "$DEVKIT_HOME" config --get remote.origin.url 2>/dev/null || true)" = "$DEVKIT_REPO" ] || return 1
+  local own
+  own="$(git -C "$DEVKIT_HOME" log --all --not --remotes --tags -n 1 --format=%H 2>/dev/null)" || return 1
+  [ -z "$own" ]
 }
 
 # An existing checkout at a release moves to the newest release (or to DEVKIT_REF); anything else stays as it is.
@@ -723,7 +756,7 @@ main() {
   # absolute path. DEVKIT_TEST_GH_LIMIT: the GitHub sign-in's time limit in seconds (gh_login), instead of 10 minutes.
   if [ -n "${DEVKIT_TEST_BREW_PATHS:-}" ]; then IFS=: read -r BREW_ARM BREW_INTEL <<<"$DEVKIT_TEST_BREW_PATHS"; fi
   SETUP_ARGS=() NO_SETUP=0 YES=0 STEP="start" BREW_PREFIX="" PY="" SETUP_RC=0 GITHUB=0 BUSY=0
-  LOG=/dev/null LOG_MARK=0 DOWNLOADED=0 FIRST=1 ARGS="$*" READER=""
+  LOG=/dev/null LOG_MARK=0 DOWNLOAD="" DOWNLOADED=0 FIRST=1 ARGS="$*" READER=""
   local arg src here=""
   for arg in "$@"; do
     case "$arg" in
