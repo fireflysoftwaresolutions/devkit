@@ -125,7 +125,8 @@ WCAG = frozenset([f"{g}.{n}" for g, k in _WCAG.items() for n in range(1, k + 1)]
 CHECKS = frozenset(("overlap", "page-overflow", "element-overflow", "truncation", "contrast", "contrast-unknown",
                     "tap-target", "non-semantic-control", "min-text-size", "layout-shift", "broken-image", "offscreen",
                     "console", "impeccable", "axe", "focus-visible", "near-miss-alignment", "off-scale-spacing",
-                    "safe-margin", "words-per-slide"))
+                    "safe-margin", "words-per-slide", "clipped-text", "near-miss-size", "short-connector",
+                    "not-shown"))
 MAP_RULES = frozenset(r.split(":", 1)[1] for _, rules in vmap._CHECKS.values() for r in rules if r.startswith("map:"))
 _CONTROLS = vmap.CONTROLS  # control and bidirectional characters (R71)
 _PDF_PAGES = ("ObjC.import('PDFKit'); function run(a) { const d = $.PDFDocument.alloc.initWithURL("

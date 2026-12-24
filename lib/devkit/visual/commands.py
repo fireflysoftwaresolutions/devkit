@@ -292,8 +292,13 @@ def cmd_journey_walk(a):
 @_refusing
 def cmd_check(a):
     """dev visual check: the checks again on a capture's recipe, or on the recipe of each capture of an audit, with
-    the signals kept on the capture: found again with their number and triage, new ones numbered after them."""
-    from . import capture_checks
+    the signals kept on the capture: found again with their number and triage, new ones numbered after them. Or, for
+    an SVG or an HTML file, the checks of a file about to be handed over, which keep no record and fail on a problem."""
+    from . import capture_checks, file_check
+    if not store.ID.fullmatch(a.record):
+        return file_check.cmd(a)
+    if a.viewport or a.theme or a.do or a.next:
+        raise store.VisualError("--viewport, --theme, --do, and --next are for a file: a capture has its own recipe.")
     a.project_id = _project(a)
     return capture_checks.cmd(a)
 
@@ -1035,9 +1040,17 @@ def register(add):
     p.add_argument("--why", help="with --remove or --move: the reason, which the audit's history keeps")
     _capture_args(p)
 
-    p = cmd(sub, "check", cmd_check, "Run the checks again on a capture's recipe, or on each of an audit's")
-    p.add_argument("record", help="VC-…, or VA-… for each capture of the audit")
+    p = cmd(sub, "check", cmd_check, "Check an SVG or HTML file before you hand it over, or run the checks again on a "
+                                     "capture's recipe, or on each of an audit's")
+    p.add_argument("record", help="an SVG or HTML file, or a folder of them; VC-…, or VA-… for each capture of "
+                                  "the audit")
     p.add_argument("--only", help="the checks to run, comma-separated (overlap,axe,…)")
+    p.add_argument("--viewport", nargs="+", action="extend", metavar="WxH", help="for a file: the sizes it is used at "
+                   "(default 1440x900, and an SVG's own size)")
+    p.add_argument("--theme", choices=store.THEMES, help="for a file: light (default) or dark")
+    p.add_argument("--do", action="append", metavar="STEP", help="for a file: a step before the check, as capture's")
+    p.add_argument("--next", metavar="STEP", help="for a deck that shows one slide at a time: the step that shows the "
+                                                  "next one (\"press ArrowRight\"); every slide is checked")
     p.add_argument("--remote", action="store_true", help="run again a recipe whose host is not this Mac")
 
     s = cmd(sub, "signal", None, "The signals of the automated checks: list and triage them")
