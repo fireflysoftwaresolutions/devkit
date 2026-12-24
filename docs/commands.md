@@ -351,7 +351,7 @@ Who is working on what: one entry per developer and machine that published prese
 `user@<machine id>`, such as `ana@m-0a1b2c3d`, never by its hostname, which often names the person, and a Mac
 renamed by macOS shows once (see
 [Teams and machines › Machine identity](teams.md#machine-identity)). Each machine publishes its own presence file
-when it syncs.
+when it syncs. A line under a machine says when it runs an older devkit than this Mac.
 
 A presence file is another person's text. `dev team`, and `dev progress` when it lists another machine's run, print
 each of its fields as plain text on its own row: control characters (terminal escape sequences, carriage returns,

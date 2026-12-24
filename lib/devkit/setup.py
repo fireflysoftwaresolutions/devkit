@@ -4143,6 +4143,23 @@ def doctor_job_ran(job: dict, rc) -> bool:
     return rc in (0, None) or (list(job.get("cmd") or [])[:1] == ["doctor"] and rc == DOCTOR_CHECKS_FAILED)
 
 
+TEAM_HOURS = 7 * 24  # how recent another Mac's presence must be for dev doctor to speak of its devkit
+
+
+def team_versions_check() -> tuple:
+    """dev doctor's row for the other Macs that share the handoff repository: a warning naming each one active in the
+    last week that runs an older devkit than this Mac. Nothing is refused: the files they share stay readable."""
+    from . import work
+    from .cli import _presence_name
+    team = work.team(max_age_h=TEAM_HOURS)
+    older = work.older_devkits(team)
+    said = [f"{_presence_name(m, team)} runs {f'devkit {older[id(m)]}' if older[id(m)] else 'an older devkit'}"
+            for m in team if id(m) in older]
+    return ("Workspace", "other Macs' devkit", DOCTOR_WARN if said else True,
+            ", ".join(said) + f"; this Mac runs {work.installed_devkit()}" if said else
+            "none seen in the last 7 days runs an older one", "dev update on that Mac")
+
+
 def _gh_account(said: str) -> str:
     """The line of `gh auth status` that names the account: its second, under the host's name; what there is when gh
     said less, so a gh that answers in another shape never stops the doctor's other checks."""
@@ -4199,6 +4216,7 @@ def doctor() -> int:
     check("Workspace", "handoff repo", (HANDOFF / ".git").exists() and core.handoff_repo() in hrem,
           f"{tilde(HANDOFF)} → {hrem or 'no remote'}", "dev install --only handoff")
     ahead = core.gitout(HANDOFF, "rev-list", "--count", "@{u}..HEAD")
+    check(*team_versions_check())
     check("Workspace", "handoff pushed", ahead in ("0", ""), f"{ahead or '?'} commit(s) not pushed", "dev sync")
     from . import registry
     mains, _, issues = registry.discover()

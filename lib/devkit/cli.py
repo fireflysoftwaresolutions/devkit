@@ -4331,8 +4331,12 @@ def cmd_team(a):
     if not t:
         print("  no presence yet (each machine publishes it on sync)")
     shown = _from_presence  # every field below is another machine's text
+    older = work.older_devkits(t)
     for m in t:
         print(f"\n  {ui.bold(_presence_name(m, t))}  {ui.dim('updated ' + shown(m.get('updated')))}")
+        if id(m) in older:
+            print(f"    {ui.WARN} {f'devkit {older[id(m)]}' if older[id(m)] else 'an older devkit'}, older than this "
+                  f"Mac's {work.installed_devkit()}: run dev update there")
         for s_ in m.get("sessions", []):
             print(f"    {ui.ACTIVE} {shown(s_.get('agent'))} · {shown(s_.get('project'))}@{shown(s_.get('branch'))}"
                   f"  {ui.dim(shown(s_.get('status'), 80))}")
