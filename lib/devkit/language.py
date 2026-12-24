@@ -3,10 +3,12 @@
 """The developer's language: what the agents reply in, and how devkit tells.
 
 The rule (the developer, 2026-11-12): reply in the developer's language, by default American English. With devkit's
-`language` setting at `auto` (the default), that is the language of the developer's latest message (when it is short,
-the language its words and marks name: "¿cómo vamos?"), or of most of the recent ones when the latest names none
-("ok", "continua", a command) or reads as two languages alike; a set locale (es-ES, en-US) fixes it whatever the developer writes. Only what the developer reads follows it: code, comments, commits, PRs, docs, devkit's records
-and the crew's briefs and reports stay in American English.
+`language` setting at `auto` (the default), that is the language of the developer's latest message when it is a
+sentence or a question of their own ("¿cómo vamos?"), or of most of the recent ones when the latest is a short answer
+("ok", "continua", a command, "The open window!"), only the name of an option the agent offered, or reads as two
+languages alike; a set locale (es-ES, en-US) fixes it whatever the developer writes. Only what the developer reads
+follows it: code, comments, commits, PRs, docs, devkit's records and the crew's briefs and reports stay in American
+English.
 
 `detect` reads the prose of a text only: code blocks and spans, links, paths, commands, log lines, quoted text and the
 status block's marker and labels are dropped first. It scores the function words and word endings of English,
@@ -516,14 +518,64 @@ def name(lang: str) -> str:
 
 
 RECENT = 3  # the developer's latest messages that tell a language, which decide for a short one that names none
+SENTENCE_WORDS = 5  # a message of fewer words is an answer ("The second one, please"), unless it asks something
 
 
-def _recent(messages, heard) -> str:
+def _sentence(text: str) -> bool:
+    """The message is a sentence of the developer's own, which may change the conversation's language: a question, or
+    SENTENCE_WORDS words. A shorter one is an answer, often an option's name in the language it was offered in."""
+    body = prose(text).rstrip()
+    return body.endswith("?") or len(_WORD.findall(body)) >= SENTENCE_WORDS
+
+
+def _agent_text(e: dict) -> str:
+    """What the agent wrote in one line of a Claude Code transcript or a Codex rollout, else ''."""
+    p = e.get("payload") if isinstance(e.get("payload"), dict) else {}
+    if e.get("type") == "assistant":
+        content = (e.get("message") or {}).get("content")
+    elif e.get("type") == "response_item" and p.get("role") == "assistant":
+        content = p.get("content")
+    else:
+        return ""
+    return "\n".join(str(c.get("text") or "") for c in content if isinstance(c, dict)) \
+        if isinstance(content, list) else ""
+
+
+def _offered(answer: str, transcript) -> bool:
+    """The developer's message `answer` is only words the agent had just written: the name of an option it offered.
+    Read from the agent's messages between it and the developer's message before it."""
+    said = " ".join(_WORD.findall(answer.lower()))
+    if not (said and transcript):
+        return False
+    texts = []
+    try:
+        for raw in _lines_backward(transcript):
+            if b'"user' not in raw and b'"assistant"' not in raw:
+                continue
+            try:
+                e = core.load_json(raw.decode("utf-8", "ignore"))
+            except ValueError:
+                continue
+            if not isinstance(e, dict):
+                continue
+            human = _human(e)
+            if human and human[1] == answer.strip():
+                texts = []  # the answer itself, at the end of its turn: what came after it is the reply to it
+            elif human:
+                break
+            else:
+                texts.append(_agent_text(e))
+    except (OSError, TypeError, ValueError):
+        return False
+    return any(f" {said} " in f" {' '.join(_WORD.findall(t.lower()))} " for t in texts)
+
+
+def _recent(messages, heard=frozenset()) -> str:
     """The language most of the developer's RECENT latest messages that tell one are in (newest first; a tie goes to
     the newest), among `heard` when the short message they decide for has words of some languages: it never asks for
     a language it has no word of. None when none tells. A message with prose that cannot tell ends the look back: an
-    older message never decides past it."""
-    told = []
+    older message never decides past it. A short answer (not a _sentence) tells one only when no sentence does."""
+    told, answers = [], []
     for text in messages:
         lang, why = _reading(text)
         if not lang and why == SHORT:
@@ -532,9 +584,10 @@ def _recent(messages, heard) -> str:
                 continue
         if not lang:
             break
-        told.append(lang)
+        (told if _sentence(text) else answers).append(lang)
         if len(told) == RECENT:
             break
+    told = told or answers[:RECENT]
     votes = [lang for lang in told if not heard or lang in heard]
     return max(dict.fromkeys(votes), key=votes.count) if votes else None  # max keeps the newest of equal counts
 
@@ -542,9 +595,11 @@ def _recent(messages, heard) -> str:
 def wanted(prompt=None, transcript=None, cfg=None) -> tuple:
     """(language, how) the reply must be in: ("fr", "set") for a set locale; ("es", "latest") from the developer's
     latest message, its prose or, when it is too short for that, its words and marks ("¿cómo vamos?");
-    ("es", "earlier") when the latest is short and names no language ("ok", "como vamos?", which is Spanish and
-    Portuguese alike), or is a close call between two languages: the language of most of the recent messages that tell
-    one, among those the short message has words of or the two of the close call (_recent); (None, "") when nothing
+    ("es", "earlier") when the latest names another language than the conversation's but is a short answer
+    (_sentence) or only the name of an option the agent offered (_offered), when it is short and names no language
+    ("ok", "como vamos?", which is Spanish and Portuguese alike), or when it is a close call between two languages:
+    the language of most of the recent messages that tell one, among those the short message has words of or the two
+    of the close call (_recent); (None, "") when nothing
     tells, and when the latest brings text to work on that the developer's own words cannot place: an older message
     never decides for that."""
     value = setting(cfg)
@@ -556,7 +611,7 @@ def wanted(prompt=None, transcript=None, cfg=None) -> tuple:
         return None, ""
     lang, why = _reading(latest)
     if lang:
-        return lang, "latest"
+        return _switch(lang, latest, earlier, transcript)
     if why == CLOSE:  # unclear between two languages: the earlier messages decide, between those two only
         lang = _recent(earlier, frozenset(x for x, _ in _ranked(_count(prose(latest))[0])[:2]))
         return (lang, "earlier") if lang else (None, "")
@@ -564,9 +619,18 @@ def wanted(prompt=None, transcript=None, cfg=None) -> tuple:
         return None, ""
     lang, heard = _short_reading(latest)
     if lang:
-        return lang, "latest"
+        return _switch(lang, latest, earlier, transcript)
     lang = _recent(earlier, heard)
     return (lang, "earlier") if lang else (None, "")
+
+
+def _switch(lang: str, latest: str, earlier, transcript) -> tuple:
+    """wanted's answer for a latest message that names `lang`: the conversation keeps its own language (_recent) when
+    the message is a short answer or the name of an option the agent offered, else it is in `lang` from here."""
+    if _sentence(latest) and not _offered(latest, transcript):
+        return lang, "latest"
+    before = _recent(earlier)
+    return (before, "earlier") if before and before != lang else (lang, "latest")
 
 
 def prompt_line(prompt: str, transcript=None, cfg=None) -> str:
