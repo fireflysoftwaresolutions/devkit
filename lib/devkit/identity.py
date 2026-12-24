@@ -63,6 +63,8 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 
+from .refusal import Refusal  # imports nothing: identity stays free of devkit's heavier modules at import time
+
 LANE_VAR = "DEVKIT_FROM_AGENT"  # a crew member's lane call, stamped by the PreToolUse hook
 SPEAKER_VAR = "DEVKIT_SPEAKER"  # "main": the main session's own `dev watch` or `dev session` call, stamped likewise
 CALL_VAR = "DEVKIT_CALL"  # the call token: <tool_use_id>.<nonce>, stamped on every shell call by the PreToolUse hook
@@ -127,8 +129,10 @@ class Speaker:
                 "verified": self.verified}
 
 
-class IdentityError(ValueError):
-    """devkit refuses: the speaker is not who this command needs, or devkit cannot tell who it is."""
+class IdentityError(Refusal, ValueError):
+    """devkit refuses: the speaker is not who this command needs, or devkit cannot tell who it is. A refusal
+    (core.Refusal): a command that does not catch it still refuses with the reason, never a crash; and a ValueError,
+    which the handlers around its callers catch."""
 
 
 @dataclass(frozen=True)

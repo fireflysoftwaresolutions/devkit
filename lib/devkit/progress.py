@@ -5545,8 +5545,9 @@ def _refuse_other_than_begun(run, target, text):
                     f"--step \"{begun['name']}\" or {close_other}")
 
 
-class StepError(ValueError):
-    """A step change devkit refuses, with what to do instead."""
+class StepError(core.Refusal, ValueError):
+    """A step change devkit refuses, with what to do instead. A refusal (core.Refusal): a command that does not catch
+    it still refuses with the reason, never a crash; and a ValueError, which the handlers around its callers catch."""
 
 
 class CodexSessionError(StepError):
