@@ -3163,6 +3163,13 @@ def _progress_show(a, pg) -> int:
     want = (a.step or "").lower()
     picked = [s for s in run.get("plan") or [] if (not a.state or s.get("state") in a.state)
               and (not want or want in s["name"].lower())]
+def _print_ready_together(run):
+    """After a plan is made or grows: the steps the tech lead can launch in parallel now (dispatch.parallel_hint)."""
+    from . import dispatch
+    for ln in dispatch.parallel_hint(run):
+        print(ln)
+
+
     if a.json:
         print(json.dumps([{"n": run["plan"].index(s) + 1, "name": s["name"], "state": s.get("state"),
                            "activity": s.get("activity") or "", "member": s.get("label") or "",
@@ -3203,6 +3210,7 @@ def cmd_progress(a):
             print(f"{ui.OK} lane plan recorded · {' '.join(a.goal)}")
             return 0
         cal = pg.calibration(run.get("project"))
+        _print_ready_together(run)
         mode = pg.mode_shown(run)[0]
         mode = (f"{mode} mode" if mode != "invalid" else "mode unknown: the configuration is invalid, so decisions "
                 "wait for the developer as in guided mode (dev config validate)")
@@ -3291,6 +3299,8 @@ def cmd_progress(a):
                                 why=getattr(a, "why", "") or "", **extra)
             elif act == "begin":
                 run = pg.begin(a.which, from_agent=from_agent, why=getattr(a, "why", "") or "")
+        if act == "add":
+            _print_ready_together(run)
             elif act == "add":
                 run = pg.add_step(pg.spec_args(a.spec), why=getattr(a, "why", "") or "", from_agent=from_agent)
                 if from_agent:

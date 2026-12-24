@@ -228,6 +228,18 @@ class DelegationTests(unittest.TestCase):
             with mock.patch.object(pg, "slot_budget", side_effect=OSError("the quota record cannot be read")):
                 self.assertEqual(dispatch.parallel_hint(run, now=m(0)), [])
 
+    def test_dev_progress_start_and_add_print_the_steps_to_launch_in_parallel(self):
+        # the hint and its tests were there, and neither command called it
+        from test_flow_decisions import dev
+        with TempState():
+            _, one, _ = dev("progress", "start", "Feature", "--plan", "api=30m [backend]")
+            _, two, _ = dev("progress", "add", "ui=30m [frontend]")
+            _, both, _ = dev("progress", "start", "Again", "--replace", "--why", "a new plan", "--plan",
+                             "api=30m [backend]; ui=30m [frontend]")
+        self.assertNotIn("launch them in parallel", one)
+        self.assertIn("2 steps are ready", two)
+        self.assertIn("dev progress assign ui --to trinity", both)
+
     def test_one_ready_step_needs_no_parallel_hint(self):
         with TempState():
             run = pg.start("Feature", plan=["api=30m [backend]", "docs=20m after api [docs]"], now=m(0))
