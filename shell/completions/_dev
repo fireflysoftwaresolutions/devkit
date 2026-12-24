@@ -886,6 +886,7 @@ _dev__progress() {
         'reopen:undo a wrong close'
         'skip:skip a step on purpose'
         'confirm:a step flagged recheck still holds after the step it used was redone'
+        'show:the plan'\''s steps'
         'history:every step change'
         'time:how long things take'
       )
@@ -904,6 +905,7 @@ _dev__progress() {
         (reopen) _dev__progress__reopen && ret=0 ;;
         (skip) _dev__progress__skip && ret=0 ;;
         (confirm) _dev__progress__confirm && ret=0 ;;
+        (show) _dev__progress__show && ret=0 ;;
         (history) _dev__progress__history && ret=0 ;;
         (time) _dev__progress__time && ret=0 ;;
       esac ;;
@@ -1018,9 +1020,18 @@ _dev__progress__confirm() {
     ':plan step: _dev_live steps -'
 }
 
+_dev__progress__show() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '*--state=[only the steps in this state]:state:(pending running blocked unverified done skipped)' \
+    '--step=[only the steps whose name holds this text]:plan step: _dev_live steps -' \
+    '--json[every field, for a script]'
+}
+
 _dev__progress__history() {
   _arguments -s -S : \
-    '(- *)'{-h,--help}'[show this help message and exit]'
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--step=[only the steps whose name holds this text]:plan step: _dev_live steps -'
 }
 
 _dev__progress__time() {
@@ -2602,6 +2613,7 @@ _dev__crew__ask() {
     '--pending-launch[bind once to the next unique matching native launch]' \
     '--decision[a decision point]' \
     '--options=[2 to 4 options, each with its letter, separated by |]:options: ' \
+    '--why=[with --decision]:why: ' \
     '--recommend=[the letter of the option you recommend, e.g. A]:recommend: ' \
     '--class=[who takes the decision]:kind:(take tell show mine)' \
     '--approves=[with --decision]:plan step: _dev_live steps -' \

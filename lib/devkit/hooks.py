@@ -514,10 +514,11 @@ def _claim_process(agent: str, sid: str, f: Path, pid=None, takeover: bool = Fal
     info = core.proc_info(pid)  # the kernel's start time, which no caller's time zone or locale changes
     started = round(info[1], 3) if info else None
     if rec.get("pid") != pid or rec.get("pid_start") != start or rec.get("superseded_by") or \
-            (started is not None and rec.get("pid_started") != started):
+            rec.get("run_moved_to") or (started is not None and rec.get("pid_started") != started):
         def claim(d):
             d.update(pid=pid, pid_start=start, **({"pid_started": started} if started is not None else {}))
-            for k in ("pid_superseded", "superseded_by", "superseded_at"):
+            # it goes on here again: a mark that sent its waits elsewhere would end each new one at once
+            for k in ("pid_superseded", "superseded_by", "superseded_at", "run_moved_to", "run_moved_at"):
                 d.pop(k, None)
         state.update(f, claim, create=False)
     if agent != "claude":
@@ -543,7 +544,7 @@ def _claim_process(agent: str, sid: str, f: Path, pid=None, takeover: bool = Fal
             _log(f"register pid {agent}: {g.name} busy, still holds pid {pid}")
     if took:
         try:  # the older session's open run and its lanes go on in this one
-            progress.adopt_process_run(agent, sid, pid)
+            progress.adopt_process_run(agent, sid, pid, *((None, True) if takeover else ()))
         except Exception:
             _log(f"register run {agent}: {traceback.format_exc()[-300:]}")
 
@@ -3635,6 +3636,27 @@ def _naming_description(label: str, name: str, who: str, steps: list) -> str:
     return ""
 
 
+def _already_running(run: dict, lane: dict, label: str, steps: list) -> str:
+    """The advice for a launch whose description names, best and in every word, a step another working lane of its
+    member runs: two agents would do one step at once. '' when it names none such, when it names one of `steps` (those
+    it can take) as well, or when that lane recorded nothing on a step it only joined, which then goes to this
+    launch (progress._give_to_launch)."""
+    from . import crew, progress as pg
+    working = dict(pg.working_agents(run, own=True))
+    runs = [st for st in run.get("plan") or [] if st.get("state") == "running" and st.get("owner") in working
+            and pg._label_matches(st.get("label") or "", lane) and not pg._idle_joined(run, st["owner"], st, True)]
+    task = pg._task_text(label)
+    best = max((pg._name_score(task, st["name"]) for st in steps), default=(False, 0, 0.0))
+    for st in runs:
+        score = pg._name_score(task, st["name"])
+        if (score[0] or score[1] and score[2] == 1.0) and score > best:
+            other = working[st["owner"]]
+            return (f"“{st['name']}” already runs in {crew.who(other.get('persona') or other.get('label'))}'s lane "
+                    f"“{other.get('label')}” ({st['owner']}): this launch takes no step, and two agents would edit the "
+                    f"same files. Send the work to that agent (SendMessage), or stop it first (TaskStop {st['owner']})")
+    return ""
+
+
 def _launch_naming(agent: str, data: dict) -> tuple:
     """A crew launch from the main session, checked before it starts with the matcher that binds a launch to a step
     once it runs (progress._bind_step): a step binds only to the launch whose description names it, so a launch that
@@ -3668,6 +3690,9 @@ def _launch_naming(agent: str, data: dict) -> tuple:
     run = pg.normalize(run)
     lane = {"label": label, "persona": pg.persona(kind, label), "type": kind}
     steps = _launchable_steps(run, lane)
+    twice = _already_running(run, lane, label, steps)
+    if twice:
+        return None, [twice]
     if not steps:
         return None, []
     done = [st for st in run.get("plan") or [] if st.get("state") in pg.DONE and st.get("label")
@@ -3683,8 +3708,8 @@ def _launch_naming(agent: str, data: dict) -> tuple:
     if tied:
         given = [(st["name"], _naming_description(label, st["name"], m["name"], steps)) for st in tied]
         names = ", ".join(f"“{n}”" for n, _ in given)
-        return None, [f"the launch “{label}” names {names} equally, so when it starts it takes the oldest step "
-                      f"waiting for {who}, not one by its name. The description that takes one: "
+        return None, [f"the launch “{label}” names {names} equally, so it starts with no step of {who}'s. "
+                      f"The description that takes one: "
                       + " · ".join(f"“{d}” for “{n}”" for n, d in given if d)
                       + f"; for this launch, dev progress assign \"<step>\" --to \"{label}\" links the one it does"]
     waiting = [st for st in steps if not pg._queued_lanes(st) and st.get("state") in ("pending", "unverified")

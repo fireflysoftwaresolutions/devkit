@@ -68,6 +68,11 @@ MAX_BYTES = 8_000_000  # the end of a very long member transcript is enough
 # --approves approves only with the
 # token of that stop (progress._passed_now); without one, nothing approves.
 PASSED = "crew_passed"
+# The session record's stops judged clean whose report's Check is not ✓, {agent id: {ts, approves, missing}}: such a
+# stop approves nothing by its own Check, but the `--approves` verdicts its member gave count: a request for changes
+# always, a ✓ on one step only when `approves` (its proofs also hold for a positive report; `missing` names those
+# that do not).
+HEARD = "crew_heard"
 # The session record's send-backs, {agent id: {who, life}}: the lane life (its start, or its last resume) whose stop
 # the gates sent back. A member is sent back once per life; its next stop of that life is still judged.
 GATED = "crew_gated"
@@ -644,6 +649,7 @@ def _execution_receipt_words(words, receipt, cwd, repo=""):
         if sub not in (None, "run", "prove", "audit", "red", "mutants") or getattr(args, "show", False):
             return []  # --show only lists the red runs of before
         normalized = ["dev", "test", sub or "run"]
+        receipt["plain"], receipt["paths"] = sub is None, [str(p) for p in getattr(args, "paths", None) or []]
     elif args.cmd == "ci":
         if not args.run or args.mark_passed or args.dry_run or args.evidence \
                 or args.query in ("audit", "init", "watch", "watches"):
@@ -877,6 +883,7 @@ def _receipt_words(receipt, cwd, agent, repo=""):
         receipt["executable"] = os.path.realpath(resolved)
         receipt["provenance"] = "host-default" if host_default else "explicit-path"
         words = ["dev"] + words[1:]
+        receipt["here"] = here
         return _execution_receipt_words(words, receipt, cwd, repo) if words[1:2] in (["test"], ["sec"], ["ci"]) \
             else words
     return []
@@ -938,14 +945,82 @@ def _attempts(proof, receipts, cwd, agent, repo=""):
     return relevant, missed
 
 
-def _proof_met(proof, receipts, cwd, agent, successful=False, why=None, repo=""):
+def _not_started(receipt) -> bool:
+    """Plain `dev test` that ran no test because the branch reaches a large part of the suite (testx._wide): neither
+    a pass nor a failure, so it proves nothing and never stands in front of the run of named files it asks for."""
+    return not receipt["ok"] and not receipt.get("piped") and \
+        "not started: this branch differs from" in str(receipt.get("output") or "")
+
+
+def _partial(receipt) -> bool:
+    """Plain `dev test` that ran only the tests of the uncommitted changes, because the branch reaches too many: it
+    says so on a line of its own, or as `partial` in its JSON. Committed work was not tested, so its pass alone proves
+    nothing."""
+    if not receipt.get("plain"):
+        return False
+    output = str(receipt.get("output") or "")
+    try:
+        data = core.load_json(output)
+    except (TypeError, ValueError):
+        data = None
+    return bool(data.get("partial")) if isinstance(data, dict) else \
+        re.search(r"(?m)^\W*partial: ", output) is not None
+
+
+def _covers(receipt, rel: str) -> bool:
+    """Does a `dev test run <paths…>` receipt name the test file `rel` (a repository path), itself, one of its tests
+    (`file::test`) or a folder that holds it? A path counts from the folder the command ran in, or from its
+    repository's root."""
+    here = str(receipt.get("here") or "")
+    top = core.gitout(here, "rev-parse", "--show-toplevel") if os.path.isdir(here) else ""
+    for path in receipt.get("paths") or []:
+        path = path.split("::", 1)[0]
+        for base in {here, top} - {""}:
+            named = os.path.relpath(os.path.realpath(os.path.join(base, path)), os.path.realpath(top or base))
+            if named in (rel, ".") or rel.startswith(named + "/"):
+                return True
+    return False
+
+
+def _named_runs(ran, tests) -> tuple:
+    """For a `dev test` proof whose latest run is partial, or names its test files: (is it met?, the changed test files
+    in `tests` that no passing run covers). A passing run of everything the change affects meets it, and so do runs of
+    named files that together cover the member's changed test files, the latest run of each file deciding."""
+    whole = [r for r, kind, _ in ran if kind != "dev test" or not (r.get("paths") or _partial(r))]
+    if any(_verification_eligible(r, "dev test") for r in whole[-1:]):
+        return True, []
+    named = [r for r, _, _ in ran if r.get("paths")]
+    missing = [f for f in tests if not any(_verification_eligible(r, "dev test")
+                                           for r in [x for x in named if _covers(x, f)][-1:])]
+    return bool(named) and not missing, missing
+
+
+def _proof_met(proof, receipts, cwd, agent, successful=False, why=None, repo="", tests=()):
     """Whether a receipt meets `proof` (and, `successful`, its latest run verified a success). `why`: a list that gets
     (evidence, fix) for the latest attempt that did not meet it, so the send-back names the actual reason. `repo`: the
     member's repository (`_member_checkout`), where a proof counts too. A piped receipt verifies no success: a piped
-    `dev progress step` can still be met by its lane's record (`_step_recorded`), which the audit trail keeps."""
+    `dev progress step` can still be met by its lane's record (`_step_recorded`), which the audit trail keeps.
+    `tests`: the test files the member changed, which a `dev test` proof made of named files has to cover."""
     relevant, missed = _attempts(proof, receipts, cwd, agent, repo)
-    if relevant and (not successful or _verification_eligible(*relevant[-1][:2])):
+    ran = [r for r in relevant if not _not_started(r[0])]
+    if relevant and not successful:
         return True
+    if ran and _verification_eligible(*ran[-1][:2]):
+        met, missing = _named_runs(ran, tests) if proof == "dev test" else (True, [])
+        if not met and why is not None:
+            files = " ".join(missing[:5]) or "<test files>"
+            why.append((f"no passing `dev test` covers {', '.join(missing[:5])}, which you changed" if missing else
+                        "the latest `dev test` was partial: it ran only the tests of your uncommitted changes",
+                        f"run `dev test run {files}`" + ("" if missing else " with the tests of the files you changed")
+                        + ": it counts as this proof"))
+        return met
+    if relevant and not ran:
+        if why is not None:
+            why.append((f"the latest `{proof}` did not start (this branch reaches too many tests), so it ran none",
+                        "run `dev test run <test files>` with the tests of the files you changed: it counts as this "
+                        "proof"))
+        return False
+    relevant = ran
     if why is not None:
         run = f"`{proof}{PROOF_ARGS.get(proof, '')}`"
         last = relevant[-1][0] if relevant else None
@@ -996,12 +1071,12 @@ def _step_recorded(proof, receipts, cwd, agent, repo="", recorded=()) -> str:
 # attest its own proof (the escape-hatch rule of `--ci-passed`, gitx._evidence_or_attest).
 CI_PROOF = "dev ci --run"
 WAIVER_LINE = "Waived proof: dev ci --run — <why>"  # a line of the brief; <why> is a sentence, as a root cause is
-_WAIVER = re.compile(r"(?im)^[ \t>*-]*waived proof:[ \t]*`?dev[ \t]+ci[ \t]+--run`?"
+_WAIVER = re.compile(r"(?im)^[ \t>*-]*(?:\d+[.)][ \t]+)?waived proof:[ \t]*`?dev[ \t]+ci[ \t]+--run`?"
                      r"(?:[ \t]*[—–:,]|[ \t]+-|[ \t]+because)[ \t]+(\S[^\n]*?)[ \t]*$")
 _TEMPLATE = re.compile(r"<[^<>\n]+>")  # a <placeholder> left in the line: not a reason
 CI_FIX = (f"run `{CI_PROOF}`. If your brief or the project forbids that run, only the tech lead can meet the proof "
-          f"for you, with either of these: this line in your brief, `{WAIVER_LINE}`, or a passed `{CI_PROOF}` of "
-          "their own on exactly the tree you leave. Ask with `dev crew ask`; your own `dev ci --mark-passed` does not "
+          f"for you, with either of these: this line in your brief or in their message to you, `{WAIVER_LINE}`, or a "
+          f"passed `{CI_PROOF}` of their own on exactly the tree you leave. Ask with `dev crew ask`; your own `dev ci --mark-passed` does not "
           "meet it")
 
 
@@ -1020,12 +1095,33 @@ def _brief(path) -> str:
 
 
 def brief_waiver(path) -> str:
-    """Why the member's brief waives `dev ci --run`: the reason of its first `Waived proof: dev ci --run — <why>` line
-    (WAIVER_LINE; a colon, a hyphen or "because" may stand for the dash) that gives one, a sentence of at least
-    gitx.CAUSE_MIN characters with no <placeholder> left; else ''. Nothing else in the brief waives it, and no other
-    proof can be waived."""
+    """Why the member's brief waives `dev ci --run` (_waiver_in), or ''."""
+    return _waiver_in(_brief(path))
+
+
+def sent_waiver(agent, session, lane) -> str:
+    """Why a message the tech lead sent this lane waives `dev ci --run` (_waiver_in), or '': a brief cannot change
+    after the launch, so the tech lead's `dev crew answer` or `dev crew ask --to` carries the line. Only a message the
+    run records from the main session to exactly this lane counts, never one a member wrote."""
+    if not session or not lane:
+        return ""
+    try:
+        from . import progress
+        run = progress.load_run(agent or "claude", session) or {}
+        sent = [m for m in progress.settled_messages(run) + list(run.get("messages") or [])
+                if m.get("from") == "main" and m.get("to") == lane]
+    except Exception:
+        return ""
+    return next((why for why in (_waiver_in(str(m.get("text") or "")) for m in reversed(sent)) if why), "")
+
+
+def _waiver_in(text: str) -> str:
+    """The reason of the first `Waived proof: dev ci --run — <why>` line of `text` (WAIVER_LINE; a colon, a hyphen or
+    "because" may stand for the dash, and the line may be a list item and hold bold text) that gives one, a sentence
+    of at least gitx.CAUSE_MIN characters with no <placeholder> left; else ''. Nothing else in the text waives it, and
+    no other proof can be waived."""
     from . import gitx
-    for m in _WAIVER.finditer(_brief(path)):
+    for m in _WAIVER.finditer(text.replace("**", "")):
         why = " ".join(m.group(1).split())
         if len(why) >= gitx.CAUSE_MIN and not _TEMPLATE.search(why):
             return why
@@ -1050,9 +1146,10 @@ def _ci_markers(top) -> list:
         return []
 
 
-def _ci_instead(transcript_path, top, by_lead: bool) -> str:
+def _ci_instead(transcript_path, top, by_lead: bool, sent: str = "") -> str:
     """How the tech lead met `dev ci --run` for the member, as the audit record says it, or '' (the gate refuses as
-    before): (1) the tech lead's brief waives it (`brief_waiver`; `by_lead`: the main session launched the member);
+    before): (1) the tech lead's brief waives it (`brief_waiver`; `by_lead`: the main session launched the member), or
+    a message of theirs to the member does (`sent`: sent_waiver);
     (2) a passed `dev ci --run` (or `--resume`) holds the checkout's tree as it is now (gitx.work_tree, computed only
     when such a marker exists). A marker does not say who ran it, but devkit writes a `run` marker only after every
     step passed, so a run on the same tree is the same evidence; a `marked` one only attests a run and never counts."""
@@ -1061,6 +1158,8 @@ def _ci_instead(transcript_path, top, by_lead: bool) -> str:
     why = brief_waiver(transcript_path) if by_lead else ""
     if why:
         return f"a waiver in the tech lead's brief: {why}"
+    if sent:
+        return f"a waiver in the tech lead's message: {sent}"
     runs = [m for m in _ci_markers(top) if m.get("how") in ("run", "resumed")]
     if not runs:
         return ""
@@ -1321,10 +1420,12 @@ def crew_gates(member, transcript_path, cwd, roster=None, agent: str = "", sessi
             if " ".join(str(proof or "").split()) == "dev test red" and _proof_met(
                     "dev test mutants", receipts, cwd, agent, True, None, repo):
                 continue  # tests that pin what the code does already are never red: planted faults prove them
-            if proof and _proof_owed(x, proof_kinds, inv, top) and not _proof_met(proof, receipts, cwd, agent,
-                                                                             successful, why, repo):
+            tests = [f for f in kinds if not os.path.isabs(f) and not f.startswith("~") and _is_test(f)
+                     and os.path.isfile(os.path.join(top, f))] if top else []
+            if proof and _proof_owed(x, proof_kinds, inv, top) and not _proof_met(proof, receipts, cwd, agent, successful,
+                                                                                  why, repo, tests):
                 ci = " ".join(str(proof).split()) == CI_PROOF
-                how = _ci_instead(transcript_path, top, by_lead) if ci else \
+                how = _ci_instead(transcript_path, top, by_lead, sent_waiver(agent, session, lane)) if ci else \
                     _step_recorded(proof, receipts, cwd, agent, repo, recorded)
                 if how:
                     if accepted is not None:
@@ -1402,7 +1503,7 @@ def _keep_for_lead(sess: dict, key: str, who: str, tasks: list):
 def _unpass(sess: dict, key: str):
     """This member's pass token and let-through findings go (and each record's key with its last entry), before its
     stop is judged: what an earlier stop left never counts for this one."""
-    for field in (PASSED, FINDINGS):
+    for field in (PASSED, HEARD, FINDINGS):
         entries = sess.get(field)
         if isinstance(entries, dict):
             entries.pop(key, None)
@@ -1421,6 +1522,17 @@ def let_through(sess: dict, key: str) -> list:
     rec = entries.get(key) if isinstance(entries, dict) else None
     found = rec.get("findings") if isinstance(rec, dict) else None
     return [dict(f) for f in found if isinstance(f, dict)] if isinstance(found, list) else []
+
+
+def _gives_check_mark(data: dict, agent: str) -> bool:
+    """Does the stopping member's lane hold a ✓ it gave with `--approves` (progress._approve_later)?"""
+    try:
+        from . import approvals, progress
+        _, lane = progress.lane_of(agent or agent_of(data.get("agent_transcript_path") or ""),
+                                   data.get("session_id") or "-", data.get("agent_id") or "")
+        return any(approvals.glyph(v.get("check")) == "✓" for v in (lane or {}).get("verdicts") or [])
+    except Exception:
+        return True  # unknown: judged as one that does, so its ✓ still needs the proofs
 
 
 def _life(data: dict, agent: str = ""):
@@ -1472,7 +1584,9 @@ def check(name, data: dict, sess: dict, pid: str = "", roster=None, lead_name: s
     hook writes once this returns, whether or not an earlier stop of the lane was sent back. A stop with findings, a
     missing transcript or agent id, or a crash write none and drop the token an earlier stop left, so that member's
     review steps and --approves verdicts approve nothing at its lane's end (progress._passed_now), and neither does
-    a stop that never reaches this check or whose record write is dropped."""
+    a stop that never reaches this check or whose record write is dropped. A clean stop whose Check is not ✓ is
+    recorded as heard (HEARD): its member's requests for changes count, and a ✓ it gave one step counts only when its
+    proofs would also hold for a positive report."""
     try:
         key = data.get("agent_id") or str(name or "")
         _unpass(sess, key)
@@ -1485,9 +1599,12 @@ def check(name, data: dict, sess: dict, pid: str = "", roster=None, lead_name: s
         report = canary.final_message(data, "agent_transcript_path")
         status = canary.parse_status(report)
         positive = approvals.glyph((status or {}).get("check")) == "✓"
-        findings = (judge or crew_gates)(m or name, transcript, data.get("cwd") or "", roster, agent,
+
+        def judged(successful, met):
+            return (judge or crew_gates)(m or name, transcript, data.get("cwd") or "", roster, agent,
                                          session=data.get("session_id") or "", lane=data.get("agent_id") or "",
-                                         by_lead=_by_lead(lead_name), accepted=accepted, successful=positive)
+                                         by_lead=_by_lead(lead_name), accepted=met, successful=successful)
+        findings = judged(positive, accepted)
         who = crew.who(m) if m else str(name or "Agent")
         if accepted:  # a proof met another way is a choice someone can review: `dev audit --action crew.gate`
             audit.record("crew.gate", pid or "", f"{who}: " + "; ".join(
@@ -1496,6 +1613,10 @@ def check(name, data: dict, sess: dict, pid: str = "", roster=None, lead_name: s
         if not findings:
             if data.get("agent_id") and positive:
                 sess.setdefault(PASSED, {})[key] = time.time()
+            elif data.get("agent_id"):
+                short = judged(True, []) if _gives_check_mark(data, agent) else []
+                sess.setdefault(HEARD, {})[key] = {"ts": time.time(), "approves": not short,
+                                                   "missing": ", ".join(f["item"] for f in short)}
             return None
         life, rules = _life(data, agent), sorted({f["rule"] for f in findings})
         again = _sent_back(sess, key, life)

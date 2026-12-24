@@ -24,6 +24,9 @@ rule that applies (speaker):
 6. otherwise devkit does not know (`unknown`), and a command that needs to know refuses. A session found only by
    recency (an agent's command whose process no session record holds) always ends here or at a member.
 
+A wait whose call went out without its token, because the session record was busy when the hook stamped it, is named
+by the pin its shell wrote all the same (rule 0d, _shell_pinned): this process runs in that very shell.
+
 A wait (consumer) reads the ledger more strictly: a call counts only when it typed this very `dev` command, nothing
 more, so the tech lead's `dev watch --wait` never becomes a member's because the member's open
 `dev watch --wait --timeout 9` holds the same words; and when two members' open calls typed it alike, it is neither's
@@ -291,6 +294,11 @@ def _find(cwd=None, argv=None, now=None, exact: bool = False, settle: bool = Tru
                       members)
     if text is not None and (changes or exact):  # a wait takes one caller's events: checked like a state change
         return _Found(Speaker(agent, sid, "", "unknown", False, text.why), agent, how, (), "")
+    if token is None and text is None and exact:  # rule 0d: a wait whose call went out without its token
+        shell = _shell_pinned(agent, sid, args, now)
+        if shell:
+            return _Found(Speaker(agent, sid, shell[0], "text-pinned", True), agent, how, (shell[1],), shell[0],
+                          (shell[0],) if shell[0] != "main" else ())
     if token is None and agent == "codex":  # rule 0b: the Codex thread that runs the command
         thread = _thread_rule(agent, sid, args, changes, now)
         if thread:
@@ -1562,8 +1570,10 @@ def _verify(agent: str, sid: str, value: str, now, args=()) -> _Verdict:
     entry, kept = _read_entry(sid, tid), False
     if entry is not None and entry.get("closed"):  # its call closed; only its record could not be written
         entry = None
-    if entry is None and tid in closed and not state_changing(args):
-        # a background call closes as soon as it starts: its kept record names its caller for its reads and waits
+    if entry is None and (tid in closed or tid in opened) and not state_changing(args):
+        # a background call closes as soon as it starts: its kept record names its caller for its reads and waits. The
+        # hook takes the call off the ledger before the session record lists it as closed, and with many lanes that
+        # record is busy: until then (or for good, when the write is dropped) the call is still listed as opened
         entry = next((e for e in _kept_background(sid, now or time.time()) if str(e.get("tool_use_id")) == tid), None)
         kept = entry is not None
     if entry is None:
@@ -1931,6 +1941,30 @@ def _types(entry: dict, args: list) -> bool:
     if entry.get("cut") or entry.get("dev_args"):
         return bool(args) and progress.args_hash(args) in (entry.get("dev_args") or [])
     return _is_exactly(entry, args)
+
+
+def _shell_pinned(agent: str, sid: str, args: list, now):
+    """Rule 0d, for a wait only: the session record was busy when the hook stamped this call, so it went out without
+    its token, and its shell still wrote its pin (hooks._pin_only). The call that typed this very command, open or
+    kept as a background call, names its caller when this process runs in the pinned shell, by the checks a token's pin
+    passes (_pinned), under that call's own agent process. -> (caller, tool_use_id), or None."""
+    from . import core, progress
+    if os.environ.get(CALL_VAR) or os.environ.get(LANE_VAR):
+        return None
+    now = now or time.time()
+    chain = _chain()
+    pids = [p for p, _ in chain]
+    agents = [p for p, line in chain if core.is_agent_process(line, p)]
+    for e in [*progress.open_calls(sid, now), *_kept_background(sid, now)]:
+        owner, tid = e.get("agent_pid"), str(e.get("tool_use_id") or "")
+        if e.get("pin_by") != "shell" or str(e.get("session")) != str(sid) or str(e.get("agent")) != str(agent) \
+                or not isinstance(owner, int) or agents[:1] != [owner] or not _typed_exactly(e, args):
+            continue
+        if agent == "claude" and str(e.get("host_thread") or "") != (os.environ.get(THREAD_VAR) or "").strip():
+            continue
+        if not isinstance(_pinned(sid, tid, e, pids[:pids.index(owner)], tuple(pids)), _Verdict):
+            return str(e.get("caller") or "main")[:80], tid
+    return None
 
 
 def _text_resolved(agent: str, sid: str, args: list, changes: bool, now, strict: bool = False):

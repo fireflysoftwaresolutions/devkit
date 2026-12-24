@@ -3145,6 +3145,28 @@ def cmd_flow(a):
     return 0
 
 
+def _progress_show(a, pg) -> int:
+    """`dev progress show`: the plan's steps with their state, owner and what they wait for, filtered."""
+    run = pg.normalize(pg.load_run(*pg.current_session()) or {})
+    if not run.get("goal"):
+        ui.err("no progress run in this session: dev progress start \"<goal>\"")
+        return 2
+    want = (a.step or "").lower()
+    picked = [s for s in run.get("plan") or [] if (not a.state or s.get("state") in a.state)
+              and (not want or want in s["name"].lower())]
+    if a.json:
+        print(json.dumps([{"n": run["plan"].index(s) + 1, "name": s["name"], "state": s.get("state"),
+                           "activity": s.get("activity") or "", "member": s.get("label") or "",
+                           "lane": s.get("owner") or "main", "after": s.get("after") or [],
+                           "waits_for": pg.deps_open(run, s) if s.get("state") in ("pending", "blocked") else [],
+                           "scope": s.get("scope") or [], "estimate_min": s.get("est")} for s in picked],
+                         indent=1, ensure_ascii=False))
+        return 0
+    print(f"{run['goal']} · {pg.headline(run)}")
+    print("\n".join(pg.plan_lines(run, time.time(), only={s["name"] for s in picked})) or "  no step matches")
+    return 0
+
+
 def cmd_progress(a):
     from . import progress as pg
     act = a.progress_cmd
@@ -3274,9 +3296,14 @@ def cmd_progress(a):
             return 2
         print(pg.render_update(run) if getattr(a, "verbose", False) else pg.changed_lines(run, marks))
         return 0
+    if act == "show":
+        return _progress_show(a, pg)
     if act == "history":
         run = pg.normalize(pg.load_run(*pg.current_session()) or {})
+        only = (a.step or "").lower()
         for h in run.get("history") or []:
+            if only and only not in str(h.get("step") or "").lower():
+                continue
             print(f"  {core.fmt_ts(h['ts'])}  {h['step']:<32} {h.get('from') or '-':>8} → {h['to']:<8} "
                   f"{ui.dim(h.get('by', ''))}  {h.get('why', '')[:80]}")
         return 0
@@ -5369,7 +5396,8 @@ def build_parser(only: str = None):
     x = gsp.add_parser("assign", help="hand a plan step to a subagent: the one launched with this description owns it")
     x.add_argument("which", help="step number or part of its name")
     x.add_argument("--to", nargs="+", required=True, help="the subagent's description or name, e.g. Neo")
-    x.add_argument("--scope", help="the files it owns, comma-separated globs; an edit outside them gets advice")
+    x.add_argument("--scope", help="the files it owns, comma-separated globs; an edit outside them gets advice. "
+                                      "\"+a/**\" adds to the scope the step has, \"-a/**\" takes from it")
     x.add_argument("--why", help="assign a member the crew's RACI does not make Responsible (recorded)")
     x.add_argument("--activity", help="the step's kind of work, an id from dev crew raci (backend, ux, …): it decides "
                                       "the RACI check and the approver, in any language")
@@ -5389,7 +5417,13 @@ def build_parser(only: str = None):
         x.add_argument("which", help="step number or part of its name")
         x.add_argument("--why", required=True, help="the reason (kept in the run's history)")
         x.add_argument("-v", "--verbose", action="store_true", help="print the whole plan, not only the changed steps")
-    gsp.add_parser("history", help="every step change: when, from → to, by whom, why")
+    x = gsp.add_parser("show", help="the plan's steps: state, owner, what each waits for")
+    x.add_argument("--state", action="append", choices=["pending", "running", "blocked", "unverified", "done", "skipped"],
+                   help="only the steps in this state (repeats)")
+    x.add_argument("--step", help="only the steps whose name holds this text")
+    x.add_argument("--json", action="store_true", help="every field, for a script")
+    x = gsp.add_parser("history", help="every step change: when, from → to, by whom, why")
+    x.add_argument("--step", help="only the steps whose name holds this text")
     x = gsp.add_parser("time", help="how long things take: turns, slow commands, subagents, hooks, estimate accuracy")
     x.add_argument("--days", type=int, default=7)
     x.add_argument("-p", "--project")

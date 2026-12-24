@@ -212,7 +212,8 @@ dev crew graph --global              # every live session on this Mac (the defau
 - **A member's own close lands at once.** `dev progress step "…" --check "…"` from the member closes its lane's
   only running step (`--step "<name>"` names one), and the steps after it start. With two or more running it is
   refused (`say which with --step`); with none it prints ⚠ and closes nothing, except in a reviewer's lane that runs
-  one review, where it records on that review. The line shows ✓ only when a step's
+  one review, where it records on that review. It also closes nothing when the only running step joined the lane from
+  the queue after other work and the text does not name it: `--step` closes that one. The line shows ✓ only when a step's
   state changed. A review step is the exception: it ends with the member's
   report, done only when the crew gates pass it, so a reviewer's lane may hold more than one review (one launch can
   name them all). On Claude Code, a member's close is refused while a background command it started has not ended: run it
@@ -221,8 +222,11 @@ dev crew graph --global              # every live session on this Mac (the defau
   `dev progress note "…" --step "<name>" --check "…"`, which the crew gate accepts as the step's record.
 - **A member's next steps wait on the steps themselves.** A pending step keeps its assignment, so a lane that ends,
   stops, or resumes never drops it. A free lane takes, in order: the step its launch names, an answered blocked step,
-  the steps bound to that lane, then the steps given to its member, each oldest first. To bind a step to one lane,
-  assign it with that lane's launch description (`--to "<description>"`; the notice prints the line). A step bound to
+  the steps bound to that lane, then, only when it is its member's one working lane, the steps given to its member,
+  each oldest first. With two working lanes, a step given to the member joins neither by itself: launch the member
+  for it, or bind it to one lane with that lane's launch description (`--to "<description>"`; the notice prints the
+  line). A launch whose description names two steps equally, or none while several wait, takes no step until you
+  assign it one the same way. `dev crew brief --step` holds its step for the launch you start from it. A step bound to
   a lane that has ended goes to the member's next launch, and a resume of that lane still takes it. The member is told
   `“<step>” is your step now`. A step that joined a lane from the queue, or came back after a reopen, closes at the
   lane's end only on work the lane did since it took the step; otherwise it waits for the member's next lane.
@@ -447,7 +451,8 @@ them).
    notice. On Codex, the gates read a member's executed command without devkit's own stamps in front of it.
 
    When the member must not run `dev ci --run` (a shared checkout, runner preparation that must not run twice), put
-   `Waived proof: dev ci --run — <why>` on a line of its own in the brief, or run `dev ci --run` yourself on the tree
+   `Waived proof: dev ci --run — <why>` on a line of its own in the brief, or in a message to the member after the
+   launch (`dev crew answer`, `dev crew ask --to`), or run `dev ci --run` yourself on the tree
    it leaves: only you can meet that proof for a member, and its own `dev ci --mark-passed` does not.
 
    `dev canary` counts the crew apart (`crew 12/13`), and `dev audit --action crew.gate` lists the gate findings. A
@@ -469,7 +474,8 @@ them).
    is the approver for. A member's verdict, its review's Check or its `--approves`, counts only at the end of its
    lane, once the crew gates pass its report without a finding: a report sent back or let through with findings
    approves nothing, and the work stays owed; when the lane ends, one notice tells you which reviews and verdicts did
-   not count. A review recorded with ✗ (changes requested) lets the step after it start; the reviewed work stays
+   not count, and why. Under a report whose Check is ✗ or ⚠, a request for changes still counts, and a ✓ given to one
+   step with `--approves` counts when every proof holds, so a reviewer records one verdict per step. A review recorded with ✗ (changes requested) lets the step after it start; the reviewed work stays
    unapproved. Your own `--approves` counts at once. Every other step waits for done or skipped, and the run cannot
    end while a step is unverified or an approval is owed.
 4. **Check the work, don't trust the report:** read the diff (`git diff --stat`, then the files that matter), run the

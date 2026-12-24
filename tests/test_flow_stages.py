@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The size of a run, its stages, and the gate that product code waits for.
 Run: python3 -m unittest tests.test_flow_stages"""
+import json
 import re
 import sys
 import unittest
@@ -466,6 +467,15 @@ class StageTests(FlowScenario):
         want = [(str(i), s[1]) for i, s in enumerate(flow.STAGES, 1)]
         for page in ("docs/crew.md", "plugin/skills/crew/SKILL.md"):
             self.assertEqual(re.findall(r"^\| (\d+) (\w+) \|", (root / page).read_text(), re.M), want, page)
+
+    def test_the_plan_can_be_read_by_state_and_name(self):
+        self.product("api=1h [backend]")
+        rc, out, err = progress_cli_out("show", "--state", "pending", "--step", "AP", "--json")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([(s["name"], s["state"], s["waits_for"]) for s in json.loads(out)],
+                         [("api", "pending", [flow.GATE])])
+        self.assertIn("○ 9. api", progress_cli_out("show", "--step", "api")[1])
+        self.assertNotIn("frame", progress_cli_out("show", "--step", "api")[1].split("\n", 1)[1])
 
     def test_a_run_with_two_steps_of_code_and_no_size_gets_one_hint(self):
         for kinds, hinted in ((("backend", "frontend"), True), (("backend", "docs"), False)):

@@ -2482,7 +2482,7 @@ def _raci_assign(run: dict, s: dict, label: str, why: str, now: float, activity:
 
 
 def assign(which, label: str, cwd: str | None = None, now: float | None = None, scope: str = "",
-           from_agent: str | None = None, why: str = "", activity: str = "") -> dict:
+           from_agent: str | None = None, why: str = "", activity: str = "", hold: bool = False) -> dict:
     """Hand a plan step to a subagent: the step keeps an intent for the member, or for the one lane its launch
     description names, and the first of the member's working lanes that is free takes it, oldest intent first
     (_route_to_lane; never a lane busy with another step, nor one whose member ended or went stale, working_agents,
@@ -2492,11 +2492,13 @@ def assign(which, label: str, cwd: str | None = None, now: float | None = None, 
     and scratchpad/<member id>/), by the rule `dev crew delegate` refuses one by
     (dispatch._scope_entries, dispatch._repository_globs). The crew's RACI
     must make the member Responsible for the step's kind of work; `why` overrides it, recorded. `activity`: the
-    step's kind of work, an id from dev crew raci, which then decides whatever language the step is written in."""
+    step's kind of work, an id from dev crew raci, which then decides whatever language the step is written in.
+    `hold`: a brief is being written for a new launch of the member, which takes the step (coord.joins_by_role).
+    A scope whose entries all start with + or - changes the one the step has (`+docs/api.md,-lib/old/**`)."""
     from . import dispatch
     _main_only(from_agent, "assigns the plan's steps", cwd)
     activity = _activity_id(activity) if activity else ""
-    globs = dispatch._scope_entries(scope or "")
+    globs, drops = _scope_change(scope or "")
     now = now or time.time()
     agent, sid = current_session(cwd)
     with _tx(agent, sid):
@@ -2505,6 +2507,13 @@ def assign(which, label: str, cwd: str | None = None, now: float | None = None, 
         if not s:
             raise ValueError(f"no step “{which}” in the plan")
         checkout = _scope_checkout(globs, run.get("project") or "", cwd)
+        if drops is not None and s.get("scope"):  # a change of the scope it has: it keeps the checkout it counts in
+            bound = s.get("checkout") or ""
+            if checkout and checkout != bound:
+                raise StepError(f"“{s['name']}” has a scope that counts in "
+                                f"{core.tilde(bound) if bound else 'every checkout'}, and this change names "
+                                f"{core.tilde(checkout)}: give the whole scope again, without + or -")
+            checkout = bound
         try:
             from . import crew
             member = (crew._for_label(label) or {}).get("id") or ""
@@ -2513,6 +2522,18 @@ def assign(which, label: str, cwd: str | None = None, now: float | None = None, 
         own = "" if folder_twin(run["plan"], s["name"], skip=s) else s["name"]  # a folder two steps share is neither's
         globs, rewrites = dispatch._repository_globs(globs, run.get("project") or "", cwd, member=member,
                                                      session=(agent, sid), step=own)
+        if drops is not None:
+            gone, _ = dispatch._repository_globs(drops, run.get("project") or "", cwd, member=member,
+                                                 session=(agent, sid), step=own)
+            had = [g for g in s.get("scope") or [] if isinstance(g, str)]
+            unknown = [g for g in gone if g not in had]
+            if unknown:
+                raise StepError(f"“{s['name']}” has no {', '.join(unknown)} in its scope ({', '.join(had) or 'none'}): "
+                                f"take a glob out as it is written there")
+            globs = list(dict.fromkeys([g for g in had if g not in gone] + globs))
+            if not globs:
+                raise StepError(f"that leaves “{s['name']}” with no scope, so its lane could write any file: give the "
+                                f"scope it should have")
         _tell_rewrites(run, s["name"], rewrites, now, checkout)
         _raci_assign(run, s, label, why, now, activity=activity, files=globs or None)
         _refuse_own_review(run, s, label)
@@ -2551,28 +2572,40 @@ def assign(which, label: str, cwd: str | None = None, now: float | None = None, 
             _audit("crew.confirm", run["agents"][unbound[0]].get("persona") or label, f"Morpheus assigned "
                    f"“{s['name']}” to a lane without a launch record", project=run.get("project") or "",
                    agent_id=unbound[0][:16])
-        _route_to_lane(run, s, label, live, now)
+        _route_to_lane(run, s, label, live, now, hold)
         _advance_main(run, now)
         _save(run)
     return run
 
 
+def _scope_change(scope: str) -> tuple:
+    """A `--scope` value as (globs, drops): a whole scope gives (its globs, None); one whose entries all start with +
+    or - gives the globs to add and those to take out of the scope the step has. StepError for a mix of both."""
+    from . import dispatch
+    entries = [x.strip() for x in scope.split(",") if x.strip()]
+    signed = [x for x in entries if x[0] in "+-"]
+    if not signed:
+        return dispatch._scope_entries(scope), None
+    if len(signed) < len(entries):
+        raise StepError("start every entry of --scope with + or - to change the scope the step has, or none to replace "
+                        "it: --scope \"+docs/api.md,-lib/old/**\"")
+    return tuple(dispatch._scope_entries(",".join(x[1:] for x in signed if x[0] == sign)) for sign in "+-")
+
+
 def _tell_own_overlap(run: dict, s: dict, label: str, globs: list, checkout: str, top: str, now: float):
     """Tell the tech lead when the scope `globs` that step `s` gets overlaps the scope of another step of the same
-    member (`label`) that is open, or done with its approval still owed (approvals_owed): one lane may run both, and
+    member (`label`) that a lane runs now, or that is done while a review of it is at work: one lane may run both, and
     a file both scopes hold counts as the work of the step the lane runs when it writes it (_worked_on_since), except
-    while a review of the done one is at work, when it counts as that step's rework. The overlap check of two working
+    during that review, when it counts as the reviewed step's rework. A step that waits, or one that is finished with
+    no review at work, is no news: a follow-up on the same files is the usual case. The overlap check of two working
     lanes refuses such a scope between members; within one member it only warns."""
     def member(lab):
         return member_id(lab) or str(lab or "").strip().lower()
-    owed = []
 
-    def unsettled(x):  # open, or done and still owed its approval
-        if x.get("state") != "done":
-            return x.get("state") not in DONE
-        if not owed:
-            owed.append({n for _, names in approvals_owed(run) for n in names})
-        return x.get("name") in owed[0]
+    def unsettled(x):
+        return x.get("state") == "running" or x.get("state") == "done" and any(
+            r.get("state") == "running" and is_review_step(r) and x.get("name") in (r.get("after") or [])
+            for r in run.get("plan") or [])
     me = member(label)
     mine = [x for x in run.get("plan") or [] if x is not s and x.get("label") and member(x["label"]) == me
             and _same_checkout(checkout, x.get("checkout") or "") and unsettled(x)]
@@ -2708,7 +2741,7 @@ def _tell_unqueued(run: dict, s: dict, lanes: list, label: str, now: float):
               kind="notice")
 
 
-def _route_to_lane(run: dict, s: dict, label: str, live: list, now: float):
+def _route_to_lane(run: dict, s: dict, label: str, live: list, now: float, hold: bool = False):
     """Step `s`, just assigned to `label` or reopened, goes to its member by an intent kept on the step
     (coord.set_intent): bound to one lane when `label` is the launch description of exactly one of the member's
     lanes, live or ended (the tech lead is told when it ended: its resume or the member's next launch takes it), or
@@ -2717,7 +2750,8 @@ def _route_to_lane(run: dict, s: dict, label: str, live: list, now: float):
     the step runs now when one is free and its dependencies are done. Otherwise it waits in its intent, which outlives
     the member's lanes: the lane that frees first, a resume, or a new launch of the member takes it, oldest intent
     first (_release_ended_lanes, for a step bound to a lane that ended); a follow-up launch, only a step given to its
-    member after it started. A closed step goes to no lane: reopening it gives it back. A blocked step keeps waiting
+    member after it started. When two of the member's lanes work, only the lane that names it takes it
+    (coord.joins_by_role); with `hold`, none that works now does. A closed step goes to no lane: reopening it gives it back. A blocked step keeps waiting
     for its decision. Morpheus and the member are told why it waits. -> the lane that took it, or None."""
     from . import crew
     s["assignment_revision"] = (s.get("assignment_revision") or 0) + 1
@@ -2747,12 +2781,19 @@ def _route_to_lane(run: dict, s: dict, label: str, live: list, now: float):
         _post(run, "devkit", "main", f"the lane “{agents[named[0]].get('label')}” has ended, so “{s['name']}” "
               f"waits for that lane's resume (SendMessage, or Codex's send_input), or "
               f"{crew.who(coord.member_of(label))}'s next launch takes it", now, from_name="devkit")
+    if len(named) > 1:  # a lane launched again with the same description, or resumed beside it: the one that works
+        named = [k for k in named if k in lanes] or named
     bound = owner if owner in lanes else named[0] if len(named) == 1 else None
+    if hold and not bound:
+        coord.set_intent(run, s, coord.member_of(label) or label, None, now)["hold"] = now
+        return None
     if bound is None and len(lanes) == 1 and (agents.get(lanes[0]) or {}).get("follow_up") \
             and not coord.busy(run, lanes[0], s, review=is_review_step):
         # a follow-up of finished work takes none of the steps that waited at its launch; one given to its member
         # since, while it is the member's only lane and free, is its own
         bound = lanes[0]
+    if bound is None and len(lanes) == 1 and (agents.get(lanes[0]) or {}).get("unnamed"):
+        bound = lanes[0]  # its launch named no single step, so this assignment says which it does
     coord.set_intent(run, s, coord.member_of(label) or label, bound, now)
     for k in ([bound] if bound in lanes else []) + [k for k in lanes if k != bound]:
         _claim_lane(run, k, now)
@@ -2832,15 +2873,16 @@ def lane_wait(run: dict, s: dict, live: list) -> str:
         return ""
     who, name = crew.who(label), s["name"]
     bound = next((k for k in lanes if k in _queued_lanes(s)), None)
+    if not bound and (coord.intent(s) or {}).get("hold"):
+        return f"“{name}” waits for {who}'s launch its brief was written for (dev crew brief)"
     if not bound and len(lanes) > 1:
-        busy = [x["name"] for x in (_open_step_of(run, k, s) for k in lanes) if x]
         agents = run.get("agents") or {}
         labels = [lab for lab in (agents[k].get("label") or "" for k in lanes)
                   if lab and sum(1 for _, v in live if _label_matches(lab, v)) == 1]
         one = ("; to give it to one of them, assign it with that lane's launch description: "
                + " · ".join(f'dev progress assign "{name}" --to "{lab}"' for lab in labels)) if labels else ""
-        return (f"{who} works in {len(lanes)} lanes: “{name}” joins the first of them whose step closes"
-                + (f" ({_quoted_and(busy)})" if busy else "") + one)
+        return (f"{who} works in {len(lanes)} lanes, and none of them was told of “{name}”: it waits for a launch that names it"
+                + one)
     aid = bound or lanes[0]
     cur = _open_step_of(run, aid, s)
     head = f"{who} works on “{cur['name']}”" if cur else f"{who} works with no step"
@@ -2913,14 +2955,18 @@ def _claim_lane(run: dict, aid: str, now: float, member_wide: bool = True, told=
         who = crew.who(lane.get("persona") or s.get("label") or "")
         why = (f"{who}'s launch names it" if s["name"] == named else f"{who} holds no other step now: it took this "
                f"step, the oldest waiting for it")
+        given = (coord.intent(s) or {}).get("lane")
         coord.claim(run, aid, now, why, named, member_wide, review=is_review_step, who=member_id)
         _remember_step(lane, s)
+        _pass_on_unread(run, aid, s, now)
+        lane.pop("unnamed", None)
         lane.pop("handed_over", None)
         _audit("crew.claim", s["name"], why, project=run.get("project") or "", agent_id=aid[:16])
         if s["name"] == named:
             s.pop("joined", None)
         else:
             s["joined"] = aid  # its launch does not name it: only the lane's own evidence closes it (_steps_about)
+            s["by_role"] = "" if given == aid else aid  # given to its member, not to this lane
         if s["name"] != named and s["name"] not in told:
             rest = [x["name"] for x in _queued_for(run, aid)]
             scope = f" (your scope: {', '.join(s['scope'])})" if s.get("scope") else ""
@@ -2940,8 +2986,8 @@ def _claim_free_lanes(run: dict, now: float, told=()):
     agents = run.get("agents") or {}
     states = None
     for aid in sorted(agents, key=lambda k: (agents[k].get("started") or 0, k)):
-        if not coord.can_claim(agents[aid]) or coord.claimable(run, aid, review=is_review_step,
-                                                               who=member_id) is None:
+        if not coord.can_claim(agents[aid]) or coord.claimable(
+                run, aid, _launch_named(run, aid, agents[aid]), review=is_review_step, who=member_id) is None:
             continue
         if states is None:
             states = lane_states(run, now, own=True)
@@ -3003,6 +3049,9 @@ def _member_close_refused(run: dict, st: dict, aid: str, check: str, running=())
                     f"cannot close yet and devkit recorded nothing: close “{before[0]}” first (dev progress step "
                     f"\"…\" --step \"{before[0]}\" --check \"…\"), then run this again{why}")
         deps = deps_open(run, st)
+        if not deps:  # nothing stands before it, yet the lane may take no step now (a slot, its launch)
+            return (f"“{name}” is your member's step, but your lane takes no step now, so devkit recorded nothing: ask "
+                    f"the tech lead to give it to your lane (dev crew ask \"…\")")
         return (f"“{name}” waits for {', '.join(deps)}, so it cannot close yet and devkit recorded nothing: it joins "
                 f"your lane once {'that is' if len(deps) == 1 else 'they are'} done; run this again then")
     lane = (run.get("agents") or {}).get(aid) or {}
@@ -3034,9 +3083,8 @@ def _yield_for(run: dict, st: dict, aid: str, now: float) -> list:
     lane = (run.get("agents") or {}).get(aid) or {}
     if st.get("state") != "pending" or deps_open(run, st) or st["name"] not in _launch_names(run, aid, lane):
         return []
-    worked = {u.get("step") for u in lane.get("updates") or [] if isinstance(u, dict) and u.get("step")}
     held = [x for x in coord.held(run, aid) if x is not st]
-    if not held or any(x.get("joined") != aid or x["name"] in worked for x in held) or not _may_take(run, aid, st):
+    if not held or any(not _idle_joined(run, aid, x) for x in held) or not _may_take(run, aid, st):
         return []  # nothing yields, nor is logged, for a step the lane may not take
     who = lane.get("persona") or "the member"
     for x in held:
@@ -3050,6 +3098,19 @@ def _yield_for(run: dict, st: dict, aid: str, now: float) -> list:
     _take_step(run, aid, st, now)
     _log_change(run, st, "pending", "running", "devkit", f"{who}'s dev progress step names it", now)
     return [x["name"] for x in held]
+
+
+def _take_named(run: dict, st: dict, aid: str, now: float) -> bool:
+    """A member's `dev progress step --step <st>` names a pending step given to its member (_queued_for) that is
+    ready, while its lane is free for it: the lane takes it, so a step no lane joined by itself (coord.joins_by_role)
+    closes on the evidence of the lane that says it did it. -> whether it took it"""
+    if st.get("state") != "pending" or deps_open(run, st) or _open_step_of(run, aid, st) or \
+            not coord.can_claim((run.get("agents") or {}).get(aid)) or \
+            not any(st is x for x in _queued_for(run, aid)) or not _take_step(run, aid, st, now):
+        return False
+    who = ((run.get("agents") or {}).get(aid) or {}).get("persona") or "the member"
+    _log_change(run, st, "pending", "running", "devkit", f"{who}'s dev progress step names it", now)
+    return True
 
 
 def _open_step_of(run: dict, aid: str, s: dict | None = None):
@@ -3080,7 +3141,9 @@ def _take_step(run: dict, aid: str, s: dict, now: float) -> bool:
     coord.add_author(s, aid)
     coord.drop_intent(s)
     _remember_step(lane, s)
+    _pass_on_unread(run, aid, s, now)
     lane.pop("handed_over", None)
+    lane.pop("unnamed", None)
     return True
 
 
@@ -3745,17 +3808,57 @@ def _reply_to(run, aid: str, now: float | None = None, own: bool = True) -> str:
     return aid
 
 
-def _ended_asker_notice(run, recipient: str, what: str, now: float):
-    """A reply (an answer, a decision's result, a withdrawal) stays addressed to the lane that asked (_reply_to). When
-    that lane has ended, nobody reads it there: a devkit notice tells the tech lead, who forwards it to a lane that
-    works (dev crew ask --to) or launches the member again. The caller saves the run."""
+def _ended_asker_notice(run, recipient: str, what: str, now: float, sender: str = "main"):
+    """A message to a lane (an answer, a decision's result, a withdrawal, or one sent to its exact id) stays addressed
+    to it (_reply_to). When that lane has ended, nobody reads it there until it is resumed or the lane that takes its
+    step hears it (_pass_on_unread): a devkit notice tells `sender` (the tech lead) so, who forwards it when neither
+    comes. The caller saves the run."""
     lane = (run.get("agents") or {}).get(recipient)
     if recipient in ("", "main") or not isinstance(lane, dict) or lane.get("state") not in ENDED_LANE + ("unverified",):
         return
     who = _name_of(run, recipient)
-    _post(run, "devkit", "main", f"{who} ended before {what} reached them: it stays addressed to their lane, which "
-          f"nobody reads now. Forward it (dev crew ask --to <member> \"…\") or launch them again.", now,
-          from_name="devkit", kind="notice")
+    _post(run, "devkit", sender, f"{who} ended before {what} reached them. devkit gives it to them if they are resumed, "
+          f"and to the lane that takes their step next; for any other lane, forward it (dev crew ask --to <member> "
+          f"\"…\").", now, from_name="devkit", kind="notice")
+
+
+def _unread_of(run: dict, aid: str) -> list:
+    """The messages an agent sent lane `aid` (questions, answers, results of its decisions) that it never read."""
+    return [m for m in run.get("messages") or [] if m.get("to") == aid and not m.get("closed")
+            and m.get("from") not in NOTICE_SENDERS and m.get("from_name") != "devkit"
+            and not m.get("delivered") and not (m.get("receipts") or {}).get(aid)]
+
+
+def _pass_on_unread(run: dict, aid: str, s: dict, now: float):
+    """Lane `aid` took step `s`, which a lane of the same member that has ended ran before it: each message that lane
+    never read reaches this one as a devkit notice that names its sender and its reference. The message itself stays
+    the old lane's, unread, and this lane may read it whole (`passed_to`, _readable_message)."""
+    agents = run.get("agents") or {}
+    me = member_id((agents.get(aid) or {}).get("persona") or (agents.get(aid) or {}).get("label"))
+    for old in coord.authors(s):
+        lane = agents.get(old) or {}
+        unread = _unread_of(run, old) if old != aid and me and \
+            member_id(lane.get("persona") or lane.get("label")) == me else []
+        if not unread or not (lane.get("state") in ENDED_LANE or
+                              lane_gone(old, lane, lane_states(run, now, own=True))):
+            continue  # nothing unread, or the lane still works and reads its own
+        for m in unread:
+            if aid in (m.get("passed_to") or []):
+                continue
+            m["passed_to"] = (m.get("passed_to") or []) + [aid]
+            text = " ".join(str(m.get("text") or "").split())
+            whole = len(text) <= PASSED_ON_MAX
+            _post(run, "devkit", aid, f"devkit: {_role_of(m.get('from_name'))} sent {m['id']} to the lane on "
+                  f"“{_short(s['name'])}” before you" + ("" if whole else f" (whole: dev crew read {m['id']} --json)")
+                  + f": {text if whole else text[:PASSED_ON_MAX] + '…'}", now, from_name="devkit", kind="notice")
+
+
+PASSED_ON_MAX = 70  # characters of a passed-on message its notice quotes, so the notice's own preview holds them
+
+
+def _role_of(name) -> str:
+    from . import crew
+    return crew.who(name or "main")
 
 
 def _name_of(run, addr: str) -> str:
@@ -3816,6 +3919,8 @@ def _ask_in(run: dict, text: str, to, frm: str, now: float, kind: str = "message
         return m, False
     if m["to"].startswith("name:"):
         m["pending_launch"] = str(to)
+    if frm not in NOTICE_SENDERS and kind != "notice":
+        _ended_asker_notice(run, m["to"], f"your message {m['id']}", now, frm)
     told = _waits_notice(run, m, frm, now) if m["to"].startswith("name:") and frm not in NOTICE_SENDERS else ""
     if told:  # never silently: the sender learns with its next tool call that nobody reads it now
         _post(run, "devkit", frm, told, now, from_name="devkit", kind="notice")
@@ -4222,11 +4327,12 @@ def _command_session(cwd=None):
 
 def _readable_message(ref, from_agent=None, cwd=None):
     from . import messaging
-    if from_agent is None and _command_session(cwd) is None:
+    lane = _as_lane(from_agent, cwd)  # a member's call without its lane variable is still that member's
+    if from_agent is None and not lane and _command_session(cwd) is None:
         why = caller(cwd).get("why")  # identity's reason, such as the plain-call fix
         raise messaging.MessageError("not_recipient", "the main session's own command reads its messages"
                                      + (f": {why}" if why else ""))
-    lane = _as_lane(from_agent, cwd) or "main"
+    lane = lane or "main"
     agent, sid = current_session(cwd)
     bare, suffix = split_id(ref)
     if suffix.startswith("r-"):
@@ -4243,7 +4349,7 @@ def _readable_message(ref, from_agent=None, cwd=None):
         next((m for m in settled_messages(run) if m.get("id") == bare), None)
     if not item:
         raise messaging.MessageError("not_found", "message is unavailable")
-    if lane != "main" and lane not in (item.get("from"), item.get("to")):
+    if lane != "main" and lane not in (item.get("from"), item.get("to"), *(item.get("passed_to") or [])):
         raise messaging.MessageError("not_recipient", "reference belongs to another lane")
     return run, item, lane
 
@@ -4660,6 +4766,7 @@ def _classes_text() -> str:
 
 
 DECISION_QUESTION_MAX = 300  # characters: one plain question the developer reads at a glance
+DECISION_WHY_MAX = 600  # characters: the reason shown beside it
 _LETTERED = re.compile(r"([A-Za-z])\s*:\s*(\S.*)")
 
 
@@ -4729,7 +4836,7 @@ def _ask_context(run: dict, d: dict) -> str:
         f"; it blocks {', '.join(f'“{b}”' for b in blocks)}" if blocks else "") + "."
     if d.get("approves"):
         out += f" Your answer approves or sends back {', '.join(f'“{s}”' for s in d['approves'])}."
-    return out
+    return out + (f" Why: {d['why']}" if d.get("why") else "")
 
 
 def _recommended(d: dict):
@@ -4770,15 +4877,24 @@ def ask_calls(run: dict, ids=None) -> dict:
 
 
 def crew_decision(question: str, options=None, recommend: str = "", from_agent: str | None = None,
-                  cwd: str | None = None, now: float | None = None, approves: str = "", kind: str = "") -> dict:
+                  cwd: str | None = None, now: float | None = None, approves: str = "", kind: str = "",
+                  why: str = "") -> dict:
     """A decision point. -> the decision record. `kind`, its class (CLASSES), says who takes it: auto mode takes
     `take` and `tell` and leaves `show` and `mine` to the developer; a feature or product run refuses a decision
-    without one, and every run refuses a question about a topic the developer closed (topics.match). In auto mode a
-    decision with a recommendation is taken at once with it; in guided mode, without a recommendation, or when it approves steps (only the developer's answer approves
+    without one, and every run refuses a question about a topic the developer closed (topics.match). `why`: what the
+    developer needs to know to choose, or why the recommendation is the best one; it is shown beside the question
+    (_ask_context) and kept. In auto mode a decision with a recommendation is taken at once with it; in guided mode,
+    without a recommendation, or when it approves steps (only the developer's answer approves
     them: approvals.verdicts), it waits for the developer: the asking member's lane waits and its step is blocked
     until the tech lead records the answer (crew_decide)."""
     from . import messaging
     messaging.validate_body(question)
+    why = " ".join(str(why or "").split())
+    if why:
+        messaging.validate_body(why)
+    if len(why) > DECISION_WHY_MAX:
+        raise StepError(f"the reason has {len(why)} characters: keep --why under {DECISION_WHY_MAX}, and put the rest "
+                        f"in your report")
     now = now or time.time()
     from_agent = _as_lane(from_agent, cwd)
     agent, sid = current_session(cwd)
@@ -4805,6 +4921,8 @@ def crew_decision(question: str, options=None, recommend: str = "", from_agent: 
              "state": "pending", "answer": "", "by": ""}
         if kind:
             d["class"] = kind
+        if why:
+            d["why"] = why
         if approves:  # the developer's answer approves these steps (approvals.verdicts)
             from . import approvals
             try:
@@ -5512,6 +5630,19 @@ def begin(which, cwd: str | None = None, now: float | None = None, from_agent: s
             _claim_free_lanes(run, now)
             _save(run)
             return run
+        member = member_id(s.get("label")) if s.get("label") else None
+        live = working_agents(run, now, own=True) if member and member != "morpheus" and old == "pending" else []
+        if any(_label_matches(s["label"], v) for _, v in live):
+            # its member works: begun as the tech lead's, that member could not close it
+            from . import crew
+            _route_to_lane(run, s, s["label"], live, now)
+            if s.get("state") != "running":
+                raise StepError(f"“{s['name']}” is {crew.who(member)}'s step, and no lane of theirs takes it now, so "
+                                f"devkit began nothing: give it to one of their lanes (dev progress assign "
+                                f"\"{s['name']}\" --to \"<launch description>\"), or launch them for it (dev crew brief "
+                                f"{member} \"…\" --step \"{s['name']}\")")
+            _save(run)
+            return run
         s.update(state="running", started=s.get("started") or now)
         if old != "running":
             _log_change(run, s, old, "running", "main", "the tech lead began it (dev progress begin)", now)
@@ -6038,6 +6169,7 @@ def note(text: str, nxt: str = "", cwd: str | None = None, from_agent: str | Non
                 run.pop("begun", None)  # his evidence is on the begun step, which someone else closed
         run["updates"] = run["updates"][-40:]
         _save(run)
+    run["short_update"] = True  # for the command's own lines; never saved
     return run
 
 
@@ -6115,20 +6247,24 @@ def _approve_later(run: dict, lane: dict, by: str, approves: str, check: str, no
         (f", and then closes {closes}" if closes else "")
 
 
-def _lane_verdicts(run: dict, lane: dict, aid: str, passed: bool, now: float, agent: str = "", sid: str = ""):
+def _lane_verdicts(run: dict, lane: dict, aid: str, passed: bool, now: float, agent: str = "", sid: str = "",
+                   heard=None, unpassed: str = ""):
     """At a lane's end, the `--approves` verdicts its member gave (_approve_later): each is recorded as given, at the
     time it was given (approvals.record), when the crew gates passed this stop cleanly (`passed`), and is not counted
     otherwise, with the reason in the history of each step it named and in the audit trail, so that work stays owed
-    until a verdict the gates pass. A verdict the run no longer takes (the step was reopened since) is audited."""
+    until a verdict the gates pass. `heard`: the gates judged this stop clean while its report's Check is not ✓
+    (gates.HEARD): a request for changes counts then too, and a ✓ when that record says it `approves`. `unpassed`: why
+    the gates gave this stop no pass (_unpassed_why). A verdict the run no longer takes (the step was reopened since)
+    is audited."""
     from . import approvals
     held = lane.pop("verdicts", None) or []
     who = lane.get("persona") or "the member"
     steps = {s.get("name"): s for s in run.get("plan") or []}
     for v in held:
         names = [n for n in v.get("steps") or [] if n in steps]
-        if not passed:
+        if not passed and not (heard and (heard.get("approves") or approvals.glyph(v.get("check")) != "✓")):
             why = (f"{who}'s verdict on it (dev progress step --approves) is not counted: the crew gates did not pass "
-                   f"its report (sent back, only recorded, or not judged)")
+                   f"its report ({unpassed or 'not judged'})")[:300]
             run.setdefault("_uncounted", []).extend(f"its verdict on “{n}”" for n in names)
             for n in names:
                 st = steps[n]
@@ -6153,11 +6289,25 @@ def _lane_verdicts(run: dict, lane: dict, aid: str, passed: bool, now: float, ag
                    project=run.get("project") or "")
 
 
-def _tell_uncounted(run: dict, lane: dict, now: float, findings: str = ""):
+def _unpassed_why(report: str, heard=None, findings: str = "") -> str:
+    """Why the crew gates gave a stop no pass, in words that tell its member and the tech lead what to fix: what they
+    still found (`findings`), a report whose Check is not ✓ (with the proofs a ✓ would need, `heard`), or that they
+    did not judge it at all."""
+    from . import canary
+    if findings:
+        return f"still missing: {findings}"
+    if heard:
+        said = str((canary.parse_status(report or "") or {}).get("check") or "").strip()
+        need = f", and a ✓ needs a successful {heard['missing']}" if heard.get("missing") else ""
+        return (f"its Check is “{_short(said, 90)}”, not ✓" if said else "its report has no Check ✓") + need
+    return "they did not judge it: they ran out of time or failed, or its transcript could not be read"
+
+
+def _tell_uncounted(run: dict, lane: dict, now: float, findings: str = "", unpassed: str = ""):
     """At a lane's end, one devkit notice to the tech lead: what the crew gates still found in the stop they let
     through (`findings`, the hook's summary, hooks._findings_told), and the reviews and verdicts its member gave that
-    do not count (_end_member_step, _lane_verdicts), since the gates did not pass its report. Nothing when there is
-    neither."""
+    do not count (_end_member_step, _lane_verdicts), since the gates did not pass its report (`unpassed`: why).
+    Nothing when there is neither."""
     held = list(dict.fromkeys(run.pop("_uncounted", None) or []))
     if not held and not findings:
         return
@@ -6167,11 +6317,11 @@ def _tell_uncounted(run: dict, lane: dict, now: float, findings: str = ""):
     if findings:
         text = (f"devkit: {who} stopped, and the crew gates let it through with what is still missing: {findings}. "
                 + (f"So {owed}: check its work, or send it back with the fix (resume the member, or launch the review "
-                   f"again)." if held else "A review or verdict of that stop counts for nothing: check its work, or "
-                   "send it back with the fix."))
+                   f"again)." if held else "It gave no review or verdict, so no approval is lost, and its steps ended on their "
+                   "own evidence: check what is missing, or send it back with the fix."))
     else:
-        text = (f"devkit: {who}'s report did not pass the crew gates, so {owed}: the work stays owed until a report "
-                f"the gates pass (resume the member, or launch the review again)")
+        text = (f"devkit: {who}'s report did not pass the crew gates ({unpassed or 'not judged'}), so {owed}: the work "
+                f"stays owed until a report the gates pass (resume the member, or launch the review again)")
     _post(run, "devkit", "main", text, now, from_name="devkit", kind="notice")
 
 
@@ -6214,7 +6364,7 @@ def step(text: str, nxt: str = "", cwd: str | None = None, kind: str = "step", c
             if which not in (None, "") and not named:
                 raise StepError(f"no step “{which}” in the plan: " + "; ".join(
                     f"{i}. {s['name']}" for i, s in enumerate(run.get("plan") or [], 1)))
-            before = coord.states(run)
+            before, joined = coord.states(run), None
             implicit = named is None and kind in ("step", "blocked")
             if implicit:  # the step its lane runs, as the tech lead's record without --step closes his own
                 builds = [x for x in coord.held(run, from_agent) if not is_review_step(x)]
@@ -6223,8 +6373,12 @@ def step(text: str, nxt: str = "", cwd: str | None = None, kind: str = "step", c
                                     "): say which with --step; devkit recorded nothing")
                 reviews = [x for x in coord.held(run, from_agent) if is_review_step(x)]
                 named = builds[0] if builds else reviews[0] if len(reviews) == 1 else None  # one review: its own
+                if named and _idle_joined(run, from_agent, named, True) and not _spells(named, [text]) and \
+                        _recorded_before((run.get("agents") or {}).get(from_agent) or {}, _took_at(named)):
+                    joined, named = named, None  # it only joined the lane: this may be about the step before it
             if kind == "step" and named and not implicit and str(check or "").strip():
                 _yield_for(run, named, from_agent, now)  # a step of its brief closes past steps that only joined
+                _take_named(run, named, from_agent, now)  # or one its member was given, which its lane says it did
             refused = _member_close_refused(run, named, from_agent, check, running) \
                 if kind == "step" and named and (not implicit or str(check or "").strip()) else ""
             if refused:
@@ -6233,6 +6387,8 @@ def step(text: str, nxt: str = "", cwd: str | None = None, kind: str = "step", c
             u = {"ts": round(now), "at": now, "kind": kind, "text": text, "check": check}  # `at`: _after
             if named:  # the step this evidence is about: the lane's end closes it (_steps_about)
                 u["step"] = named["name"]
+                if approves and implicit:  # a verdict on the steps it names, not on the lane's whole review
+                    u["approves"] = True
             lane["updates"] = (lane.get("updates") or [])[-19:] + [u]
             if kind == "step":
                 lane["done"] = (lane.get("done") or 0) + 1
@@ -6261,7 +6417,10 @@ def step(text: str, nxt: str = "", cwd: str | None = None, kind: str = "step", c
             if outcome is None and kind in ("step", "blocked"):
                 runs = [x["name"] for x in coord.held(run, from_agent)]
                 outcome = {"step": "", "state": "", "closed": False,
-                           "why": f"recorded in your lane; it names none of your reviews ({', '.join(runs)}), which "
+                           "why": f"recorded in your lane; it closes nothing: “{joined['name']}” joined your lane from "
+                                  f"your member's queue, and this does not name it. If it is about that step, run it "
+                                  f"again with --step \"{joined['name']}\"" if joined else
+                           f"recorded in your lane; it names none of your reviews ({', '.join(runs)}), which "
                                   f"close with your report: name one with --step" if runs else
                            "recorded in your lane; it closes no step, since your lane runs none"}
             if held:  # the command's line says why nothing is approved yet
@@ -6382,6 +6541,7 @@ def step(text: str, nxt: str = "", cwd: str | None = None, kind: str = "step", c
         notify(f"{run.get('project') or 'devkit'} · {kind}", text)
     if approved:
         run["approve_outcome"] = approved  # for the command's own line; never saved
+    run["short_update"] = True  # likewise
     return run
 
 
@@ -6413,6 +6573,9 @@ def crew_summary(run: dict, limit: int = 4, now: float | None = None) -> str:
         elif lane.get("state") == "running" and live == "ended":  # its stop never reached the run, nor its report
             stopped = "interruption" in states[aid]["why"]
             mark, what = ("✗", f"{what} (stopped)") if stopped else ("⚠", f"{what} (ended, no report)")
+        elif lane.get("state") == "running" and (lane.get("stuck") or {}).get("told"):
+            mark, what = "⚠", what + (" (its command has not started: permission?)"
+                                      if lane["stuck"].get("how") == "unstarted" else " (its command has no process)")
         works = lane.get("state") == "running" and live == "working"
         lanes.append((not works, f"{crew.who(m)} {mark} {what}".strip()))
     if not lanes:
@@ -6466,14 +6629,22 @@ def render_update(run: dict, branch: str | None = None, now: float | None = None
     if moot:  # asked by a lane that ended, and no step waits on them: not the developer's, on a line of their own
         lines += [""] + [f"Moot: {d['id']} · “{(d.get('question') or '')[:70]}”: {_moot_reason(run, d)}. It closes "
                          f"with the run, or: dev crew withdraw {d['id']} --why \"…\"" for d in moot]
+    short = bool(run.get("short_update")) and len(plan) > PLAN_SHOWN
     if plan:
         lines.append("")
-        lines += plan_lines(run, now)
-    if agents:
+        shown = {s["name"] for s in plan if s.get("state") in ("running", "blocked", "unverified")
+                 or s["name"] == last.get("step")} if short else None
+        lines += plan_lines(run, now, only=shown)
+        if short:
+            lines.append(f"  {len(plan) - len(shown)} more steps are not shown; dev crew next lists what is ready")
+    live = {aid for aid, _ in working_agents(run, now)} if agents else set()
+    if agents and (live or not short):
         parts = []
         for aid, a in agents.items():
+            if short and aid not in live:
+                continue
             mins = active_minutes(run, a.get("started"), a.get("finished") or now, now, aid)
-            parts.append(f"{'▸' if a.get('state') == 'running' else '✓'} "
+            parts.append(f"{'▸' if aid in live else '✗' if a.get('state') in ('running', 'lost', 'stopped') else '✓'} "
                          f"{_who_label(a.get('label') or a.get('type') or aid[:8])} {fmt_min(mins)}")
         lines.append("Agents: " + " · ".join(parts))
     return "\n".join(lines)
@@ -6494,6 +6665,9 @@ def _news(run: dict) -> list:
         out.append(f"Scope: grew from {g['from']} to {g['to']} steps" + (
             f", so the estimate goes from {fmt_min(g['was'])} to {fmt_min(g['now'])}" if g.get("was") else ""))
     return [""] + out if out else []
+
+
+PLAN_SHOWN = 40  # steps a plan may have for the update of `dev progress step` and `note` to print all of them
 
 
 def step_marks(run: dict) -> dict:
@@ -6710,6 +6884,71 @@ def on_prompt(agent: str, data: dict, now: float | None = None, midturn: bool = 
 LAST_SEEN_EVERY = 60  # seconds: a member's hooks refresh its lane's last_seen at most this often
 
 
+STUCK_GONE_S = 90  # seconds a call may stay open after its shell was first seen gone: its result's hook takes seconds
+STUCK_START_S = 240  # seconds a call's shell may take to start before the tech lead hears that it has not (less for a
+# call with a short timeout, whose ledger entry goes when that ends)
+
+
+def _stuck_call(sid: str, aid: str, now: float):
+    """Lane `aid`'s open shell call that no process works on -> (tool_use_id, "gone" | "unstarted", command, when it
+    opened), or None. Read from the call's pin, which its shell writes first (identity.pin_stamp): the pinned shell
+    has exited ("gone"), or nothing wrote the pin since the call opened STUCK_START_S ago ("unstarted": the call
+    waits, for the developer's permission or behind another hook). Only a call the hook stamped so has such a pin."""
+    from . import identity
+    for e in open_calls(sid, now):
+        if str(e.get("caller")) != aid or e.get("pin_by") != "shell" or not e.get("pin") or e.get("background"):
+            continue
+        pin, at = Path(str(e["pin"])), float(e.get("ts") or now)
+        named = identity._read_pin(pin)
+        if named is None and now - at >= min(STUCK_START_S, 0.75 * float(e.get("ttl") or CALL_TTL)):
+            return str(e.get("tool_use_id")), "unstarted", str(e.get("cmd") or ""), at
+        if isinstance(named, int) and named > 1 and not identity._pin_runs(pin):
+            return str(e.get("tool_use_id")), "gone", str(e.get("cmd") or ""), at
+    return None
+
+
+def _note_stuck_calls(agent: str, sid: str, now: float):
+    """A working lane whose shell call has no process behind it, or never started, waits for nothing that ends by
+    itself: the lane keeps it (`stuck`), which the Crew line shows, and the tech lead gets one notice per call. A call
+    whose shell is gone is told once it stays so for STUCK_GONE_S, since the hook of its result may still run.
+    Nothing is stopped: the lane's own rules end it."""
+    run = load_run(agent, sid)
+    if not isinstance(run, dict) or run.get("state") not in LIVE_RUN:
+        return
+    found = {aid: _stuck_call(sid, aid, now) for aid, lane in running_agents(run)}
+    if not any(got or run["agents"][aid].get("stuck") for aid, got in found.items()):
+        return
+    from . import crew
+    with _tx(agent, sid):
+        run = load_run(agent, sid)
+        changed = False
+        for aid, got in found.items():
+            lane = ((run or {}).get("agents") or {}).get(aid)
+            if not isinstance(lane, dict):
+                continue
+            had = lane.get("stuck") or {}
+            if not got:
+                changed = bool(lane.pop("stuck", None)) or changed
+                continue
+            tid, how, cmd, at = got
+            if had.get("call") != tid or had.get("how") != how:
+                had = lane["stuck"] = {"call": tid, "how": how, "since": now, "told": False}
+                changed = True
+            if had.get("told") or how == "gone" and now - had["since"] < STUCK_GONE_S:
+                continue
+            had["told"] = changed = True
+            who, shown = crew.who(_lane_name(lane)), " ".join(cmd.split())[:80]
+            text = (f"devkit: {who} waits on `{shown}`, which has not started since "
+                    f"{time.strftime('%H:%M', time.localtime(at))}: it may wait for the developer's permission in that member's view" if how == "unstarted" else
+                    f"devkit: {who} waits on `{shown}`, whose process has ended without a result, so the call may never "
+                    f"return. Check the member; if it hangs, stop it (TaskStop {aid}) and launch it again for its step")
+            _post(run, "devkit", "main", text, now, from_name="devkit", kind="notice")
+            _audit("crew.stuck", _lane_name(lane), f"{how}: {shown}", "flagged", project=run.get("project") or "",
+                   agent_id=aid[:16])
+        if changed:
+            _save(run, touch_session=False)
+
+
 def reconcile_hook(agent: str, data: dict, now: float | None = None) -> list:
     """Every hook of the session: the agent whose hook this is was seen (its lane's `last_seen`), and
     the reconciler's transitions are made on the session's own run (approvals.reconcile, then apply on the freshly
@@ -6719,6 +6958,8 @@ def reconcile_hook(agent: str, data: dict, now: float | None = None) -> list:
     now = now or time.time()
     apply_stops(agent, sid)  # a member's report that found the lock busy, before its lane is judged without it
     stopped = agent_stopped(agent, data, now)
+    if not data.get("agent_id"):  # the main session's hooks and its wait's heartbeat
+        _note_stuck_calls(agent, sid, now)
     run = load_run(agent, sid)
     if not isinstance(run, dict) or run.get("state") not in approvals.LIVE:
         return stopped
@@ -6863,14 +7104,17 @@ def live_holder(run: dict, aid: str, s: dict, now: float | None = None):
 LIVE_RUN = ("running", "blocked", "orphaned")  # a run a session still works on, or one its ended session left
 
 
-def adopt_process_run(agent: str, new_sid: str, pid: int, now: float | None = None) -> dict | None:
+def adopt_process_run(agent: str, new_sid: str, pid: int, now: float | None = None,
+                      takeover: bool = False) -> dict | None:
     """A session registered in agent process `pid` that an older session of the same agent holds, or held until this
     registration superseded it (Claude Code gives a running conversation a new session id after a compaction): the
     older session's open run moves to `new_sid`, as dev session carry moves one, working lanes included, since
     their hooks now carry the new id; the older record's launches and subagents go with it, so a launch keeps its slot
     and its agent binds and stops as before. Never over an open run of the new session (audited as refused). The run's
     history and the audit trail (session.adopt) record the move, and the older record notes it (run_moved_to). The
-    registration path calls it (hooks._claim_process). -> {from, to, goal}, or None when nothing moved."""
+    registration path calls it (hooks._claim_process). `takeover`: `new_sid`'s own prompt or main-session call proved
+    it is the live conversation, so a newer record gives its run up too: the conversation went back to its first id.
+    -> {from, to, goal}, or None when nothing moved."""
     now = now or time.time()
     if not new_sid or not isinstance(pid, int) or isinstance(pid, bool):
         return None
@@ -6881,8 +7125,8 @@ def adopt_process_run(agent: str, new_sid: str, pid: int, now: float | None = No
         sid = str(s.get("session") or "")
         if s.get("agent") != agent or not sid or sid == new_sid or pid not in (s.get("pid"), s.get("pid_superseded")):
             continue
-        if float(s.get("started") or 0) > float(me.get("started") or now):
-            continue  # a newer session never hands its run to an older one
+        if not takeover and float(s.get("started") or 0) > float(me.get("started") or now):
+            continue  # a newer session never hands its run to an older one that only registered again
         if (core.read_json(run_path(agent, sid), {}) or {}).get("state") in LIVE_RUN:
             olds.append((float(s.get("started") or 0), sid))
     if not olds:
@@ -7195,8 +7439,12 @@ def _bind_step(run: dict, aid: str, lane: dict, now: float):
     no step its member was given by role ("Tank: api follow-up" next to "export"); one that names a waiting step too
     ("Seraph: review the release" next to a done "review" and a waiting "review-27") is scored by the waiting steps
     alone. One that names a step its member's ended lane left unverified looks at it again; otherwise the lane claims
-    (_claim_lane): the step it names first, else the oldest step waiting for its member. A named step whose
-    dependencies are open waits, and Morpheus is told."""
+    (_claim_lane): the step it names first, else the one step waiting for its member. One that names two steps
+    equally, or none while several wait, takes none of them (`unnamed`): a guess would put its work on another step,
+    so Morpheus is told how to say which it does. A step that only joined another lane of the member, which recorded
+    nothing on it, goes to the launch that names it (_give_to_launch). A named step whose dependencies are open waits,
+    and Morpheus is told."""
+    _give_to_launch(run, aid, lane, now)
     plan = run.get("plan") or []
     lanes = run.get("agents") or {}
     mine = [st for st in plan if st.get("label") and _label_matches(st["label"], lane) and (
@@ -7238,11 +7486,60 @@ def _bind_step(run: dict, aid: str, lane: dict, now: float):
                     f"lane works on it again", now)
         return
     _release_ended_lanes(run, lane, now)
+    if not _launch_names(run, aid, lane):
+        waiting = [x for x in _queued_for(run, aid) if not coord.intent(x)["lane"] and not coord.intent(x)["front"]
+                   and not deps_open(run, x)]
+        tied = [x for x in top if x in waiting] if len(top) > 1 else []
+        choice = tied or (waiting if st is None else [])
+        if len(choice) > 1:
+            lane["unnamed"] = [x["name"] for x in choice]
+            _post(run, "devkit", "main", f"{who} started as “{label}”, which names "
+                  + (f"{_quoted_and(lane['unnamed'])} equally" if tied else
+                     f"none of the {len(choice)} steps waiting for them ({_quoted_and(lane['unnamed'])})")
+                  + f", so its lane took no step. Say which it does: dev progress assign \"{choice[0]['name']}\" --to "
+                  f"\"{label}\"", now, from_name="devkit")
     _claim_lane(run, aid, now)
     if st is not None and st.get("state") == "pending" and deps_open(run, st):
         w = ", ".join(deps_open(run, st))  # launched too early: the step keeps waiting for its dependencies
         _post(run, "devkit", "main", f"{who} started, but “{st['name']}” waits for {w}, not done yet: the step "
               f"stays pending, and this lane takes it once {w} is done if it is free then", now, from_name="devkit")
+
+
+def _give_to_launch(run: dict, aid: str, lane: dict, now: float):
+    """A new launch of a member names, in every word, a step of that member that another of its lanes runs only
+    because it joined it from the member's queue, with nothing recorded on it (_idle_joined), or that the tech lead
+    began himself (dev progress begin): the tech lead launched this lane for it, so the step leaves the other lane,
+    which is told, or the tech lead, and this one claims it."""
+    task = _task_text(lane.get("label") or "")
+    for s in run.get("plan") or []:
+        other = s.get("owner") or "main"
+        if s.get("state") != "running" or other == aid or not s.get("label") or \
+                not _label_matches(s["label"], lane) or not (other == "main" or _idle_joined(run, other, s, True)):
+            continue
+        same, hit, share = _name_score(task, s["name"])
+        if not (same or (hit and share == 1.0)) or not _may_take(run, aid, s):
+            continue
+        s.update(owner="main", state="pending", started=None)
+        s.pop("joined", None)
+        coord.set_intent(run, s, coord.member_of(s["label"]), aid, now)
+        if other == "main":
+            if run.get("begun") == s["name"]:
+                run.pop("begun")
+            _log_change(run, s, "running", "pending", "devkit", f"the tech lead began it and then launched "
+                        f"“{lane.get('label')}” for it: it goes to that launch", now)
+            continue
+        s["yielded"] = list(dict.fromkeys((s.get("yielded") or []) + [other]))
+        _log_change(run, s, "running", "pending", "devkit", f"the launch “{lane.get('label')}” names it, and it had "
+                    f"only joined another lane by the queue with no update there: it goes to that launch", now)
+        _post(run, "devkit", other, f"devkit: “{s['name']}” went to the launch “{lane.get('label')}”, so it is no "
+              f"longer your step", now, from_name="devkit", kind="notice")
+
+
+def _idle_joined(run: dict, aid: str, s: dict, by_role: bool = False) -> bool:
+    """Did step `s` only join lane `aid`, whose launch does not name it, with no update of the lane on it? `by_role`:
+    only one the tech lead gave its member, not one he gave this lane."""
+    ups = ((run.get("agents") or {}).get(aid) or {}).get("updates") or []
+    return s.get("joined") == aid and (not by_role or s.get("by_role") == aid) and not any(isinstance(u, dict) and u.get("step") == s.get("name") for u in ups)
 
 
 def _release_ended_lanes(run: dict, lane: dict, now: float):
@@ -8362,6 +8659,8 @@ def _on_subagent(agent: str, data: dict, started: bool, now: float | None = None
         from . import gates
         tokens = s.get(gates.PASSED)
         token = tokens.get(aid) if isinstance(tokens, dict) else None
+        judged = (s.get(gates.HEARD) or {}).get(aid) if isinstance(s.get(gates.HEARD), dict) else None
+        judged = judged if isinstance(judged, dict) else {}
         spent = []
 
         def finish(run, rsid=sid):
@@ -8383,13 +8682,18 @@ def _on_subagent(agent: str, data: dict, started: bool, now: float | None = None
                 _audit("crew.finish", lane.get("persona") or lane.get("label") or aid,
                        f"{active_minutes(run, lane.get('started'), now, now, aid):.1f} active minutes",
                        project=run.get("project") or "", agent_id=aid[:16])
+                late = [m["id"] for m in _unread_of(run, aid)]
+                if late:
+                    _ended_asker_notice(run, aid, ", ".join(late), now)
             passed = _passed_now(token, lane or {}, now)
             spent.append(passed)
-            _end_lane_steps(run, lane or {}, aid, report, now, agent, rsid, passed=passed)
-            _lane_verdicts(run, lane or {}, aid, passed, now, agent, rsid)
+            heard = judged if not passed and _passed_now(judged.get("ts"), lane or {}, now) else None
+            why = "" if passed else _unpassed_why(report, heard, findings)
+            _end_lane_steps(run, lane or {}, aid, report, now, agent, rsid, passed=passed, heard=heard, unpassed=why)
+            _lane_verdicts(run, lane or {}, aid, passed, now, agent, rsid, heard, why)
             # what the gates still found goes in the session's own run, once
             # a run that does not list the lane names the member from the stop's own agent type
-            _tell_uncounted(run, lane or {"persona": kind}, now, findings if rsid == sid else "")
+            _tell_uncounted(run, lane or {"persona": kind}, now, findings if rsid == sid else "", why)
             run["step"] = sum(1 for x in run.get("plan") or [] if x.get("state") in ("done", "skipped"))
             _advance_main(run, now)
         _run_event(agent, sid, finish)
@@ -8399,6 +8703,10 @@ def _on_subagent(agent: str, data: dict, started: bool, now: float | None = None
             tokens.pop(aid, None)
             if not tokens:
                 s.pop(gates.PASSED, None)
+        if judged:  # spent on this stop, as a pass is
+            s[gates.HEARD].pop(aid, None)
+            if not s[gates.HEARD]:
+                s.pop(gates.HEARD)
     state.replace(f, s)
 
 
@@ -8463,6 +8771,9 @@ def _or_names(run: dict, writers: list) -> str:
     from . import crew
     names = [crew.who(_name_of(run, k)) for k in writers[:3]] + ([f"{len(writers) - 3} more"] if len(writers) > 3 else [])
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
+
+
+POSSIBLE_WRITES_S = 15 * 60  # seconds between two notices that a reading lane may have written files
 
 
 def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None = None,
@@ -8553,7 +8864,11 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
                 text = (f"devkit: during a shell call of {name}, which works {level}, {' and '.join(maybe)} changed; "
                         "this does not unverify its report.")
             listed = f" The review after {', '.join(marked)} lists these files." if marked else ""
-            _post(run, aid, "main", text + listed, now, from_name="devkit", kind="notice")
+            # a possible write changes nothing the tech lead decides: one notice per lane in POSSIBLE_WRITES_S, while
+            # the audit trail and the step keep each one; a certain write is always told
+            if held.get("certain") or now - (lane.get("writes_told") or 0) >= POSSIBLE_WRITES_S:
+                lane["writes_told"] = now
+                _post(run, aid, "main", text + listed, now, from_name="devkit", kind="notice")
             _save(run)
         writes = dict(lane.get("scope_writes") or {}) or None
     for k, mine in owned.items():
@@ -8600,13 +8915,23 @@ def other_writes_for(run: dict, st: dict) -> list:
     return out
 
 
-def _verified_by_review(run: dict, st: dict, check: str, now: float, agent: str, sid: str, aid: str) -> tuple:
+def _sent_back_by(lane: dict) -> set:
+    """The steps a member's last `--approves` verdict in this lane asks changes of (_approve_later): the ✓ of a review
+    that follows them speaks for the rest, never against that verdict."""
+    from . import approvals
+    last = {n: approvals.glyph(v.get("check")) for v in lane.get("verdicts") or [] for n in v.get("steps") or []}
+    return {n for n, g in last.items() if g != "✓"}
+
+
+def _verified_by_review(run: dict, st: dict, check: str, now: float, agent: str, sid: str, aid: str,
+                        against=()) -> tuple:
     """A review step (approvals.is_review, the rule deps_open and from_review use too) that ended done with Check ✓:
     the unverified steps it comes after whose approver is its member (approvals.approver, never their own work) end
     done, the review being their evidence, so from_review records the approval on them. Any other unverified step
     stays so, for Morpheus to close with evidence (and its own approver to approve), and so does one whose work ended
     after the review began (approvals.saw) or got work since it began (_worked_on_since): Morpheus is told to have that
-    new work reviewed, and the review approves no done step it did not see either. -> (the names of the steps it
+    new work reviewed, and the review approves no done step it did not see either. `against`: the steps the same
+    member asked changes of by name (_sent_back_by), which it closes neither. -> (the names of the steps it
     closed, the names of those it did not see), which from_review takes."""
     from . import approvals, raci
     if not approvals.is_review(st):
@@ -8623,7 +8948,7 @@ def _verified_by_review(run: dict, st: dict, check: str, now: float, agent: str,
     began = approvals.began(run, st)
     for n in st.get("after") or []:
         x = steps.get(n)
-        if not x or x.get("state") not in ("unverified", "done"):
+        if not x or x.get("state") not in ("unverified", "done") or n in against:
             continue
         did = approvals.doers(run, x)  # every member who did it, kept across a reopen: none of them approves it
         if who in did or approvals.approver(raci.step_activity(x), did) != who:
@@ -8705,14 +9030,14 @@ def _recorded_before(lane: dict, ts: float) -> bool:
 
 
 def _end_lane_steps(run: dict, lane: dict, aid: str, report: str, now: float, agent: str, sid: str,
-                    passed: bool = False):
+                    passed: bool = False, heard=None, unpassed: str = ""):
     """A lane's end at its SubagentStop: the steps its evidence is about end as its report or its last Check says
     (_end_member_step); any other step it holds goes back to pending, still its member's, with the reason in its
     history, so a lane's ✓ never closes work it did not do. A done step of the lane that got work after its close
     (_worked_on_since: after a close by an approval, a review or the tech lead, the work of the lanes that ran it or
     his on its files; after the lane's own close, only work on its scope or that names it) ends unverified again
     (_unverify_reworked). `passed`: the crew gates passed this stop cleanly (their token, _passed_now); without it,
-    its review steps approve nothing (_end_member_step)."""
+    its review steps approve nothing (_end_member_step), for the reason `unpassed`. `heard`: see _lane_verdicts."""
     mine = [st for st in run.get("plan") or [] if st.get("owner") == aid and st.get("state") not in DONE]
     for st in [x for x in run.get("plan") or [] if x.get("owner") == aid and x.get("state") == "done"]:
         by = _closer(run, st)
@@ -8728,7 +9053,8 @@ def _end_lane_steps(run: dict, lane: dict, aid: str, report: str, now: float, ag
                                              or approvals.ending(lane, report)[0] != "done"):
             continue  # it waits for its decision: the answer gives it to its member's next lane (coord.unblock)
         if any(st is x for x in about):
-            _end_member_step(run, st, lane, aid, report, now, agent, sid, passed=passed)
+            _end_member_step(run, st, lane, aid, report, now, agent, sid, passed=passed, heard=heard,
+                             unpassed=unpassed)
             continue
         old = st.get("state")
         st.update(owner="main", state="pending", started=None)
@@ -8738,6 +9064,27 @@ def _end_lane_steps(run: dict, lane: dict, aid: str, report: str, now: float, ag
                f"here" if any(st is x for x in stale) else
                f"{who} ended, and neither its launch, its report nor its dev progress step names this step")
         _log_change(run, st, old, "pending", "devkit", f"{why}: it waits for its member's next lane", now)
+
+
+def _tell_reviewed_already(run: dict, st: dict, now: float):
+    """Review `st` ended done: a review of the same member that still waits, when that member has approved every step
+    it follows since they finished, has nothing left to read, yet each new launch of the member would be offered it.
+    The tech lead is told once, with the command that skips it; devkit never skips it, since the plan may ask for a
+    second look on purpose."""
+    from . import approvals
+    if not approvals.is_review(st):
+        return
+    who, steps, given = member_of_step(run, st), _by_name(run.get("plan") or []), approvals.verdicts(run)
+    for r in run.get("plan") or []:
+        after = [steps[n] for n in r.get("after") or [] if n in steps]
+        if r.get("state") != "pending" or r.get("reviewed_told") or not after or not approvals.is_review(r) or \
+                not who or member_id(r.get("label")) != who or \
+                not all(x.get("state") == "done" and approvals._approved(given, x, who) for x in after):
+            continue
+        r["reviewed_told"] = round(now)
+        _post(run, "devkit", "main", f"“{r['name']}” still waits, and the review “{st['name']}” already approved "
+              f"{_quoted_and([x['name'] for x in after])}: skip it if you need no second look (dev progress skip "
+              f"\"{r['name']}\" --why \"reviewed in {st['name']}\")", now, from_name="devkit")
 
 
 def _closer(run: dict, st: dict) -> str:
@@ -8771,7 +9118,7 @@ def _unverify_reworked(run: dict, st: dict, worker: str, by: str, now: float):
 
 
 def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now: float, agent: str, sid: str,
-                     closing: bool = False, passed: bool = False):
+                     closing: bool = False, passed: bool = False, heard=None, unpassed: str = ""):
     """A member's step at its SubagentStop: done with the evidence of its report's Check or its last
     `dev progress step --check` (approvals.ending), and a review step's Check is its verdict on the work it follows
     (approvals.from_review), whose ✓ also ends done the unverified work it approves (_verified_by_review);
@@ -8784,13 +9131,20 @@ def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now
     by its report's ✓ or its own `dev progress step` ✓, ends its work at this close (decision D46), so a review begun
     before neither closes nor approves it (approvals.saw); a stop that leaves it unverified keeps when its work ended,
     unless it got work since (_worked_on_since). `closing`: the member closes it itself while it works on
-    (_member_close), which never happens to a review step."""
-    from . import approvals
+    (_member_close), which never happens to a review step. A review's own last record (`dev progress step --step`) that
+    is not ✓ decides over a report's ✓: a verdict on hold, or changes asked for on one of several reviews, approves
+    nothing. A review that asks for changes in a stop the gates judged (`passed` or `heard`) records that on the work
+    it saw, which takes back an earlier approval of its member (approvals.from_review)."""
+    from . import approvals, canary
     old = st.get("state")
     state_, why, check = approvals.ending(lane, report)
     sure = _certain_writes(lane.get("scope_writes") or {})
     if state_ == "done" and sure:
         state_, why = "unverified", f"its shell call wrote {', '.join(sure[:3])} while no other writer was at work"
+    own = _review_check(lane, st) if approvals.is_review(st) else ""
+    if state_ == "done" and own and approvals.glyph(own) != "✓":
+        state_, why = "unverified", (f"its last record of this review is “{_short(own, 90)}”, not ✓, whatever its "
+                                     f"report's Check says")
     if state_ == "done" and passed and flow.product(run) and flow.stage_of(st) == "gate":
         from . import flowdocs
         try:
@@ -8803,13 +9157,18 @@ def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now
                                          f"<file>); settle them and launch the review again")
     if state_ == "done" and not passed and approvals.is_review(st):
         run.setdefault("_uncounted", []).append(f"the review “{st['name']}”")
-        state_, why = "unverified", ("the crew gates did not pass its report (sent back, only recorded, or not "
-                                     "judged), so its Check approves nothing: launch the review again for a verdict "
-                                     "the gates pass")
+        state_, why = "unverified", (f"the crew gates did not pass its report ({unpassed or 'not judged'}), so its "
+                                     f"Check approves nothing: launch the review again for a verdict the gates pass")
     who = lane.get("persona") or "subagent"
     if state_ != "done":
         if approvals.is_review(st) and _review_verdict(lane, st, report) == "changes":
             st["verdict"] = "changes"  # finished, changes requested: the fix after it may start (coord.deps_open)
+            if passed or heard:
+                said = own or (canary.parse_status(report or "") or {}).get("check") or ""
+                try:
+                    approvals.from_review(run, st, said, now, doer_of=lambda s_: member_of_step(run, s_))
+                except approvals.ApprovalError as e:
+                    _audit("crew.approval-refused", st["name"], str(e)[:300], "refused", project=run.get("project") or "")
         if old == "unverified" and not _worked_on_since(run, st, st.get("unverified_at") or 0, sid):
             st["unverified_why"] = str(why or "")[:300]  # its work is the one a verdict since saw: it keeps its time
         else:
@@ -8822,9 +9181,11 @@ def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now
     _finish_step(run, st, now, agent, sid, aid, check=check)
     _log_change(run, st, old, "done", aid, f"{who} {'closed it' if closing else 'finished'}; {why}", now)
     try:
-        closed, unseen = _verified_by_review(run, st, check, now, agent, sid, aid)
+        against = _sent_back_by(lane)
+        closed, unseen = _verified_by_review(run, st, check, now, agent, sid, aid, against)
         approvals.from_review(run, st, check, now, doer_of=lambda s_: member_of_step(run, s_), closed=closed,
-                              unseen=unseen)
+                              unseen=[*unseen, *against])
+        _tell_reviewed_already(run, st, now)
     except approvals.ApprovalError as e:  # a review that may approve nothing: its step still ends
         _audit("crew.approval-refused", st.get("name") or "", str(e)[:300], "refused", project=run.get("project") or "")
 
@@ -8895,6 +9256,8 @@ def _worked_on_since(run: dict, st: dict, since: float, sid: str) -> str:
         theirs = [[g for g in x.get("scope") or [] if isinstance(g, str) and g] for x in held_then]
         if any(globs and held(path, globs, rel) for globs in theirs):
             return False  # the step the lane ran then holds it, even where this step's scope holds it too
+        if mine and own_close(who, ts) and any(not globs for globs in theirs):
+            return False  # the lane closed it and went on to a step that names no files: the file is that step's
         if mine:
             return True
         if own_close(who, ts) or held_then:
@@ -8985,12 +9348,20 @@ def _edit_in_scope(path: str, globs: list, tops: list) -> bool:
                for g in globs if isinstance(g, str) and g)
 
 
+def _review_check(lane: dict, st: dict) -> str:
+    """The Check of the last `dev progress step --step` record a member gave of review step `st` since its lane took
+    it; '' for none. A record that gave an `--approves` verdict without --step is about the steps it approves."""
+    since = _took_at(st)
+    return next((str(u["check"]).strip() for u in reversed(lane.get("updates") or []) if u.get("kind") == "step"
+                 and u.get("step") == st.get("name") and not u.get("approves") and str(u.get("check") or "").strip()
+                 and _after(u, since)), "")
+
+
 def _review_verdict(lane: dict, st: dict, report: str) -> str:
     """The verdict of a review step's member (approvals.verdict_of): from its last `dev progress step --step` record
-    of that step, else its report's Check. '' when it gave none."""
+    of that step (_review_check), else its report's Check. '' when it gave none."""
     from . import approvals, canary
-    ups = [u for u in lane.get("updates") or [] if u.get("kind") == "step" and u.get("step") == st.get("name")]
-    check = (ups[-1].get("check") if ups else "") or (canary.parse_status(report or "") or {}).get("check") or ""
+    check = _review_check(lane, st) or (canary.parse_status(report or "") or {}).get("check") or ""
     try:
         return approvals.verdict_of(check)
     except approvals.ApprovalError:

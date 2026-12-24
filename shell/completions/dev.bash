@@ -297,7 +297,7 @@ _dev_spec() {
     'flow topic') c='close reopen' o='-h --help' ;;
     'flow topic close') o='-h --help --words --said' v='--words=n --said=n' p='*n' ;;
     'flow topic reopen') o='-h --help --why' v='--why=n' p='n' ;;
-    'progress') c='start note step block done assign begin add reopen skip confirm history time' o='-h --help' ;;
+    'progress') c='start note step block done assign begin add reopen skip confirm show history time' o='-h --help' ;;
     'progress start') o='-h --help --steps --estimate --mode --plan --size --risk --replace --why' v='--steps=n --estimate=n --mode=c:guided,auto --plan=n --size=c:fix,feature,product --risk=n --why=n' p='*n' ;;
     'progress note') o='-h --help --next --step --check' v='--next=n --step=l:steps:-:: --check=n' p='*n' ;;
     'progress step') o='-h --help --next --check --step --force --no-check --approves' v='--next=n --check=n --step=l:steps:-:: --approves=l:steps:-::' p='*n' ;;
@@ -309,7 +309,8 @@ _dev_spec() {
     'progress reopen') o='-h --help --why -v --verbose' v='--why=n' p='l:steps:-::' ;;
     'progress skip') o='-h --help --why -v --verbose' v='--why=n' p='l:steps:-::' ;;
     'progress confirm') o='-h --help --why -v --verbose' v='--why=n' p='l:steps:-::' ;;
-    'progress history') o='-h --help' ;;
+    'progress show') o='-h --help --state --step --json' v='--state=c:pending,running,blocked,unverified,done,skipped --step=l:steps:-::' ;;
+    'progress history') o='-h --help --step' v='--step=l:steps:-::' ;;
     'progress time') o='-h --help --days -p --project' v='--days=n -p=l:projects:-:: --project=l:projects:-::' ;;
     'time') o='-h --help --days -p --project' v='--days=n -p=l:projects:-:: --project=l:projects:-::' ;;
     'delivery') c='apply' o='-h --help -p --project -i --initiative --json' v='-p=l:projects:-:: --project=l:projects:-:: -i=l:initiatives:-:: --initiative=l:initiatives:-::' ;;
@@ -439,7 +440,7 @@ _dev_spec() {
     'crew show') o='-h --help' p='*l:crew:-::' ;;
     'crew brief') o='-h --help --scope --step --activity' v='--scope=n --step=l:steps:-:: --activity=l:activities:-::' p='l:crew:-:: *n' ;;
     'crew sync') o='-h --help --check' ;;
-    'crew ask') o='-h --help --text-file --stdin --request-id --to --pending-launch --decision --options --recommend --class --approves' v='--text-file=n --request-id=n --to=l:crew:-:: --options=n --recommend=n --class=c:take,tell,show,mine --approves=l:steps:-::' p='*n' ;;
+    'crew ask') o='-h --help --text-file --stdin --request-id --to --pending-launch --decision --options --why --recommend --class --approves' v='--text-file=n --request-id=n --to=l:crew:-:: --options=n --why=n --recommend=n --class=c:take,tell,show,mine --approves=l:steps:-::' p='*n' ;;
     'crew answer') o='-h --help --text-file --stdin --request-id' v='--text-file=n --request-id=n' p='n *n' ;;
     'crew read') o='-h --help --cursor --json' v='--cursor=n' p='n' ;;
     'crew ack') o='-h --help --sha256 --generation' v='--sha256=n --generation=n' p='n' ;;

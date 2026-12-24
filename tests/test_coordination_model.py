@@ -225,6 +225,11 @@ class World:
             a["used"] = which
             text = f"{which or 'my work'} committed"
             at = self.now()
+            # a step that joined from its member's queue once the lane had recorded other work: "my work committed" may
+            # be the last word on that work, so it closes nothing
+            mine = self.plan()[running[0]] if running and not which else {}
+            unsure = mine.get("by_role") == aid and any(
+                u["at"] <= mine["taken"] for u in self.run_()["agents"][aid].get("updates") or [])
             try:
                 pg.step(text, which=which, check="✓ 12 tests pass", from_agent=aid, now=at,
                         approves="api" if which == "review" else "")
@@ -235,7 +240,8 @@ class World:
             self.commands.setdefault(aid, []).append(
                 f'dev progress step "{text}"' + (f' --step {which}' if which else "") + ' --check "✓ 12 tests pass"')
             # I3b: the record closes the step it names, or its lane's only running step when it names none
-            target = which if which in running else (running[0] if not which and len(running) == 1 else None)
+            target = which if which in running else (running[0] if not which and len(running) == 1 and not unsure
+                                                     else None)
             if target and target != "review":
                 expect = target
         elif a["do"] == "block":
@@ -434,7 +440,8 @@ RULES = {
     "free-lane-takes-its-members-step": "a live lane with no running step takes a ready step assigned to its member",
     "closes-only-what-it-names": "a step closes only by a record that names it, its lane's single running step, or "
                                  "its lane's end",
-    "checked-record-closes-its-step": "a member's ✓ record closes the step it names, or its lane's only running step",
+    "checked-record-closes-its-step": "a member's ✓ record closes the step it names, or its lane's only running step, "
+                                     "unless that one joined it by the queue after other work",
     "clean-review-approves": "a reviewer's ✓ record of its own review is judged by the current rules whatever "
                              "earlier send-backs",
     "main-calls-are-mains": "every main-session call is attributed to the main session whatever members wait",
