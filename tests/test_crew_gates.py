@@ -886,6 +886,7 @@ class CiProofTests(GateCase):
         p.start()
         self.addCleanup(p.stop)
         self.stops = 0
+        (self.repo / ".gitlab-ci.yml").write_text("test:\n  script: make test\n")  # a repository without CI owes no proof
         self.tx.skill("communicating").bash('dev progress step "release branch ready" --check "dev test: 40 passed"')
 
     def ci_gate(self):

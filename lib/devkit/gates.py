@@ -546,17 +546,30 @@ FILE_PROOFS = {"dev docs check": _is_doc, "dev test": lambda f: not _is_doc(f),
 COMMAND_PROOFS = {"dev visual report": "dev visual"}
 
 
-def _proof_owed(phase: dict, changed, invocations=None) -> bool:
+# CI services `dev ci audit` does not read (pipelines.discover): their pipeline counts as one all the same.
+OTHER_CI = ("Jenkinsfile", ".circleci/config.yml", ".travis.yml", ".drone.yml", ".woodpecker.yml", ".buildkite",
+            ".teamcity", "appveyor.yml", ".appveyor.yml", "cloudbuild.yaml", "buildspec.yml")
+
+
+def _has_pipeline(top) -> bool:
+    """The checkout has CI configuration, on any service. True when `top` is unknown."""
+    from . import pipelines
+    return not top or bool(pipelines.discover(top)) or any(os.path.exists(os.path.join(top, f)) for f in OTHER_CI)
+
+
+def _proof_owed(phase: dict, changed, invocations=None, top="") -> bool:
     proof = " ".join(str(phase.get("proof") or "").split())
+    if proof == CI_PROOF and not _has_pipeline(top):  # nothing to run: `dev ci --run` can only refuse there
+        return False
     if proof in COMMAND_PROOFS:
         return invocations is not None and _ran(COMMAND_PROOFS[proof], invocations)
     kind = FILE_PROOFS.get(proof)
     return bool(proof) and (kind is None or any(kind(f) for f in changed))
 
 
-def _phase_applied(phase: dict, invocations, changed) -> bool:
+def _phase_applied(phase: dict, invocations, changed, top="") -> bool:
     """The member worked in this phase: its proof is owed, or it ran one of the phase's devkit commands."""
-    return _proof_owed(phase, changed, invocations) or any(_ran(c, invocations) for c in phase.get("devkit") or [])
+    return _proof_owed(phase, changed, invocations, top) or any(_ran(c, invocations) for c in phase.get("devkit") or [])
 
 
 def _flag(words, name: str) -> bool:
@@ -1169,7 +1182,7 @@ def _skill_findings(m, invocations, loaded, changed, top, kinds=(), agent: str =
         if isinstance(x, dict):
             phases.setdefault(x.get("phase"), x)
     for g in gated_skills(m or {}):
-        if g["always"] or _phase_applied(phases.get(g["phase"]) or {}, invocations, kinds):
+        if g["always"] or _phase_applied(phases.get(g["phase"]) or {}, invocations, kinds, top):
             need.setdefault(skillguard.short(g["skill"]), (g["skill"], []))[1].append(
                 f"the {g['phase']} phase of your procedure")
     for rule, matched in skillguard.rules_for_files(skillguard.delivered(changed)):
@@ -1277,8 +1290,8 @@ def crew_gates(member, transcript_path, cwd, roster=None, agent: str = "", sessi
                 delivered = skillguard.delivered([os.path.realpath(f) for f in paths + touched])
                 proof_kinds = [_rel(f, top) for f in delivered]
             why = []
-            if proof and _proof_owed(x, proof_kinds, inv) and not _proof_met(proof, receipts, cwd, agent, successful, why,
-                                                                        repo):
+            if proof and _proof_owed(x, proof_kinds, inv, top) and not _proof_met(proof, receipts, cwd, agent,
+                                                                             successful, why, repo):
                 ci = " ".join(str(proof).split()) == CI_PROOF
                 how = _ci_instead(transcript_path, top, by_lead) if ci else \
                     _step_recorded(proof, receipts, cwd, agent, repo, recorded)
