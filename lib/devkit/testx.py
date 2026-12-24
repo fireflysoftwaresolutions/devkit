@@ -6324,6 +6324,15 @@ def _prove(a, top, runners) -> int:
                           **({"outside_lane": outside} if outside else {}),
                           **({"no_changed_tests": unreached} if unreached else {}), "exit": rc}, indent=1))
         return rc
+    _print_proof(rows, rc, label, a.since, prod=prod, helpers=helpers, inner=inner, only=only, gitless=gitless,
+                 built_stuck=built_stuck, runs=runs, limit=limit, evidence=evidence, outside=outside,
+                 unreached=unreached, skipped=skipped, unverified=isolated and not prevention_eligible)
+    return rc
+
+
+def _print_proof(rows, rc, label, since, *, prod, helpers, inner, only, gitless, built_stuck, runs, limit, evidence,
+                 outside, unreached, skipped, unverified):
+    """What `dev test prove` found, for a person: the tests by verdict, each with why, and what to do next."""
     change = prod + helpers + [f"{f} (its helpers)" for f in sorted(inner)]
     print(ui.section(f"Prove · {len(rows)} new or changed test(s) · change: "
                      f"{', '.join(change[:3])}{' …' if len(change) > 3 else ''}"
@@ -6342,7 +6351,7 @@ def _prove(a, top, runners) -> int:
                       if any(x["verdict"] == v for x in rows))
     mark = (ui.OK if green == len(ran) else ui.FAIL) if ran else ui.WARN
     print(f"  {mark} with the change: {green} of {len(ran)} test(s) passed {runs} of {runs} runs{omitted}")
-    if isolated and not prevention_eligible:
+    if unverified:
         print(f"  {ui.WARN} lesson prevention remains unverified: no causal receipt with attested checkout/stdlib "
               "imports and a current bounded checkout snapshot")
     _outside_note(outside)
@@ -6413,13 +6422,12 @@ def _prove(a, top, runners) -> int:
         if verdict == "proves the change" and any(x.get("imports_checked") for x in mine):
             print(ui.dim("    for JavaScript, prove checks only that no node_modules link resolves a workspace package "
                          "into the checkout: nothing records which files the run without the change imported"))
-    if not a.since and any(x["verdict"] in (_IMPORTS_ADDED, _IMPORT_STOPPED) for x in rows):
+    if not since and any(x["verdict"] in (_IMPORTS_ADDED, _IMPORT_STOPPED) for x in rows):
         print(f"  {ui.ARROW} the run without the change is {label}, which lacks everything this branch added. For a later "
               f"change on the branch, name the commit before it: dev test prove --since <ref> (HEAD: the uncommitted "
               f"changes), and with --only <file>… undo only the files you name")
     if rc == 2:
         print(f"{ui.WARN} nothing proven: no new or changed test here could be proven against the change")
-    return rc
 
 
 # --------------------------------------------------------------------------- dev test audit (testaudit.py)
