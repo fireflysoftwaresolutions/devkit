@@ -514,7 +514,7 @@ sources).
 | Trivy | Usage data and a version check | `TRIVY_DISABLE_TELEMETRY=true`, `TRIVY_SKIP_VERSION_CHECK=true` | Claude Code, Codex, shell; `dev sec scan` also passes `--disable-telemetry --skip-version-check` |
 | Semgrep | Usage metrics | `SEMGREP_SEND_METRICS=off` | Claude Code, Codex, shell; `dev sec scan` also passes `--metrics off` |
 | Syft and Grype | Update checks | `SYFT_CHECK_FOR_APP_UPDATE=false`, `GRYPE_CHECK_FOR_APP_UPDATE=false` | Claude Code, Codex, shell |
-| impeccable | Usage data and an update check | `IMPECCABLE_NO_TELEMETRY=1`, `IMPECCABLE_NO_UPDATE_CHECK=1` | Claude Code, and every `dev impeccable` run |
+| impeccable | Usage data, an update check, and an offer to sign in to its service | `IMPECCABLE_NO_TELEMETRY=1`, `IMPECCABLE_NO_UPDATE_CHECK=1`, `IMPECCABLE_NO_SIGN_IN_OFFER=1` | Claude Code, Codex, and every `dev impeccable` run |
 | Chrome DevTools MCP server | Usage statistics, update checks, and the URLs of the pages you trace (to the Chrome UX Report) | `--no-usage-statistics` and `--no-performance-crux` in its arguments; `CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1` and `CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1` in its `env` | Both agents' `chrome-devtools` server |
 | Codex | OpenAI's usage analytics | `analytics.enabled = false` | `~/.codex/config.toml` |
 

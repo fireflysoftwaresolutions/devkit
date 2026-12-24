@@ -119,6 +119,22 @@ def _sent(body):
     return bugs.parse_payload(body)
 
 
+def _automatic_command_copy():
+    """The automatic report devkit 26.11.19 to 26.12.0 queued beside each `dev bug report --title`, as capture wrote
+    it: closed metadata only, so no title, under the fingerprint of an empty command report. -> its path"""
+    payload = bugs._automatic_payload({"kind": "command", "version": core.VERSION, "impact": "blocked"})
+    stem = bugs._digest([payload["fingerprint"], "public", payload["version"]])
+    path = bugs.BUGS / "outbox-v2" / (stem + ".json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    item = {"envelope_version": 2, "report_id": bugs._hex(16), "payload": payload, "destination": "public",
+            "state": "pending", "first_ts": NOW, "last_ts": NOW, "count": 1, "attempts": 0, "next_try": 0,
+            "classification": {"version": bugs._CLASSIFIER_VERSION, "path": "record_occurrence", "security": False}}
+    item["binding"] = bugs._capture_binding(item, bugs._capture_key(create=True))
+    if not (bugs._schedule_report(path.name) and bugs._write_json(path, item)):
+        raise OSError("the test could not queue the earlier devkit's copy")
+    return path
+
+
 class StateCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -155,14 +171,34 @@ class AutomaticReportTests(StateCase):
     def envelopes(self):
         return [json.loads(p.read_text()) for p in (bugs.BUGS / "outbox-v2").glob("*.json")]
 
+    # a command that misbehaves without an error is told only in its reporter's words, which an automatic report
+    # never carries: its automatic copy reached the registry with no description, every copy under the fingerprint of
+    # an empty command report, so all reporters met on one bug nobody could act on
+    def test_a_titled_report_queues_no_automatic_copy_without_its_description(self):
+        filed = bugs.file_report(title="dev status prints nothing after a fresh clone", session="s1")
+        self.assertEqual([e["payload"] for e in self.envelopes()], [])
+        self.assertEqual(bugs._load_item(filed["id"])["payload"]["title"],
+                         "dev status prints nothing after a fresh clone")
+
+    # the copy an earlier devkit queued beside a titled report is retired at the next send, never posted
+    def test_an_automatic_command_copy_an_earlier_devkit_queued_is_retired_unsent(self):
+        path = _automatic_command_copy()
+        client = FakeClient()
+        bugs.flush(client, now=NOW + 60)
+        self.assertEqual((client.created, client.posted, client.private), ([], [], []))
+        self.assertEqual(json.loads(path.read_text())["state"], "expired")
+
+    # these two pinned the automatic copy of a titled report, which went private; a titled report has no automatic
+    # copy now, so they pin that the titled report itself goes only to private vulnerability reporting
     def test_explicit_security_report_is_private_before_automatic_capture(self):
-        bugs.file_report(title="Unexpected result", security=True)
-        self.assertEqual([i["destination"] for i in self.envelopes()], ["private"])
+        filed = bugs.file_report(title="Unexpected result", security=True)
+        self.assertEqual(self.envelopes(), [])
+        self.assertTrue(bugs._load_item(filed["id"]).get("security"))
 
     def test_security_title_is_classified_before_automatic_capture(self):
-        bugs.file_report(title="A token leak occurred")
-        self.assertEqual([i["destination"] for i in self.envelopes()], ["private"])
-        self.assertNotIn("token leak", json.dumps(self.envelopes()))
+        filed = bugs.file_report(title="A token leak occurred")
+        self.assertEqual(self.envelopes(), [])
+        self.assertTrue(bugs._load_item(filed["id"]).get("security"))
 
     def test_exception_security_classification_precedes_display_truncation(self):
         for message in ("x" * 3000 + " token leak", "x" * 9000):

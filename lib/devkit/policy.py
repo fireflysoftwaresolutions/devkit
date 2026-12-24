@@ -214,7 +214,10 @@ def diff_skills():
     if not isinstance(managed, dict):  # before 26.11.0: every skill went to both agents
         managed = {n: ["claude", "codex"] for n in managed}
     out = []
+    turned_on = core.CFG.get("agents") or {}
     for agent, home in (("claude", CLAUDE_HOME / "skills"), ("codex", AGENTS_HOME / "skills")):
+        if not turned_on.get(agent, True):  # devkit took its links out and links none there: no drift to repair
+            continue
         for n, agents in managed.items():
             if agent in agents and not (home / n / "SKILL.md").exists():
                 out.append(Drift("skills", f"{tilde(home)}/{n}", MISSING, "linked"))

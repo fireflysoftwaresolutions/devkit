@@ -186,13 +186,18 @@ def rules_for_commands(commands) -> list:
     gates read it: quoted text and heredoc bodies are dropped, each simple command stands alone, a program is its
     base name (`bin/dev test` runs `dev test`), and an option written with its value after `=` is the option alone
     (`goose -dir=db/migrations up` runs `goose -dir`). The words may follow a wrapper (`uv run pytest`). A `git tag`
-    that only lists tags runs no rule's `git tag` (_lists_tags)."""
+    that only lists tags runs no rule's `git tag` (_lists_tags). A long turn repeats its commands: each distinct one is
+    matched once, and a rule word that no command runs skips its rule."""
     from .gates import _invocations
-    texts = [_SUBSTITUTED.sub(" _ $(", _BACKTICKS.sub(r" $(\1)", str(c))) for c in commands or []]
-    runs = [[_command_word(w) for w in words] for words in _invocations(texts) if not _lists_tags(words)]
+    texts = list(dict.fromkeys(_SUBSTITUTED.sub(" _ $(", _BACKTICKS.sub(r" $(\1)", str(c))) for c in commands or []))
+    runs = list(dict.fromkeys(tuple(_command_word(w) for w in words) for words in _invocations(texts)
+                              if not _lists_tags(words)))
+    present = {w for words in runs for w in words}
     out = []
     for r in rules():
-        ran = [c for c in r.get("commands") or [] if any(_has(words, c.split()) for words in runs)]
+        ran = [c for c in r.get("commands") or []
+               if all(x in present or "-" + x in present for x in c.split())  # _same_word's `-dir` for `--dir`
+               and any(_has(words, c.split()) for words in runs)]
         if ran:
             out.append((r, ran))
     return out
@@ -661,34 +666,40 @@ def on_agent_brief(agent: str, tool_input: dict, project: str = "", activity: st
     return {**tool_input, "prompt": brief + extra}
 
 
-def on_stop(agent: str, data: dict, sess: dict):
+def on_stop(agent: str, data: dict, sess: dict, preview: bool = False):
     """-> reason to continue the turn (missing skills for the files it changed and the commands it ran), or None.
-    Updates `sess`."""
+    Updates `sess`: what it read (skills_offset, skills_loaded, files_changed, in one update, so a caller that stops
+    waiting keeps a consistent reading) and the skills the rules found since the last Stop that it has not asked yet
+    (skills_due). A `preview` (the PostToolUse checklist) asks nothing: it marks no skill as asked and keeps what is
+    due, so the Stop reads on from its offset and still asks; a Stop asks what is due and keeps none."""
     if not enabled():
         return None
     transcript = data.get("transcript_path")
     if not transcript:
         return None
     loaded, files, commands, offset = read(agent, transcript, int(sess.get("skills_offset") or 0))
-    sess["skills_offset"] = offset
-    sess["skills_loaded"] = sorted(set(sess.get("skills_loaded") or []) | loaded)
-    changed = sorted(set(sess.get("files_changed") or []) | set(files))
-    sess["files_changed"] = changed[-300:]
-    if data.get("stop_hook_active") or not (files or commands):
+    sess.update(skills_offset=offset, skills_loaded=sorted(set(sess.get("skills_loaded") or []) | loaded),
+                files_changed=sorted(set(sess.get("files_changed") or []) | set(files))[-300:])
+    due = dict(sess.pop("skills_due", None) or {})  # skill -> [why, what needs it], from earlier previews
+    if data.get("stop_hook_active"):
         return None
-    have = installed(agent)
+    if files or commands:
+        have = installed(agent)
+        hits = [(r, ", ".join(Path(f).name for f in m[:3]) + (" …" if len(m) > 3 else ""))
+                for r, m in rules_for_files(delivered(list(dict.fromkeys(files))))]  # a file written again: read once
+        hits += [(r, ", ".join(f"`{c}`" for c in ran)) for r, ran in rules_for_commands(commands)]
+        for r, what in hits:
+            for s in required(r, agent):
+                if s in have and s not in due:
+                    due[s] = [r["why"], what]
     nudged = set(sess.get("skills_nudged") or [])
-    missing = {}  # skill -> (why, what needs it)
-    hits = [(r, ", ".join(Path(f).name for f in m[:3]) + (" …" if len(m) > 3 else ""))
-            for r, m in rules_for_files(delivered(files))]
-    hits += [(r, ", ".join(f"`{c}`" for c in ran)) for r, ran in rules_for_commands(commands)]
-    for r, what in hits:
-        for s in required(r, agent):
-            if s in have and s not in sess["skills_loaded"] and s not in nudged and s not in missing:
-                missing[s] = (r["why"], what)
+    missing = {s: v for s, v in due.items() if s not in sess["skills_loaded"] and s not in nudged}
+    if preview and missing:
+        sess["skills_due"] = missing
     if not missing:
         return None
-    sess["skills_nudged"] = sorted(nudged | set(missing))
+    if not preview:
+        sess["skills_nudged"] = sorted(nudged | set(missing))
     parts = [f"`{s}` ({why}) for {what}" for s, (why, what) in missing.items()]
     return ("devkit: your turn changed files or ran commands that need skills you have not loaded in this session: " +
             "; ".join(parts) + f". Load each {how_to_load(agent)}, review your work against it, fix what it finds, "

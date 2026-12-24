@@ -1907,7 +1907,12 @@ skill or MCP server that is not at its pin, a required extension that is off, a 
 plugin that a repository's `.claude/settings.json` enables outside the catalog. To accept a vendor change, run
 `dev install`, or `dev ext update <name> --apply --why "…"`.
 
-**Acceptances.** Each change `dev install` or `dev ext update --apply` accepts, and each entry that ships with the
+When you run `dev install` or `dev update` in your terminal, it lists those changes at its end and asks once whether
+to accept them, with `--yes` too. Press Return to accept: that is your acknowledgment as well, so no later session asks
+for `dev ext ack`. Type `n` to leave them as drift. A run without your terminal (an agent's, the setup wizard's) does
+not ask: it accepts and lists them, as described next.
+
+**Acceptances.** Each change `dev install` (without your terminal) or `dev ext update --apply` accepts, and each entry that ships with the
 Codex app that `dev install` records for the first time, writes one `ext.accept` audit record with the terminal and
 the parent processes, sends a desktop notification, and stays listed at the session start and in `dev status` until
 you run [`dev ext ack`](#dev-ext-ack). The notification is a security notice: `DEVKIT_NO_NOTIFY=1` and
@@ -1958,6 +1963,11 @@ commits, the files changed (and how many in the skill's folder), and any license
 `config/skills.json` or the agent's `plugins.json`. It refuses the default branch, a detached `HEAD`, and the pinned
 copy, and needs `--why`, which goes in the audit trail as `ext.update`. Agents may run it; commit the change and open
 a PR, which the Security engineer reviews.
+
+The license comes from the root of the skill's repository. When there is none, devkit reads each skill that the pin
+moves, at the new commit: the `license` line of its `SKILL.md` front matter, and a license file in its folder (the MIT
+and Apache-2.0 texts, word for word). It must be the license recorded in `config/skills.json`. A skill that states
+none, another one, or two that disagree is refused, and the message says where devkit looked.
 
 ```bash
 dev branch new chore/bump-impeccable
@@ -2014,10 +2024,17 @@ checkout's commit in `~/.local/share/devkit/releases/<version>-<commit>/` and ru
 hooks, the status line, `~/.local/bin/dev`, the scheduled jobs, and the Claude Desktop extension run it,
 never the checkout. It pins only a release (a `vYY.MM.PATCH` tag that GitHub has on the same commit) or a commit whose
 `bin/dev ci --run` passed on this Mac, and refuses tracked files with uncommitted changes and code that does not
-compile. It keeps the newest three copies and any copy in use, and retires the others: their `bin/dev` runs the
+compile. It keeps the newest three copies and any copy in use, a running session's included, and retires the others: their `bin/dev` runs the
 installed release, so a session that started before the install runs it too. It runs for whoever calls it; the
 release or test evidence, your saved settings, and the host's permissions still apply. See
 [Getting started › The pinned copy](getting-started.md#the-pinned-copy).
+
+Its last lines say how it ended: whether devkit is installed, each thing that did not finish and why, and the running
+sessions that still have the hooks of another devkit. It exits with `0` when everything finished, `3` when devkit is
+installed but something did not finish (a skill whose source could not be reached, a plugin, an optional tool), `1` when it
+stopped or a required step failed, and `2` when the configuration is invalid. One install runs at a time on a Mac: a
+second one changes nothing and says so. When the copy cannot be written (a full disk), the installed one stays.
+Running it again after a stop is safe, and `dev doctor` says when the last install did not reach its last step.
 
 | Option | Effect |
 | --- | --- |

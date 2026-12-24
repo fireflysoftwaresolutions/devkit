@@ -18,6 +18,7 @@ devkit records what got installed), `url` (a remote MCP server: nothing local to
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -27,7 +28,7 @@ import time
 import unicodedata
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from . import core
 
@@ -156,7 +157,8 @@ def _skill(agent, name, src, rel, layer) -> Ext:
                pin=src["ref"], pin_kind="sha", license=str(src.get("license") or ""),
                why=str(src.get("why") or src.get("_why") or ""), layer=layer, required=bool(src.get("required")),
                enabled=True, group=str(src.get("group") or ""), upstream=src["repo"],
-               spec={"repo": src["repo"], "ref": src["ref"], "path": rel})
+               spec={"repo": src["repo"], "ref": src["ref"], "path": rel,
+                     "paths": list((src.get("skills") or {name: rel}).values())})  # every skill its pin moves
 
 
 def _user_items(item) -> list:
@@ -1707,6 +1709,10 @@ class UpstreamError(RuntimeError):
     """An upstream that could not be checked; the message is the reason."""
 
 
+class NotThere(UpstreamError):
+    """GitHub answered 404: what was asked for is not there, unlike an answer that could not be had."""
+
+
 class Withdrawn(UpstreamError):
     """The catalog no longer has the plugin: nothing to update to; the message says how to take it out."""
 
@@ -1744,7 +1750,8 @@ class Upstream:
         except Exception as e:  # a missing tool, a timeout the runner raises
             raise UpstreamError(f"{argv[0]}: {e}") from None
         if rc != 0:
-            raise UpstreamError(f"{' '.join(argv[:3])}: {(err or out or f'exit {rc}').strip().splitlines()[-1][:160]}")
+            why = (err or out or f"exit {rc}").strip().splitlines()[-1][:160]
+            raise (NotThere if "(HTTP 404)" in why else UpstreamError)(f"{' '.join(argv[:3])}: {why}")
         try:
             return json.loads(out)
         except ValueError:
@@ -1832,9 +1839,86 @@ class Upstream:
             out["files"] = len(out["paths"])
             out["link"] = str(c.get("html_url") or f"https://github.com/{e.source}/compare/{old[:12]}...{new[:12]}")
             if full:
-                lic = self._json(["gh", "api", f"repos/{e.source}/license"])
-                out["license"] = str(((lic.get("license") or {}).get("spdx_id")) or "")
+                try:
+                    lic = self._json(["gh", "api", f"repos/{e.source}/license"])
+                    out["license"] = str(((lic.get("license") or {}).get("spdx_id")) or "")
+                except NotThere:  # GitHub reads the root only; a skill can say its license in its own folder
+                    if e.kind != "skill":
+                        raise
+                    out["license"] = self._skills_license(e, new)
         return out
+
+    def _skills_license(self, e: Ext, ref: str) -> str:
+        """The license the skills of `e`'s source state in their own folders at `ref`, for a repository with none at
+        its root: the one devkit's configuration records for the source, stated by every skill the pin moves. Raises
+        UpstreamError, naming where it looked, when one states none, another, or one devkit cannot read as a known
+        license."""
+        want = _base_license(e.license)
+        for path in e.spec.get("paths") or [e.spec["path"]]:
+            path = str(path).strip("/")
+            found = self._folder_licenses(e.source, path, ref)
+            if not found:
+                raise UpstreamError(f"no license found for {e.source} at {ref[:12]}: looked at the repository's root, "
+                                    f"the front matter of {path}/SKILL.md and a license file in {path}")
+            other = [f"{where} says {said}" for where, said in found if said.lower() != want.lower()]
+            if other:
+                raise UpstreamError(f"{e.source} has no license at its root, and {'; '.join(other)}: devkit records "
+                                    f"{want or 'none'} for it in skills.json")
+        return want
+
+    def _folder_licenses(self, repo: str, path: str, ref: str) -> list:
+        """[(where, the license it states)] of a skill's folder: the `license` lines of SKILL.md's front matter, and
+        each license file. A front matter that only points at the license file adds nothing when that file is there."""
+        def get(rel):
+            return self._json(["gh", "api", f"repos/{repo}/contents/{quote(rel)}?ref={ref}"])
+
+        def text(rel) -> str:
+            try:
+                return base64.b64decode(str(get(rel).get("content") or "")).decode("utf-8", "replace")
+            except (AttributeError, ValueError):
+                raise UpstreamError(f"gh api repos/{repo}/contents/{rel}: no file content in the answer") from None
+        listed = get(path)
+        listed = listed if isinstance(listed, list) else []
+        names = sorted(str(f.get("name") or "") for f in listed if isinstance(f, dict))
+        files = [n for n in names if _LICENSE_FILE.fullmatch(n)]
+        out = []
+        for said in _front_matter_licenses(text(f"{path}/SKILL.md")) if "SKILL.md" in names else []:
+            if not (files and _SEE_FILE.fullmatch(said)):
+                out.append((f"{path}/SKILL.md", said))
+        return out + [(f"{path}/{n}", _license_of(text(f"{path}/{n}")) or "terms devkit does not recognize")
+                      for n in files]
+
+
+_LICENSE_FILE = re.compile(r"(?:licen[sc]e|copying)(?:\.(?:txt|md))?", re.I)
+_SEE_FILE = re.compile(r"(?:complete terms in |see )licen[sc]e(?:\.(?:txt|md))?\.?", re.I)
+# The words of the licenses a skill's own folder can carry, by the SHA-256 of _license_words: the whole text, so one
+# with a term changed or added is none of them. Apache-2.0 with its appendix, and without.
+_LICENSE_TEXTS = {
+    "56959050891f7b737ac4e803051170c7197f02df73d80bd9a78d968e305bf558": "MIT",
+    "46be4098b02dc4768c48449a6772bb67ddd1405e98a63f14d65943e9c10b5a99": "Apache-2.0",
+    "95cef6332b35354c12f9d666ab9ff47002e6f7ef937924896882b2e0cdb7a0d6": "Apache-2.0",
+}
+
+
+def _license_words(text: str) -> str:
+    """The words of a license text without its title and its copyright lines, which each project fills in. A copyright
+    line that says anything about use stays, so terms cannot hide in it."""
+    kept = [ln for ln in text.splitlines() if not re.fullmatch(r"\s*(?:the )?mit license(?: \(mit\))?\s*", ln, re.I) and
+            not (re.match(r"\s*copyright (?:\(c\)|©|\d|\[)", ln, re.I) and not
+                 re.search(r"\b(?:use|used|licen[sc]\w*|permi\w+|commercial\w*|only|not|may|must)\b", ln, re.I))]
+    return " ".join(" ".join(kept).lower().split())
+
+
+def _license_of(text: str) -> str:
+    """The SPDX id of a license text whose words are exactly a known license's, or ""."""
+    return _LICENSE_TEXTS.get(hashlib.sha256(_license_words(text).encode()).hexdigest(), "")
+
+
+def _front_matter_licenses(text: str) -> list:
+    """The value of each top-level `license:` line in a SKILL.md's front matter (none when it has no front matter)."""
+    m = re.match(r"\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", text, re.S)
+    values = re.findall(r"(?m)^license:[ \t]*(.*?)[ \t\r]*$", m.group(1)) if m else []
+    return [re.sub(r"\s+#.*\Z", "", v).strip("\"'") or "nothing" for v in values]
 
 
 def _base_license(text: str) -> str:
@@ -2634,6 +2718,27 @@ def cmd_ls(a) -> int:
     unpinned = sum(1 for r in rows if r.get("pin_kind") in UNPINNED)
     print(ui.dim(f"{len(rows)} extensions · {unpinned} unpinned (observed or url) · dev ext ls -v adds why"))
     return 0
+
+
+def acknowledge(items: list) -> bool:
+    """Acknowledge acceptances the developer answered for in the terminal that showed them (setup.ask_extension_changes):
+    they leave the list, each with its `ext.ack` record. Never for an agent: False, and nothing changes. False too
+    when the list could not be written, so they stay listed."""
+    from . import audit, state
+    if not items or not core.set_by_developer():
+        return False
+    done = {p.get("record") for p in items}
+
+    def drop(doc):
+        doc["pending"] = [p for p in doc.get("pending") or [] if not (isinstance(p, dict) and p.get("record") in done)]
+    try:
+        state.update(accepted_file(), drop, indent=1)
+    except (state.StateBusy, OSError):
+        return False
+    for p in items:
+        audit.record("ext.ack", p["id"], f"acknowledged: {p.get('what') or p['id']}; asked by dev install; tty "
+                                         f"{_tty() or 'none'}", "ok", id=p.get("record") or "")
+    return True
 
 
 def cmd_ack(a) -> int:

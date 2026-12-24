@@ -5,6 +5,7 @@
 # agent homes, an injected command runner; no network and no real `claude` or `codex`.
 # Run: python3 -m unittest tests.test_ext -v
 import argparse
+import base64
 import contextlib
 import dataclasses
 import errno
@@ -1275,6 +1276,108 @@ class UpdateCommandTests(unittest.TestCase):
         self.assertEqual(ext.Upstream(run=run).on_default_branch(im, SHA_C), "diverged")
 
 
+class SkillLicenseTests(unittest.TestCase):
+    # GitHub reads a repository's license from its root only and answers 404 when it has none there, while the skills in
+    # it say theirs in their own folder: in SKILL.md's front matter, or in a license file beside it. The review was
+    # refused as unreadable. The answers here are GitHub's, by API path; everything after them is devkit's own.
+    REPO = "repos/parcel/skills"
+    NOT_FOUND = (1, '{"message":"Not Found","status":"404"}', "gh: Not Found (HTTP 404)")
+    MIT = """MIT License
+
+Copyright (c) 2026 Parcel Lockers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+"""
+
+    def review(self, skills, recorded="MIT", root=None):
+        """`dev ext update`'s review of the skill `map` in a source with `skills`: {name: {file: text}}, as GitHub
+        serves them at the new commit -> its detail."""
+        answers = {f"{self.REPO}/compare/{SHA_A}...{SHA_C}": (0, json.dumps(
+            {"total_commits": 2, "files": [{"filename": "skills/map/SKILL.md"}], "html_url": "https://cmp"}), ""),
+            f"{self.REPO}/license": root or self.NOT_FOUND}
+        for name, files in skills.items():
+            folder = f"{self.REPO}/contents/skills/{name}"
+            answers[f"{folder}?ref={SHA_C}"] = (0, json.dumps([{"name": f, "type": "file"} for f in files]), "")
+            for f, text in files.items():
+                answers[f"{folder}/{f}?ref={SHA_C}"] = (0, json.dumps(
+                    {"encoding": "base64", "content": base64.encodebytes(text.encode()).decode()}), "")
+        self.asked = []
+
+        def run(argv, timeout=15):
+            self.asked.append(argv[2])
+            return answers.get(argv[2], self.NOT_FOUND)
+        team = fixture_team()
+        team["skills"]["sources"] = [{"repo": "parcel/skills", "ref": SHA_A, "license": recorded, "why": "maps",
+                                      "agents": ["claude"], "skills": {n: f"skills/{n}" for n in skills}}]
+        e = next(e for e in ext.catalog(team, {}, set()) if e.id == "skill:claude:map")
+        return ext._review(e, SHA_C, ext.Upstream(run=run))["detail"]
+
+    @staticmethod
+    def skill(front):
+        return f"---\nname: map\ndescription: Maps\n{front}\n---\n\nlicense: Proprietary (an example in the text)\n"
+
+    def test_the_front_matter_of_the_skill_names_its_license(self):
+        for line in ("license: MIT", 'license: "MIT"', "license: MIT  # as upstream says"):
+            with self.subTest(line):
+                d = self.review({"map": {"SKILL.md": self.skill(line)}}, "MIT (SKILL.md frontmatter)")
+                self.assertEqual((d.get("error"), d.get("license")), (None, "MIT"))
+        self.assertIn(f"{self.REPO}/contents/skills/map/SKILL.md?ref={SHA_C}", self.asked)  # at the commit it reviews
+
+    def test_a_license_file_in_the_skills_folder_names_it(self):
+        apache = (ROOT / "LICENSE").read_text().replace("[yyyy] [name of copyright owner]", "2026 Parcel Lockers")
+        for text, name in ((self.MIT, "MIT"), (apache, "Apache-2.0")):
+            for front in ("license: Complete terms in LICENSE.txt", "metadata: {}"):
+                with self.subTest(license=name, front=front):
+                    d = self.review({"map": {"SKILL.md": self.skill(front), "LICENSE.txt": text}}, name)
+                    self.assertEqual((d.get("error"), d.get("license")), (None, name))
+
+    # what stays refused, each with where devkit looked
+    def test_no_license_anywhere_is_refused_and_says_where_it_looked(self):
+        d = self.review({"map": {"SKILL.md": self.skill("metadata: {}")}})
+        for where in ("the repository's root", "skills/map/SKILL.md", "a license file in skills/map"):
+            self.assertIn(where, d["error"])
+        self.assertNotIn("license", d)
+
+    def test_a_license_other_than_the_recorded_one_is_refused(self):
+        changed = self.MIT.replace("without restriction", "for evaluation only")
+        extra = self.MIT + "\nThe Software may not be used in a commercial product.\n"
+        for name, files in (("another license", {"SKILL.md": self.skill("license: GPL-3.0")}),
+                            ("proprietary", {"SKILL.md": self.skill("license: Proprietary")}),
+                            ("changed terms", {"SKILL.md": self.skill("metadata: {}"), "LICENSE": changed}),
+                            ("added terms", {"SKILL.md": self.skill("metadata: {}"), "LICENSE.md": extra}),
+                            ("the file contradicts the front matter",
+                             {"SKILL.md": self.skill("license: MIT"), "LICENSE.txt": "All rights reserved."}),
+                            ("two licenses", {"SKILL.md": self.skill("license: MIT\nlicense: Proprietary")}),
+                            ("words around it", {"SKILL.md": self.skill("license: MIT for personal use only")})):
+            with self.subTest(name):
+                d = self.review({"map": files})
+                self.assertIn("skills/map", d.get("error") or "", d)
+                self.assertNotIn("license", d)
+
+    # the pin moves the whole source: a second skill of it without a license is not carried along
+    def test_every_skill_the_pin_moves_needs_its_license(self):
+        d = self.review({"map": {"SKILL.md": self.skill("license: MIT")},
+                         "locker": {"SKILL.md": self.skill("metadata: {}")}})
+        self.assertIn("skills/locker", d["error"])
+
+    # only a 404 says that the root has no license: a host that did not answer is still an unreadable review
+    def test_a_root_that_could_not_be_read_is_no_missing_license(self):
+        d = self.review({"map": {"SKILL.md": self.skill("license: MIT")}},
+                        root=(1, "", "gh: API rate limit exceeded (HTTP 403)"))
+        self.assertIn("HTTP 403", d["error"])
+
+
 class ApplyTests(unittest.TestCase):
     """`dev ext update <name> --apply`: the developer updates a vendor plugin on this Mac and accepts it."""
 
@@ -2466,6 +2569,73 @@ class ContentDigestTests(unittest.TestCase):
         (d,) = self.drift()
         self.assertEqual(d["kind"], "changed")
         self.assertIn("files", d["detail"])
+
+
+class InstallAsksTests(unittest.TestCase):
+    # `dev install` in the developer's terminal, with a plugin that its marketplace updated since the last install: the
+    # agents update their plugins themselves, so every update accepted some without a question and then asked for
+    # `dev ext ack` at every session start. It asks once, at its end, and the answer is the acknowledgment.
+    PID = "plugin:claude:superpowers@claude-plugins-official"
+
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+    def setUp(self):
+        DriftWiringTests.setUp(self)
+
+    def install(self, typed, developer=True, while_it_waits=None):
+        """The extensions step, then the question at the install's end answered with `typed` -> what it printed."""
+        out, stdin = io.StringIO(), self.Terminal(typed)
+        if while_it_waits:
+            real = stdin.readline
+
+            def readline(*a):
+                while_it_waits()
+                return real(*a)
+            stdin.readline = readline
+        with mock.patch.object(ext, "homes", return_value=self.h), \
+                mock.patch.object(setup, "sh", lambda *a, **k: (0, "", "")), mock.patch("sys.stdin", stdin), \
+                mock.patch.object(core, "set_by_developer", return_value=developer), \
+                contextlib.redirect_stdout(out):
+            setup._extensions("claude")
+            setup.ask_extension_changes()
+        return plain(out.getvalue())
+
+    def locked(self):
+        return ext.read_lock()[self.PID]["version"]
+
+    def recorded(self, action):  # the audit is the whole run's: a test counts what it adds
+        return len([r for r in audit.records(1, action) if r["action"] == action and r.get("target") == self.PID])
+
+    def test_yes_accepts_the_change_and_nothing_asks_for_it_again(self):
+        before = {a: self.recorded(a) for a in ("ext.accept", "ext.ack")}
+        out = self.install("\n")
+        self.assertIn("superpowers (claude plugin) 7.0.0 bb92a77 → 7.0.1 414603b", out)
+        self.assertEqual((self.locked(), ext.pending_acceptances()), ("7.0.1", []))
+        with mock.patch.object(ext, "homes", return_value=self.h):
+            self.assertIsNone(ext.accepted_line())
+        self.assertEqual({a: self.recorded(a) - n for a, n in before.items()}, {"ext.accept": 1, "ext.ack": 1})
+
+    def test_no_leaves_the_change_as_drift(self):
+        for typed in ("n\n", ""):  # "" is Ctrl+D
+            with self.subTest(typed=typed):
+                self.install(typed)
+                self.assertEqual((self.locked(), ext.pending_acceptances()), ("7.0.0", []))
+                self.assertIn("7.0.0 bb92a77 → 7.0.1", ext.session_line(str(self.tmp.name), self.h))
+
+    # an agent's install, in a terminal or not, is never asked and never acknowledges: the developer still sees it
+    def test_an_agents_install_stays_listed_until_the_developer_acknowledges_it(self):
+        out = self.install("y\n", developer=False)
+        self.assertNotIn("[Y/n]", out)
+        self.assertEqual([p["id"] for p in ext.pending_acceptances()], [self.PID])
+
+    # the plugin changes again while the question waits: what is accepted then was not shown, so it stays listed
+    def test_a_change_that_came_in_after_the_question_stays_listed(self):
+        self.install("y\n", while_it_waits=lambda: install_claude_plugin(
+            self.h, "superpowers@claude-plugins-official", "7.0.9", SHA_B))
+        self.assertEqual([p["what"].split(";")[0] for p in ext.pending_acceptances()],
+                         ["superpowers (claude plugin) 7.0.0 bb92a77 → 7.0.9 bb92a77"])
 
 
 class InstallAcceptsTests(unittest.TestCase):

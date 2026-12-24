@@ -401,9 +401,15 @@ session at once. That is why `dev install` first makes a **pinned copy**: a read
 - **Older copies retired.** A session keeps the hooks it started with, so after an install it still runs an older
   copy. `dev install` retires the other copies: their `bin/dev` runs the installed release, so such a session runs it
   from its next hook. Run `dev` from the PATH, never from another release folder.
-- **Rollback.** devkit keeps the newest three copies, and any copy still in use. To go back to an earlier one, run
+- **Rollback.** devkit keeps the newest three copies, and any copy still in use, such as the one a session that you
+  never restarted began with. To go back to an earlier one, run
   `dev install --version 26.11.2` (the version, or `<version>-<commit>`); it checks the copy against its checksums
-  first and gives a retired copy its own `bin/dev` back.
+  first and gives a retired copy its own `bin/dev` back. To return to the checkout's release later, run `dev install`
+  in the checkout.
+- **Stopped halfway.** An install that is killed, loses the network, or fills the disk never leaves the hooks without
+  a copy. The version before stays installed until the new copy is complete, `dev doctor` says when an install did not
+  reach its last step, and running `dev install` again finishes it. Skills whose source could not be reached stay as
+  they were.
 
 ### First run of each agent
 
@@ -626,7 +632,8 @@ and ask once in a terminal:
   Go on? [Y/n]
 ```
 
-Press Return to go on, or type `n` to stop with nothing changed; `--yes` goes on without asking. Then restart each
+Press Return to go on, or type `n` to stop with nothing changed; `--yes` goes on without asking. The end of the
+install lists the sessions that still have another devkit's hooks, after anything that did not finish. Restart each
 session on the list. Until you do, a session still on the older devkit leaves every setting devkit manages alone:
 the agents' settings and hooks, `CLAUDE.md`, `AGENTS.md`, and the global git config stay as the new release wrote
 them.

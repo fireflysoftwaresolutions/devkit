@@ -34,7 +34,8 @@
         "CLOUDSDK_CORE_DISABLE_USAGE_REPORTING": "true",
         "IMPECCABLE_NO_TELEMETRY": "1",
         "IMPECCABLE_NO_UPDATE_CHECK": "1",
-        "IMPECCABLE_NO_SWITCH_SYNC": "1"
+        "IMPECCABLE_NO_SWITCH_SYNC": "1",
+        "IMPECCABLE_NO_SIGN_IN_OFFER": "1"
       }
     },
     "agents": {

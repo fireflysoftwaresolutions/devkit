@@ -14,8 +14,8 @@ command does the launcher's job from devkit's own paths instead:
    that same file (device, inode, size and times) just before it starts.
 3. The engine runs with an argument list (no shell), in the caller's folder, with the environment the launcher gives
    it: IMPECCABLE_SKILL_DIR, the skill folder, and IMPECCABLE_SELF, the name it prints in the commands it suggests
-   (`dev impeccable`); plus devkit's SETTINGS: no update check, no telemetry, DO_NOT_TRACK, no hook wiring
-   (IMPECCABLE_HOOK_DISABLED) and no switch sync (IMPECCABLE_NO_SWITCH_SYNC). Only an explicit 0 or false that the
+   (`dev impeccable`); plus devkit's SETTINGS: no update check, no telemetry, DO_NOT_TRACK, no sign-in offer, no hook
+   wiring (IMPECCABLE_HOOK_DISABLED) and no switch sync (IMPECCABLE_NO_SWITCH_SYNC). Only an explicit 0 or false that the
    developer sets in their own terminal turns either of the last two back on, and devkit then leaves that variable out;
    in an agent's session the opt-out stays, and an empty value counts as unset.
    IMPECCABLE_CRITIQUE_META, the critique's scores as JSON, passes through as data. Every other IMPECCABLE_* variable
@@ -40,9 +40,10 @@ from . import core, ui
 FIX = "dev install --only skills"
 SELF = "dev impeccable"
 # IMPECCABLE_HOOK_DISABLED keeps `context` from wiring the engine's hooks into ~/.claude/settings.json, and
-# IMPECCABLE_NO_SWITCH_SYNC keeps it from syncing its switches with its account service
+# IMPECCABLE_NO_SWITCH_SYNC keeps it from syncing its switches with its account service; IMPECCABLE_NO_SIGN_IN_OFFER
+# keeps newer engines from offering an account sign-in, which installs what devkit's checksum does not cover
 SETTINGS = {"IMPECCABLE_NO_UPDATE_CHECK": "1", "IMPECCABLE_NO_TELEMETRY": "1", "IMPECCABLE_HOOK_DISABLED": "1",
-            "IMPECCABLE_NO_SWITCH_SYNC": "1", "DO_NOT_TRACK": "1"}
+            "IMPECCABLE_NO_SWITCH_SYNC": "1", "IMPECCABLE_NO_SIGN_IN_OFFER": "1", "DO_NOT_TRACK": "1"}
 OWN_VARS = ("IMPECCABLE_HOOK_DISABLED", "IMPECCABLE_NO_SWITCH_SYNC")  # a developer's explicit 0 or false (OPT_BACK_IN)
 OPT_BACK_IN = ("0", "false")  # in the developer's own terminal (core.set_by_developer), turns that feature back on:
 #     devkit leaves the variable out (switch sync reads any value set, 0 included, as off); an empty or any other value,
