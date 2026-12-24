@@ -503,6 +503,25 @@ class PreventByRuleTests(LessonCLI):
         self.les = self.add("Run probes from a file, not inline", scope="global", commands=["python3 -c"])
         self.lid = self.les["meta"]["id"]
 
+    def test_prevent_takes_several_ids_and_changes_none_when_one_is_unknown(self):
+        other = self.add("Wait for the locker to answer", commands=["locker open"])["meta"]["id"]
+        how = ("--by", "test", "--ref", "tests/test_probe.py::test_port_closes", "--why", "the test covers it")
+        rc, out = self.dev("prevent", self.lid, other, "L-none0000000", *how)
+        self.assertEqual(rc, 2, out)
+        self.assertEqual([lessons.find(x)["meta"]["status"] for x in (self.lid, other)], ["open", "open"])
+        rc, out = self.dev("prevent", self.lid, other, *how)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([lessons.find(x)["meta"]["status"] for x in (self.lid, other)], ["prevented", "prevented"])
+
+    def test_a_rule_for_a_lesson_without_a_command_works_once_the_command_is_recorded(self):
+        lid = self.add("Wait for the notification, never poll", activities=["testing"])["meta"]["id"]
+        rule = ("prevent", lid, "--by", "rule", "--match", "locker wait --poll", "--why", "it warns at each poll")
+        rc, out = self.dev(*rule)
+        self.assertEqual(rc, 2, out)
+        self.assertIn(f"dev lesson anchor {lid} --command", out)
+        self.assertEqual(self.dev("anchor", lid, "--command", "locker wait --poll", "--why", "what went wrong")[0], 0)
+        self.assertEqual(self.dev(*rule)[0], 0)
+
     def test_prevent_by_rule_with_a_pattern_proposes_a_warning_rule_and_records_it(self):
         rc, out = self.dev("prevent", self.lid, "--by", "rule", "--match", "python3 -c",
                            "--why", "agents keep running inline probes")

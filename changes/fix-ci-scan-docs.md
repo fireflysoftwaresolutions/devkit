@@ -13,3 +13,11 @@
   node.
 - `dev docs check` no longer asks for a `<title>` in the icons of an interface: SVGs outside the documentation folders
   that no page shows. Every other rule still applies to them.
+- `dev lesson prevent` takes several lesson ids at once; it read them as one title and found no lesson. When a rule
+  needs a recorded command or error first, the refusal names the command that records it.
+
+### Added
+
+- The hook that warns about known mistakes has three rules of its own, which need no recorded lesson: a wait loop on
+  `pgrep -f`, a kill by command-line pattern (`pkill -f`), and a list in an unquoted zsh variable. They never refuse a
+  call.

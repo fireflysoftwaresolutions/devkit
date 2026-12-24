@@ -3553,6 +3553,10 @@ def cmd_lesson(a):
             les = lessons.restore(" ".join(a.selector), a.why or "", scopes=_lesson_write_scopes(a))
             print(f"{ui.OK} {les['meta']['id']} restored to {les['meta']['scope']}")
             return 0
+        if act == "prevent" and len(a.selector) > 1 and all(s.lower().startswith("l-") for s in a.selector):
+            found = [lessons.find(s, _lesson_write_scopes(a)) for s in a.selector]  # each id, before any one changes
+            lessons.track([les["meta"]["id"] for les in found], "lookup")
+            return max([_lesson_prevent(a, les, lessons) for les in found])
         if act in ("show", "recur", "prevent", "retire"):
             # show reads any scope; the verbs that change a lesson reach only this command's scopes
             les = lessons.find(" ".join(a.selector), None if act == "show" else _lesson_write_scopes(a))
@@ -5209,7 +5213,7 @@ def build_parser(only: str = None):
         x.add_argument("--why")
     x = lsp.add_parser("prevent", help="automation now prevents it (test, lint, skill, ci, rule), or a lesson rule "
                                        "that warns at each matching call (--by rule --match|--error)")
-    x.add_argument("selector", nargs="+")
+    x.add_argument("selector", nargs="+", help="the lesson's id or words of its title, or several ids")
     x.add_argument("--by", required=True, choices=["test", "lint", "type", "skill", "ci", "rule", "doc"])
     x.add_argument("--ref", help="the test, rule or file that prevents it")
     x.add_argument("--match", help="with --by rule: propose a lesson rule on these command words, e.g. \"python3 -c\"")
