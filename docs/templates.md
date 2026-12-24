@@ -6,7 +6,7 @@ lives, and which command uses it.
 
 | Template | Files in the devkit repository | Used by |
 | --- | --- | --- |
-| Plans and specs | `templates/plans/{plan,spec,spike,bugfix,adr}.md` | `dev plan new --kind …` |
+| Plans and specs | `templates/plans/{plan,spec,spike,bugfix,adr,architecture,decisions,differences,alignment,gate}.md` | `dev plan new --kind …` |
 | Work items | `templates/tasks/{task,feature,bug,spike}.md` | `dev task add --type …` |
 | Pull request description | `templates/github/pull_request.md` | Agents, through the `communicating` skill |
 | Handoff repository README | `templates/handoff/README.md` | `dev install` when it creates a handoff repository |
@@ -17,7 +17,7 @@ apply. A finished record never contains template text.
 ## Plans and specs
 
 `dev plan new "<title>" --kind <kind>` writes `plans/<scope>/<date>-<slug>.md` in the handoff repository from one of
-five templates, replacing `{{title}}` and `{{date}}`. The plan starts at version 1 as a draft; after you change it,
+ten templates, replacing `{{title}}` and `{{date}}`. The plan starts at version 1 as a draft; after you change it,
 record why with `dev plan revise <file> --why "…"` (see [Teams and machines › Versioned
 plans](teams.md#versioned-plans)).
 
@@ -28,6 +28,14 @@ plans](teams.md#versioned-plans)).
 | `spike` | A time-boxed question | Question · Timebox · Options to evaluate · Method · Findings · Recommendation (with confidence) |
 | `bugfix` | A bug worth a written fix plan | Symptom · Reproduction · Expected vs. actual · Root cause (with `file:line`) · Fix · Verification · Prevention |
 | `adr` | An architecture decision record | Status · Deciders · Date · Context · Decision · Options considered (table: pros, cons) · Consequences |
+| `architecture` | The design of a new system or module | Style and state · Forces (with numbers) · Options (with the cost to run and to undo) · Why this style · Boundaries and contracts · Threats · What each part can never do · Integrations that do not exist yet · Signs that would justify a split · Left out on purpose · Proven, read, assumed |
+| `decisions` | The last word of a product: every decision and who took it | Decided by the developer (with their words) · Taken automatically (with the reason) · Readings to confirm · Shared values · Closed topics |
+| `differences` | Documents that disagree, listed while they are written | One table: where, the difference, settled by |
+| `alignment` | The trace from each rule to its module, contract, screen, and test | Trace · What changed in the documents |
+| `gate` | The review before product code | Questions and findings, each settled · Verdict |
+
+`dev flow check <file>` names what one of the last five still lacks (see
+[The crew › How work flows](crew.md#how-work-flows)).
 
 ```bash
 dev plan new "Invoice export" --kind spec

@@ -3039,6 +3039,87 @@ def cmd_plan(a):
     return 0
 
 
+def _size_words(run) -> str:
+    """" · size product (feature, raised by money)", or '' for a run without a size."""
+    if not run.get("size"):
+        return ""
+    raised = f" ({run['size_asked']}, raised by {', '.join(run.get('risks') or [])})" \
+        if run["size"] != run.get("size_asked") else ""
+    return f" · size {run['size']}{raised}"
+
+
+def _size_hints(run) -> list:
+    from . import flow
+    if flow.missing(run):
+        return ["no product code before the architecture gate: dev flow shows what is missing"]
+    if not run.get("size") and sum(1 for s in run.get("plan") or [] if flow.declared(s) and flow.builds(s)) > 1:
+        return ["this run has no size: dev flow size feature|product --why \"…\" turns on the checks for its size"]
+    return []
+
+
+def _flow_topic(a, pg, topics) -> int:
+    project = pg._project()
+    if a.topic_cmd == "close":
+        t = topics.close(project, " ".join(a.topic), a.words, a.said)
+        print(f"{ui.OK} {t['id']} closed: a question with {', '.join(t['words'])} is refused in every session")
+    elif a.topic_cmd == "reopen":
+        print(f"{ui.OK} {topics.reopen(project, a.id, a.why)['id']} is open again")
+    else:
+        for t in topics.load(project):
+            print(f"  {t['id']} · {t['date']} · {t['topic']} · {', '.join(t['words'])} · “{t['said']}”"
+                  + (" · open again" if t["open"] else ""))
+    return 0
+
+
+def cmd_flow(a):
+    """`dev flow`: the run's size and stage, and what is missing before product code may start."""
+    from . import flow, progress as pg, topics
+    try:
+        if a.flow_cmd == "topic":
+            return _flow_topic(a, pg, topics)
+        if a.flow_cmd == "decisions":
+            run = pg.set_decisions_doc(a.file)
+            print(f"{ui.OK} the last word is {tilde(run['ground']['file'])}: later briefs name it")
+            return 0
+        if a.flow_cmd == "change":
+            told = pg.change_ground(" ".join(a.said), a.steps or "")
+            print(f"{ui.OK} told {', '.join(told)}" if told else f"{ui.OK} recorded; no lane works on it now")
+            return 0
+        if a.flow_cmd == "promise":
+            p = pg.promise(" ".join(a.what), a.step)
+            print(f"{ui.OK} {p['id']}: the developer hears it once, when “{p['step']}” ends with a ✓")
+            return 0
+        if a.flow_cmd == "check":
+            from . import flowdocs
+            run = pg.normalize(pg.load_run(*pg.current_session()) or {})
+            found = [(f, x) for f in a.files for x in flowdocs.check(f, run)]
+            for f, x in found:
+                print(f"  {ui.FAIL} {tilde(f)} · {x}")
+            print(f"{len(a.files)} document(s) · " + (f"{len(found)} to settle" if found else "nothing left to settle"))
+            return 1 if found else 0
+        if a.flow_cmd == "size":
+            run = pg.set_size(a.size, a.why or "", a.risk or "")
+            print(f"{ui.OK} size {run['size']}" + _size_words(run)[len(f" · size {run['size']}"):])
+        else:
+            run = pg.normalize(pg.load_run(*pg.current_session()) or {})
+            if not run.get("goal"):
+                ui.err("no progress run in this session: dev progress start \"<goal>\" --size fix|feature|product")
+                return 2
+    except ValueError as e:
+        ui.err(str(e))
+        return 2
+    if a.flow_cmd != "size":
+        print(f"{run['goal']}{_size_words(run) or ' · no size'}")
+    if flow.line(run):
+        print(flow.line(run))
+        for x in flow.missing(run):
+            print(f"  {ui.WARN} {x}")
+        for s in flow.early(run):
+            print(f"  {ui.WARN} “{s['name']}” is code and began before the gate"
+                  + (f": {s['gate_waived']['why']}" if s.get("gate_waived") else ""))
+    return 0
+
+
 def cmd_progress(a):
     from . import progress as pg
     act = a.progress_cmd
@@ -3057,7 +3138,8 @@ def cmd_progress(a):
         try:
             run = pg.start(" ".join(a.goal), a.steps or len(names), a.estimate or "", plan=names,
                            from_agent=from_agent, mode=getattr(a, "mode", "") or "",
-                           replace=getattr(a, "replace", False), why=getattr(a, "why", "") or "")
+                           replace=getattr(a, "replace", False), why=getattr(a, "why", "") or "",
+                           size=getattr(a, "size", "") or "", risks=getattr(a, "risk", "") or "")
         except ValueError as e:
             ui.err(str(e))
             return 2
@@ -3069,8 +3151,8 @@ def cmd_progress(a):
         mode = (f"{mode} mode" if mode != "invalid" else "mode unknown: the configuration is invalid, so decisions "
                 "wait for the developer as in guided mode (dev config validate)")
         print(f"{ui.OK} run started · {run['goal']} · {mode}" + (f" · {a.steps} steps" if a.steps else "")
-              + (f" · estimate {pg.fmt_min(run['estimate'])}" if run["estimate"] else ""))
-        hints = []
+              + (f" · estimate {pg.fmt_min(run['estimate'])}" if run["estimate"] else "") + _size_words(run))
+        hints = _size_hints(run)
         if cal["ratio"] and run["estimate"]:
             hints.append(f"runs here take {cal['ratio']}× their estimate → plan for ~{_about(run['estimate_cal'])}")
         if cal["turn_median"]:
@@ -3152,7 +3234,7 @@ def cmd_progress(a):
                 run = pg.assign(a.which, " ".join(a.to), scope=getattr(a, "scope", "") or "", from_agent=from_agent,
                                 why=getattr(a, "why", "") or "", **extra)
             elif act == "begin":
-                run = pg.begin(a.which, from_agent=from_agent)
+                run = pg.begin(a.which, from_agent=from_agent, why=getattr(a, "why", "") or "")
             elif act == "add":
                 run = pg.add_step(pg.spec_args(a.spec), why=getattr(a, "why", "") or "", from_agent=from_agent)
                 if from_agent:
@@ -5179,7 +5261,8 @@ def build_parser(only: str = None):
     psp = p.add_subparsers(dest="plan_cmd")
     x = psp.add_parser("new", help="create a plan, spec, spike, bugfix or ADR from its template")
     x.add_argument("title", nargs="+")
-    x.add_argument("--kind", default="plan", choices=["plan", "spec", "spike", "bugfix", "adr"])
+    x.add_argument("--kind", default="plan", choices=["plan", "spec", "spike", "bugfix", "adr", "architecture", "decisions",
+                                                              "differences", "alignment", "gate"])
     for verb in ("revise", "approve", "supersede"):
         x = psp.add_parser(verb, help=f"{verb} a plan (records version, who and why)")
         x.add_argument("path")
@@ -5188,6 +5271,32 @@ def build_parser(only: str = None):
     for sub in psp.choices.values():
         sub.add_argument("-p", "--project", default=argparse.SUPPRESS)
         sub.add_argument("-i", "--initiative", default=argparse.SUPPRESS)
+    p = add("flow", cmd_flow, "The size and stage of this session's run, and what is missing before product code")
+    fsp = p.add_subparsers(dest="flow_cmd")
+    x = fsp.add_parser("size", help="change the run's size, with a reason")
+    x.add_argument("size", choices=["fix", "feature", "product"])
+    x.add_argument("--risk", help="what it touches, comma-separated: raises the size one step")
+    x.add_argument("--why", required=True, help="the reason (kept in the run's history)")
+    x = fsp.add_parser("check", help="what a decisions, architecture, differences, alignment or gate document lacks")
+    x.add_argument("files", nargs="+")
+    x = fsp.add_parser("decisions", help="name the run's decisions document: the last word, named in later briefs")
+    x.add_argument("file")
+    x = fsp.add_parser("change", help="tell the working lanes once what the developer changed, after the decisions "
+                                      "document holds it")
+    x.add_argument("said", nargs="+", help="how you understood it, in one sentence")
+    x.add_argument("--steps", help="only the lanes of these steps, comma-separated")
+    x = fsp.add_parser("promise", help="tell the developer once when a step ends with a ✓")
+    x.add_argument("what", nargs="+", help="what is ready, in their words")
+    x.add_argument("--step", required=True, help="the step it depends on (its review, when one follows it)")
+    x = fsp.add_parser("topic", help="the topics the developer closed in this project: nobody asks about them again")
+    tpsp = x.add_subparsers(dest="topic_cmd")
+    y = tpsp.add_parser("close", help="close a topic")
+    y.add_argument("topic", nargs="+")
+    y.add_argument("--words", required=True, help="the words that name it, comma-separated, in each language")
+    y.add_argument("--said", required=True, help="what the developer said")
+    y = tpsp.add_parser("reopen", help="the developer brought it up again")
+    y.add_argument("id")
+    y.add_argument("--why", required=True, help="their words")
     p = add("progress", cmd_progress, "Live progress of agent work: start, step, block, done; ETA from real pace")
     gsp = p.add_subparsers(dest="progress_cmd")
     x = gsp.add_parser("start", help="start a run: goal, steps, estimate")
@@ -5199,6 +5308,10 @@ def build_parser(only: str = None):
                         "recommended option and records it (default: current work.mode, otherwise auto)")
     x.add_argument("--plan", help="the steps, separated by ';', each with an optional estimate: "
                                   "\"design=30m; build=2h; docs\"")
+    x.add_argument("--size", choices=["fix", "feature", "product"],
+                   help="how much process the work needs; product: no product code before the architecture gate")
+    x.add_argument("--risk", help="what it touches, comma-separated (money, permissions, personal-data, legal, deletion, "
+                                  "public-contract): raises the size one step")
     x.add_argument("--replace", action="store_true", help="replace this session's live run (needs --why)")
     x.add_argument("--why", help="why the live run is replaced (kept in the new run)")
     x = gsp.add_parser("note", help="an update while a step is still running: no step changes state")
@@ -5231,6 +5344,7 @@ def build_parser(only: str = None):
     x.add_argument("-v", "--verbose", action="store_true", help="print the whole plan, not only the changed steps")
     x = gsp.add_parser("begin", help="mark a plan step as started (parallel work you do yourself)")
     x.add_argument("which", help="step number or part of its name")
+    x.add_argument("--why", help="start this step of product code before the architecture gate (recorded)")
     x.add_argument("-v", "--verbose", action="store_true", help="print the whole plan, not only the changed steps")
     x = gsp.add_parser("add", help="add a step found during the work: \"name=30m after other\"")
     x.add_argument("spec", nargs="+")

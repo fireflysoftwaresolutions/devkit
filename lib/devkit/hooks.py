@@ -290,6 +290,9 @@ def context_for(cwd: str, agent: str) -> str:
         cloned = _clone_node_modules(Path(top), main)
         if cloned:
             lines.append(cloned)
+    from . import topics
+    if topics.context_line(p["id"]):
+        lines.append(topics.context_line(p["id"]))
     st = registry.status_line(p["id"])
     if st:
         lines.append(f"Last agent status ({st.get('agent')}, {core.ago(st.get('ts'))}): {st.get('line')}")
@@ -3466,6 +3469,18 @@ UNROUTED_LANE_CALL = ("devkit could not route the dev progress, dev crew or dev 
                       "command of its own.")
 
 
+def _closed_topic_advice(agent: str, data: dict) -> list:
+    """The question dialog is about to ask what the developer closed: say so. `dev crew ask` refuses the same."""
+    if data.get("tool_name") != "AskUserQuestion":
+        return []
+    from . import progress, topics
+    run = progress.load_run(agent, str(data.get("session_id") or "")) or {}
+    project = run.get("project") or progress._project(data.get("cwd"))
+    text = json.dumps((data.get("tool_input") or {}).get("questions") or [], ensure_ascii=False)
+    shut = topics.match(project, text)
+    return [f"devkit · {topics.refusal(shut)}"] if shut else []
+
+
 def _unroutable_lane_advice(agent: str, data: dict) -> list:
     """A crew member's shell command that runs a `dev progress` or `dev crew` lane call devkit could not route or
     stamp to its lane (called only when neither did, and Codex's gate turned no rewrite down: _pre_tool then gives
@@ -3735,6 +3750,7 @@ def _pre_tool(agent: str, data: dict):
     skip = (rule.get("lesson"),) if rule else ()  # the rule said its lesson: not again as a pitfall
     advice = _advice(agent, "crew-limits", lambda: _crew_limits_advice(agent, data)) + \
         _advice(agent, "stub-commit", lambda: _stub_commit_advice(data)) + \
+        _advice(agent, "closed-topic", lambda: _closed_topic_advice(agent, data)) + \
         _advice(agent, "crew-scope", lambda: _scope_advice(agent, data))
     named = None  # a crew launch's input with the step its description names (_launch_naming)
     if tool in ("Agent", "Task"):

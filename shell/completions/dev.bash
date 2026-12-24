@@ -247,7 +247,7 @@ _dev_here='tasks steps plans branches worktrees'
 _dev_spec() {
   c='' o='' v='' p='';
   case "$1" in
-    '') c='help ls go alias status clone new adopt open claude codex handoff-import handoff session task note plan progress time delivery lesson bug sleep jobs audit report rm mv cp files find grep diff stubs team initiative overview standup dashboard config agents calver plugin wt backup sync du free gc canary ci watch watches branch commit rebase push pr run release issue git gh test mcp desktop crew ext impeccable visual doctor install docs sec diagram setup prompt update docker version completion' o='-h --help' ;;
+    '') c='help ls go alias status clone new adopt open claude codex handoff-import handoff session task note plan flow progress time delivery lesson bug sleep jobs audit report rm mv cp files find grep diff stubs team initiative overview standup dashboard config agents calver plugin wt backup sync du free gc canary ci watch watches branch commit rebase push pr run release issue git gh test mcp desktop crew ext impeccable visual doctor install docs sec diagram setup prompt update docker version completion' o='-h --help' ;;
     'help') o='-h --help' ;;
     'ls') o='-h --help --offline --names --all --json' ;;
     'go') o='-h --help' p='l:projects:-:: l:worktrees:@1::' ;;
@@ -282,19 +282,28 @@ _dev_spec() {
     'task ls') o='-h --help --all -p --project -i --initiative' v='-p=l:projects:-:: --project=l:projects:-:: -i=l:initiatives:-:: --initiative=l:initiatives:-::' ;;
     'note') o='-h --help -p --project -i --initiative' v='-p=l:projects:-:: --project=l:projects:-:: -i=l:initiatives:-:: --initiative=l:initiatives:-::' p='c:set *n' ;;
     'plan') c='new revise approve supersede ls' o='-h --help -p --project -i --initiative' v='-p=l:projects:-:: --project=l:projects:-:: -i=l:initiatives:-:: --initiative=l:initiatives:-::' ;;
-    'plan new') o='-h --help --kind -p --project -i --initiative' v='--kind=c:plan,spec,spike,bugfix,adr -p=l:projects:-:: --project=l:projects:-:: -i=l:initiatives:-:: --initiative=l:initiatives:-::' p='*n' ;;
+    'plan new') o='-h --help --kind -p --project -i --initiative' v='--kind=c:plan,spec,spike,bugfix,adr,architecture,decisions,differences,alignment,gate -p=l:projects:-:: --project=l:projects:-:: -i=l:initiatives:-:: --initiative=l:initiatives:-::' p='*n' ;;
     'plan revise') o='-h --help --why -p --project -i --initiative' v='--why=n -p=l:projects:-:: --project=l:projects:-:: -i=l:initiatives:-:: --initiative=l:initiatives:-::' p='l:plans:-::' ;;
     'plan approve') o='-h --help --why -p --project -i --initiative' v='--why=n -p=l:projects:-:: --project=l:projects:-:: -i=l:initiatives:-:: --initiative=l:initiatives:-::' p='l:plans:-::' ;;
     'plan supersede') o='-h --help --why -p --project -i --initiative' v='--why=n -p=l:projects:-:: --project=l:projects:-:: -i=l:initiatives:-:: --initiative=l:initiatives:-::' p='l:plans:-::' ;;
     'plan ls') o='-h --help -p --project -i --initiative' v='-p=l:projects:-:: --project=l:projects:-:: -i=l:initiatives:-:: --initiative=l:initiatives:-::' ;;
+    'flow') c='size check decisions change promise topic' o='-h --help' ;;
+    'flow size') o='-h --help --risk --why' v='--risk=n --why=n' p='c:fix,feature,product' ;;
+    'flow check') o='-h --help' p='*n' ;;
+    'flow decisions') o='-h --help' p='n' ;;
+    'flow change') o='-h --help --steps' v='--steps=n' p='*n' ;;
+    'flow promise') o='-h --help --step' v='--step=n' p='*n' ;;
+    'flow topic') c='close reopen' o='-h --help' ;;
+    'flow topic close') o='-h --help --words --said' v='--words=n --said=n' p='*n' ;;
+    'flow topic reopen') o='-h --help --why' v='--why=n' p='n' ;;
     'progress') c='start note step block done assign begin add reopen skip confirm history time' o='-h --help' ;;
-    'progress start') o='-h --help --steps --estimate --mode --plan --replace --why' v='--steps=n --estimate=n --mode=c:guided,auto --plan=n --why=n' p='*n' ;;
+    'progress start') o='-h --help --steps --estimate --mode --plan --size --risk --replace --why' v='--steps=n --estimate=n --mode=c:guided,auto --plan=n --size=c:fix,feature,product --risk=n --why=n' p='*n' ;;
     'progress note') o='-h --help --next --step --check' v='--next=n --step=l:steps:-:: --check=n' p='*n' ;;
     'progress step') o='-h --help --next --check --step --force --no-check --approves' v='--next=n --check=n --step=l:steps:-:: --approves=l:steps:-::' p='*n' ;;
     'progress block') o='-h --help --next --check --step --force' v='--next=n --check=n --step=l:steps:-::' p='*n' ;;
     'progress done') o='-h --help --next --check --step --force --why' v='--next=n --check=n --step=l:steps:-:: --why=n' p='*n' ;;
     'progress assign') o='-h --help --to --scope --why --activity -v --verbose' v='--to=l:crew:-:: --scope=n --why=n --activity=l:activities:-::' p='l:steps:-::' ;;
-    'progress begin') o='-h --help -v --verbose' p='l:steps:-::' ;;
+    'progress begin') o='-h --help --why -v --verbose' v='--why=n' p='l:steps:-::' ;;
     'progress add') o='-h --help --why -v --verbose' v='--why=n' p='*n' ;;
     'progress reopen') o='-h --help --why -v --verbose' v='--why=n' p='l:steps:-::' ;;
     'progress skip') o='-h --help --why -v --verbose' v='--why=n' p='l:steps:-::' ;;
@@ -411,10 +420,12 @@ _dev_spec() {
     'issue create') o='-h --help --title --body --body-file --label --assignee' v='--title=n --body=n --body-file=f --label=n --assignee=n' ;;
     'git') o='-h --help -C' v='-C=d' p='*f' ;;
     'gh') o='-h --help' p='*f' ;;
-    'test') c='run plan prove audit' o='-h --help --failed --affected --all --since --runner --json -v --verbose --listed -p --project' v='--since=l:branches:-:: --runner=n -p=l:projects:-:: --project=l:projects:-::' ;;
+    'test') c='run plan prove red mutants audit' o='-h --help --failed --affected --all --since --runner --json -v --verbose --listed -p --project' v='--since=l:branches:-:: --runner=n -p=l:projects:-:: --project=l:projects:-::' ;;
     'test run') o='-h --help --failed --affected --all --since --runner --json -v --verbose --listed' v='--since=l:branches:-:: --runner=n' p='*f' ;;
     'test plan') o='-h --help --all --since --runner --json --listed' v='--since=l:branches:-:: --runner=n' ;;
     'test prove') o='-h --help --since --runs --isolated-imports --runner --json --listed' v='--since=l:branches:-:: --runs=n --runner=n' p='*f' ;;
+    'test red') o='-h --help --since --show --runner' v='--since=l:branches:-:: --runner=n' p='*f' ;;
+    'test mutants') o='-h --help --tests --lines --max --accept --runner' v='--tests=f --lines=n --max=n --accept=n --runner=n' p='*n' ;;
     'test audit') o='-h --help --changed --since --json --min-severity --rule' v='--since=l:branches:-:: --min-severity=c:low,medium,high --rule=c:debug-output,duplicate-test,empty-test,mock-only,no-assertion,no-production-reference,skipped-without-reason,sleep-in-test,smoke-only,snapshot-only,swallowed-failure,trivial-assertion,vague-name' p='*f' ;;
     'mcp') o='-h --help' ;;
     'desktop') o='-h --help --no-validate --json' p='c:pack,status' ;;
@@ -427,7 +438,7 @@ _dev_spec() {
     'crew show') o='-h --help' p='*l:crew:-::' ;;
     'crew brief') o='-h --help --scope --step --activity' v='--scope=n --step=l:steps:-:: --activity=l:activities:-::' p='l:crew:-:: *n' ;;
     'crew sync') o='-h --help --check' ;;
-    'crew ask') o='-h --help --text-file --stdin --request-id --to --pending-launch --decision --options --recommend --approves' v='--text-file=n --request-id=n --to=l:crew:-:: --options=n --recommend=n --approves=l:steps:-::' p='*n' ;;
+    'crew ask') o='-h --help --text-file --stdin --request-id --to --pending-launch --decision --options --recommend --class --approves' v='--text-file=n --request-id=n --to=l:crew:-:: --options=n --recommend=n --class=c:take,tell,show,mine --approves=l:steps:-::' p='*n' ;;
     'crew answer') o='-h --help --text-file --stdin --request-id' v='--text-file=n --request-id=n' p='n *n' ;;
     'crew read') o='-h --help --cursor --json' v='--cursor=n' p='n' ;;
     'crew ack') o='-h --help --sha256 --generation' v='--sha256=n --generation=n' p='n' ;;

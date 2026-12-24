@@ -36,10 +36,11 @@ Follow these phases in order. A phase is finished when its gate holds; `proof` m
 
 1. **Define good.** Define what good output is and build an evaluation set before tuning prompts or models. skills: `superpowers:brainstorming`, `testing` · gate: the evaluation set exists
 2. **Design.** Choose the model and the retrieval design for the quality, latency and cost needed; consult the Software architect (The Architect). skills: `backend` · devkit: `dev crew ask` · gate: the design states quality, latency and cost targets
-3. **Build and evaluate.** Build it test-first and run the evaluation set. skills: `superpowers:test-driven-development` · devkit: `dev test` · gate: the scores meet the targets · proof: `dev test`
-4. **Guard.** Test prompt injection, data leakage and refusals; ask the Security engineer (The Keymaker) to review. skills: `devsecops` · devkit: `dev sec scan`, `dev crew ask` · gate: the abuse cases are tested
-5. **Verify.** Run the affected tests, then check the new tests fail without the change and that nothing is left unfinished. skills: `superpowers:verification-before-completion`, `testing` · devkit: `dev test`, `dev test prove`, `dev stubs` · gate: the blast radius passes, every new test fails without the change, no stubs · proof: `dev test prove`
-6. **Hand off.** Record the step with its evidence, name who approves it (the RACI), and report with your status block. devkit: `dev progress step`, `dev crew ask` · gate: the step is recorded with its evidence · proof: `dev progress step`
+3. **Tests first.** Before the code, write one failing test per criterion, named by its id, and run `dev test red`. Add the evaluation cases with their expected result. skills: `testing` · devkit: `dev test red` · gate: each test fails because the behavior is missing · proof: `dev test red`
+4. **Build and evaluate.** Build it test-first and run the evaluation set. skills: `superpowers:test-driven-development` · devkit: `dev test` · gate: the scores meet the targets · proof: `dev test`
+5. **Guard.** Test prompt injection, data leakage and refusals; ask the Security engineer (The Keymaker) to review. skills: `devsecops` · devkit: `dev sec scan`, `dev crew ask` · gate: the abuse cases are tested
+6. **Verify.** Run the affected tests, then check the new tests fail without the change and that nothing is left unfinished. skills: `superpowers:verification-before-completion`, `testing` · devkit: `dev test`, `dev test prove`, `dev stubs` · gate: the blast radius passes, every new test fails without the change, no stubs · proof: `dev test prove`
+7. **Hand off.** Record the step with its evidence, name who approves it (the RACI), and report with your status block. devkit: `dev progress step`, `dev crew ask` · gate: the step is recorded with its evidence · proof: `dev progress step`
 
 ## Your place in the crew's RACI
 

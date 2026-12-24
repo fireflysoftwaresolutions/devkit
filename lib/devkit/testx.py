@@ -6013,6 +6013,18 @@ def register(add):
     q.add_argument("--runner", metavar="NAME", **_KEEP)
     q.add_argument("--json", action="store_true", **_KEEP)
     _listed_option(q, _KEEP)
+    q = sp.add_parser("red", help="before the code: each new test fails because the behavior is missing (recorded)")
+    q.add_argument("tests", nargs="*", help="test files (default: the new or changed ones)")
+    q.add_argument("--since", metavar="REF", help="the base that lacks the new tests (default: as dev test prove)", **_KEEP)
+    q.add_argument("--show", action="store_true", help="list the red runs recorded in this checkout")
+    q.add_argument("--runner", metavar="NAME", **_KEEP)
+    q = sp.add_parser("mutants", help="plant one fault at a time in a file whose mistakes cost most: does a test catch it?")
+    q.add_argument("files", nargs="*", help="source files")
+    q.add_argument("--tests", nargs="+", metavar="FILE", help="the tests to run (default: those that reach the files)")
+    q.add_argument("--lines", metavar="A-B", help="only faults on these lines")
+    q.add_argument("--max", type=int, default=80, metavar="N", help="faults planted per file (default 80)")
+    q.add_argument("--accept", action="append", metavar="\"ID: WHY\"", help="a survivor no test can tell apart (kept)")
+    q.add_argument("--runner", metavar="NAME", **_KEEP)
     try:
         mod = _audit_module()
         q = sp.add_parser("audit", help="tests that cannot fail: no or trivial assertions, skips, sleeps")
@@ -6046,6 +6058,12 @@ def cmd_test(a) -> int:
         return _plan(a, top, runners)
     if sub == "prove":
         return _prove(a, top, runners)
+    if sub == "red":
+        from . import redrun
+        return redrun.command(a, top, runners)
+    if sub == "mutants":
+        from . import mutants
+        return mutants.command(a, top, runners)
     return _flow(a, top, runners)
 
 

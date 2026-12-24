@@ -2,69 +2,87 @@
   "name": "crew-flow",
   "kind": "flow",
   "equal_widths": "all",
-  "title": "How work flows through the crew",
-  "desc": "A request moves from the tech lead (Morpheus) through requirements, research, and architecture, each only when it applies, then build, review and security, and release. Each stage hands the next one an artifact: plan steps, a spec with criterion ids, a spike note, an ADR, commits with tests, an approval. A failure at any stage goes to debug, where the cause is proven before the fix returns with its regression test.",
+  "title": "How a product flows through the crew",
+  "desc": "A product moves through its stages in order: frame, research, decide, architecture, direction, detail, align. A gate follows: a member who wrote none of the design reviews it, and no product code starts before it passes. Then a skeleton, slices, and the release. A feature goes from its spec to a slice. A failure at any stage goes to debug, where the cause is proven before the fix returns with its regression test.",
   "nodes": [
     {
-      "id": "request",
-      "label": "Request",
-      "sub": "Tech lead (Morpheus)",
-      "shape": "pill",
+      "id": "frame",
+      "label": "Frame",
+      "sub": "What and why, in your words",
       "col": 0,
       "row": 0
     },
     {
-      "id": "req",
-      "label": "Requirements",
-      "sub": "Business analyst · if unclear",
-      "dashed": true,
+      "id": "research",
+      "label": "Research",
+      "sub": "Proven, read, or assumed",
       "col": 0,
       "row": 1
     },
     {
-      "id": "research",
-      "label": "Research",
-      "sub": "Technical researcher · if new",
-      "dashed": true,
+      "id": "decide",
+      "label": "Decide",
+      "sub": "The last word",
       "col": 0,
       "row": 2
     },
     {
       "id": "arch",
       "label": "Architecture",
-      "sub": "Software architect · if 2+ parts",
-      "dashed": true,
+      "sub": "Forces, options, contracts",
       "col": 0,
       "row": 3
     },
     {
-      "id": "build",
-      "label": "Build",
-      "sub": "Responsible member · QA engineer",
+      "id": "direction",
+      "label": "Direction",
+      "sub": "Three options · you choose",
       "col": 0,
       "row": 4
     },
     {
-      "id": "review",
-      "label": "Review and security",
-      "sub": "Code reviewer · Security engineer",
+      "id": "detail",
+      "label": "Detail and align",
+      "sub": "Every rule traced",
       "col": 0,
       "row": 5
     },
     {
+      "id": "gate",
+      "label": "Gate",
+      "sub": "A reviewer who wrote none of it",
+      "col": 0,
+      "row": 6,
+      "emphasis": true
+    },
+    {
+      "id": "skeleton",
+      "label": "Skeleton",
+      "sub": "The thinnest path",
+      "col": 0,
+      "row": 7
+    },
+    {
+      "id": "slices",
+      "label": "Slices",
+      "sub": "Tests first, then code",
+      "col": 0,
+      "row": 8
+    },
+    {
       "id": "release",
       "label": "Release",
-      "sub": "Release engineer (Link)",
+      "sub": "Downloaded and tried",
       "col": 0,
-      "row": 6
+      "row": 9
     },
     {
       "id": "debug",
       "label": "Debug: root cause first",
       "sub": "Senior engineer (Neo)",
       "col": 1,
-      "row": 3.5,
-      "emphasis": true
+      "row": 4.5,
+      "dashed": true
     }
   ],
   "groups": [
@@ -72,43 +90,62 @@
       "id": "stages",
       "title": "Stages",
       "nodes": [
-        "req",
+        "frame",
         "research",
+        "decide",
         "arch",
-        "build",
-        "review",
+        "direction",
+        "detail",
+        "gate",
+        "skeleton",
+        "slices",
         "release"
       ]
     }
   ],
   "edges": [
     {
-      "from": "request",
-      "to": "req",
-      "label": "goal · plan steps"
-    },
-    {
-      "from": "req",
+      "from": "frame",
       "to": "research",
-      "label": "spec · criterion ids"
+      "label": "goal · questions"
     },
     {
       "from": "research",
+      "to": "decide",
+      "label": "notes with sources"
+    },
+    {
+      "from": "decide",
       "to": "arch",
-      "label": "spike note"
+      "label": "decisions document"
     },
     {
       "from": "arch",
-      "to": "build",
+      "to": "direction",
       "label": "ADR · contracts"
     },
     {
-      "from": "build",
-      "to": "review",
-      "label": "commits · tests"
+      "from": "direction",
+      "to": "detail",
+      "label": "chosen direction"
     },
     {
-      "from": "review",
+      "from": "detail",
+      "to": "gate",
+      "label": "trace · nothing open"
+    },
+    {
+      "from": "gate",
+      "to": "skeleton",
+      "label": "approval · code may start"
+    },
+    {
+      "from": "skeleton",
+      "to": "slices",
+      "label": "a path that runs"
+    },
+    {
+      "from": "slices",
       "to": "release",
       "label": "approval"
     },

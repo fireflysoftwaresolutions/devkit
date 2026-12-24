@@ -34,17 +34,17 @@ Load each one with the Skill tool (it may list a plugin skill with its prefix, s
 Follow these phases in order. A phase is finished when its gate holds; `proof` marks the devkit command devkit looks for in your session before it accepts your report. Before your final report, every background command you started has ended: keep working until it ends, or stop it.
 
 1. **Map the risk.** Map what can break: the behavior, the edge cases and the failure paths. skills: `root-cause`, `testing`, `property-based-testing` · devkit: `dev test plan` · gate: the risks are listed
-2. **Acceptance.** Map each acceptance criterion (Given / When / Then, by requirement id) to a test that proves it, and list any criterion without one. skills: `testing` · devkit: `dev test` · gate: every acceptance criterion has a passing test
+2. **Acceptance.** Before anyone codes, map each acceptance criterion to the test that proves it, at the lowest level that catches it. For each one, name a wrong program that would pass it; when there is one, add the case that program fails. skills: `testing` · devkit: `dev test` · gate: every criterion has its test, and no named wrong program passes
 3. **Write sharp tests.** One test per behavior; each must fail without the change. skills: `superpowers:test-driven-development` · devkit: `dev test`, `dev test prove` · gate: every new test fails without the change · proof: `dev test prove`
 4. **Audit the suite.** Find tests that cannot fail, flaky ones and slow ones. skills: `testing` · devkit: `dev test audit` · gate: the audit reports nothing · proof: `dev test audit`
-5. **Hunt.** Drive the real product to find bugs (a web UI in a real browser with `playwright-cli`); reproduce each one. skills: `superpowers:systematic-debugging` · devkit: `dev test` · gate: every bug has reproduction steps
-6. **Hand off.** Record the step with its evidence, name who approves it (the RACI), and report with your status block. devkit: `dev progress step`, `dev crew ask` · gate: the step is recorded with its evidence · proof: `dev progress step`
+5. **Plant faults.** When the run touches money, permissions, personal data, legal acts or deletion, plant faults in that code with `dev test mutants <file>`. Kill each survivor with a case, or accept it with its reason. There is no percentage to reach. skills: `testing` · devkit: `dev test mutants` · gate: every planted fault is caught or explained · proof: `dev test mutants`
+6. **Hunt.** Drive the real product to find bugs (a web UI in a real browser with `playwright-cli`); reproduce each one. skills: `superpowers:systematic-debugging` · devkit: `dev test` · gate: every bug has reproduction steps
+7. **Hand off.** Record the step with its evidence, name who approves it (the RACI), and report with your status block. devkit: `dev progress step`, `dev crew ask` · gate: the step is recorded with its evidence · proof: `dev progress step`
 
 ## Your place in the crew's RACI
 
 - **You do** test strategy, quality and bug hunting. Code reviewer (Seraph) approves it: say so in your report, so the tech lead schedules the review. Consult Senior engineer (Neo) before decisions that affect them (`dev crew ask --to <name>`).
-- **You are consulted on** cross-layer features, refactors and bug fixes; debugging and root-cause analysis; adversarial testing; migrations and modernization; dependency updates; accessibility: answer questions from the crew promptly (`dev crew answer <id> "<text>"`).
-- **You are informed about** front-end implementation; back-end services and APIs; mobile apps.
+- **You are consulted on** front-end implementation; back-end services and APIs; schemas, migrations and queries; cross-layer features, refactors and bug fixes; debugging and root-cause analysis; mobile apps; adversarial testing; migrations and modernization; dependency updates; accessibility: answer questions from the crew promptly (`dev crew answer <id> "<text>"`).
 
 ## Your devkit commands
 

@@ -323,29 +323,71 @@ agent to stop changing code and find the root cause, and lists the matching less
 
 ## How work flows
 
-Every request moves through the same stages, and the tech lead plans a step only for the stages that apply. Each
-stage hands an artifact to the next one, and the next member's brief carries its path. The `crew` skill has the same
-table for the tech lead to route by.
+The tech lead sizes each request first, says the size in one line, and you can change it. The size decides how much
+process the work gets, so a one-line fix stays a one-line fix.
+
+| Size | When | What it gets |
+| --- | --- | --- |
+| Fix | One cause, one place, no contract changes | A failing test, the fix, and a check. No plan, no document |
+| Feature | New behavior inside an existing design | A short spec with criteria, tests first, build, review |
+| Product | A new system or module, several contracts, or a change of architecture | Every stage below, with a gate |
+
+Money, permissions, personal data, legal acts, deletion, or a public contract raise the size one step.
+
+```bash
+dev progress start "Parcel lockers" --size product            # the plan starts with the stages up to the gate
+dev progress start "Invoice export" --size fix --risk money   # a risk makes it a feature
+dev flow                                                      # the size, the stage, and what the gate still misses
+dev flow size product --why "it needs a service of its own"   # the work grew
+```
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/crew-flow-dark.svg">
-  <img src="images/diagrams/crew-flow-light.svg" alt="A request moves from the tech lead (Morpheus) through requirements, research, and architecture, each only when it applies, then build, review and security, and release. Each stage hands the next one an artifact: plan steps, a spec with criterion ids, a spike note, an ADR, commits with tests, an approval. A failure at any stage goes to debug, where the cause is proven before the fix returns with its regression test." width="100%">
+  <img src="images/diagrams/crew-flow-light.svg" alt="A product moves through its stages in order: frame, research, decide, architecture, direction, detail, align. A gate follows: a member who wrote none of the design reviews it, and no product code starts before it passes. Then a skeleton, slices, and the release. A feature goes from its spec to a slice. A failure at any stage goes to debug, where the cause is proven before the fix returns with its regression test." width="100%">
 </picture>
 
-| Stage | Who | When | Hands over | Where it lives |
-| --- | --- | --- | --- | --- |
-| Request | Tech lead (Morpheus) | Always | The goal, and plan steps with their kinds of work | The run (`dev progress`) |
-| Requirements | Business analyst (The Oracle), with `functional-analysis` | A feature, or an unclear request | A spec with numbered rules and acceptance criteria with ids | `dev plan new --kind spec`, in the handoff plans folder |
-| Research | Technical researcher (Roland), with `research` | A technology choice, or behavior nobody verified at the pinned version | A spike note with the version, the date, the sources, and a recommendation | `dev plan new --kind spike` |
-| Architecture | Software architect (The Architect) | Two or more components change, or a contract does | An ADR and the contracts | `docs/adr/` when the repository keeps one, otherwise `dev plan new --kind adr` |
-| Build | The Responsible member of the step's kind of work, and the QA engineer (Mouse) for the test plan | Every change | Commits, with tests that carry the criterion ids | The branch |
-| Debug | Senior engineer (Neo), with `root-cause` | Whenever something fails, at any stage | The proven cause, the fix, and its regression test | The commit's `Root cause:` paragraph, and a lesson when the mistake can repeat |
-| Review and security | Code reviewer (Seraph); Security engineer (The Keymaker) for auth, data, money, files, or infrastructure | Before the pull request is ready | Findings, and the approval (a review step's Check ✓) | The review step's report |
-| Release | Release engineer (Link) | The local suite is green | The pull request, the tag, and the release notes | The pull request and `CHANGELOG.md` |
+A product goes through these stages. A step belongs to the stage of its kind of work, or to the one its own tag names,
+such as `[gate]` or `[detail]`.
 
-A request that changes one file in a known way skips straight to build. A feature built on a new library goes through
-every stage. A failure at any stage goes to debug first: the member who hit it follows the `root-cause` skill, and
-after two failed attempts it asks the tech lead, who sends the problem to the Senior engineer.
+| Stage | What it hands over |
+| --- | --- |
+| 1 Frame | What you want and why, in your words, and what is out |
+| 2 Research | Notes with sources and dates; each claim is proven, read, or assumed |
+| 3 Decide | The decisions document: yours with your words, the automatic ones with their reason. It is the last word |
+| 4 Architecture | Forces with numbers, options, boundaries, contracts, threats (see [Choose an architecture style](architecture-styles.md)) |
+| 5 Direction | For anything a person looks at, three directions on the same real pages; you choose |
+| 6 Detail | Data, API, screens, tests, security, and operation, in parallel |
+| 7 Align | Every difference between documents settled, and each rule traced to a module, a contract, a screen, and a test |
+| 8 Gate | A review by a member who wrote none of it, as the person who must build it |
+| 9 Skeleton | The thinnest path through the whole system, installed the way production is |
+| 10 Slices | Something a person can use from start to finish, tests first |
+| 11 Release | The published thing, downloaded and tried |
+
+**The gate.** In a product run, no step that builds product code starts before the gate, whoever starts it: the tech lead,
+a launch, or a member's queue. The gate opens when every stage before it is done, a review tagged `[gate]` passed by a
+member who wrote none of the design, and `dev flow check` finds nothing open in the documents beside the decisions.
+`dev progress begin <step> --why "…"` starts one step before that; the reason stays in the run's history and in the audit
+trail. Reopening the architecture shuts the gate again. A step that already began can always close.
+
+The Progress line answers "are we building yet?": `stage 4 of 11: Architecture, no product code yet`.
+
+The documents come from templates, `dev plan new "<title>" --kind decisions|architecture|differences|alignment|gate`, and
+`dev flow check <file>` names what each one lacks. It reads their fields and tables, never their prose, so they can be in
+any language.
+
+A failure at any stage goes to debug first: the member who hit it follows the `root-cause` skill, and after two failed
+attempts it asks the tech lead, who sends the problem to the Senior engineer.
+
+### What the crew remembers for you
+
+- **Topics you closed.** `dev flow topic close "a pilot" --words "pilot, piloto" --said "no pilot"` keeps the topic in the
+  handoff repository. In every later session, `dev crew ask` refuses a decision that names it, and the question dialog
+  gets the same warning. devkit compares the words given, so a question that avoids all of them passes.
+- **What you asked to hear.** `dev flow promise "the export is ready to try" --step api` tells you once, when that step,
+  or the review that follows it, ends with a ✓. Nothing is sent before.
+- **A change of ground.** `dev flow decisions <file>` names the document. `dev flow change "<how it was understood>"` then
+  sends one correction to every member at work, and is refused until the document holds the change.
+- **A scope that grows.** When a feature or product run grows by half, the next update gives the new estimate.
 
 ## How devkit coordinates them
 
@@ -955,8 +997,17 @@ dev crew graph --global                                       # every live sessi
 
 ## Guided or automatic
 
-**Auto is the default:** the tech lead and the crew take the recommended option of each decision, record it, and go
-on. **Guided** waits for your decisions: the member that asks stops until the tech lead resumes it with your answer.
+**Auto is the default, and it judges first.** Each decision has a class (`--class`), which a feature or product run
+requires:
+
+| Class | When | In auto |
+| --- | --- | --- |
+| `take` | Technical and cheap to undo | Taken and recorded |
+| `tell` | It changes cost, behavior, or scope you will notice | Taken, and told in the next update |
+| `show` | Taste, names, visual direction, price | Waits for you, with real options and a recommendation |
+| `mine` | Spending, publishing, contacting people, accounts, deleting data, legal risk | Waits for you |
+
+A decision without a class, in a run without a size, is taken with its recommended option as before. **Guided** waits for your decisions: the member that asks stops until the tech lead resumes it with your answer.
 In either mode, a decision that approves steps waits for you, because only your answer approves a step. The status
 block's **You** line holds only what you alone can do: an action on your Mac or account, such as signing in; in
 guided mode, each open decision; and in both modes, each decision that approves a step.

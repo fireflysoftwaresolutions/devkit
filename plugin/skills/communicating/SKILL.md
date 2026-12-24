@@ -81,15 +81,19 @@ Checks: <how you will verify it> · Risks: <the one or two that matter> · I nee
 
 ## 2. Progress update, during the work
 
-Send one after each finished step, every ~8–10 minutes of tool work, when a subagent or background job finishes, and
-before a long wait. Record it and send the text that the command prints:
+Write when the developer would act, decide, or want to know: a result they can open, a decision, a problem, a change of
+time or scope, or what they asked to hear. Join small events into one summary; a lane that still works, or one that
+ended with nothing they can use, is no message. Keep the record current all the same, since the dashboard and
+`dev status` read it, and send what the command prints when it holds news:
 
 ```bash
 dev progress step "<what finished>" --check "<evidence>" --next "<what is next>"   # the step is finished
 dev progress note "<what is happening>" --next "<what is next>"                     # it is still running
 ```
 
-A note changes no step; `step` closes one. Never close a step to send an update.
+A note changes no step; `step` closes one. Never close a step to send an update. In a product run, the Progress line says
+the stage and whether there is code yet, so nobody has to ask "are we building?" When they ask to be told, record it with
+`dev flow promise "<what>" --step <step>`: devkit tells them once, when that step ends with a ✓.
 
 The update it prints is the status block, with the Progress bullet, the Crew bullet when members have lanes, and the
 plan's checklist under it:
@@ -146,9 +150,10 @@ successful runs. It is for a look: to wait for a run to end, arm a watch (sectio
 
 ## 5. Decision request, for questions of consequence
 
-In auto, the default, take the recommended choice, record it with `dev crew ask --decision … --recommend A`, and
-continue: nothing waits for the developer, the final report lists the automatic decisions, and the developer can
-change one with `dev crew decide`. Never claim the developer chose it. In guided mode, ask when the decision is the
+In auto, the default, class each decision (`--class take|tell|show|mine`, the `crew` skill, section 7). devkit takes the
+first two at once, and the final report lists them so the developer can change one with `dev crew decide`; taste and
+what only the developer may decide wait for them, with real options and a recommendation. Say in one sentence how you
+understood a request when the reading changes what gets built. Never claim the developer chose it. In guided mode, ask when the decision is the
 developer's: product behavior, scope, cost, risk, and external effects. In either mode, actions on the developer's
 own machine or account still need the person, and independent technical reviews still need their assigned reviewer.
 Decide routine implementation details yourself. For a guided question, use the harness's question tool when it has

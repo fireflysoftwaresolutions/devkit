@@ -538,7 +538,8 @@ def _is_test(rel: str) -> bool:
 # A proof about files is owed only when the member changed files of its kind: no docs check
 # for a step that changed no docs, no test proof for a step that changed no code. Other proofs are always owed.
 FILE_PROOFS = {"dev docs check": _is_doc, "dev test": lambda f: not _is_doc(f),
-               "dev test prove": lambda f: not _is_doc(f), "dev test audit": _is_test}
+               "dev test prove": lambda f: not _is_doc(f), "dev test audit": _is_test,
+               "dev test red": lambda f: not _is_doc(f), "dev test mutants": lambda f: not _is_doc(f)}
 
 
 # A proof about a tool's own work is owed only when the member used that tool: a critique that captured screens
@@ -565,6 +566,23 @@ def _proof_owed(phase: dict, changed, invocations=None, top="") -> bool:
         return invocations is not None and _ran(COMMAND_PROOFS[proof], invocations)
     kind = FILE_PROOFS.get(proof)
     return bool(proof) and (kind is None or any(kind(f) for f in changed))
+
+
+def _run_of(agent: str, session: str):
+    from . import progress
+    return progress.load_run(agent, session)
+
+
+def red_owed(phase: dict, changed, run) -> bool:
+    """`dev test red` is owed for changed code in a feature or product run (flow.judged): a fix has its reproduction,
+    and a run without a size has no rule. `dev test mutants` is owed for changed code in a run that carries a risk.
+    Every other proof keeps its own rule."""
+    from . import flow
+    proof = " ".join(str(phase.get("proof") or "").split())
+    if proof not in ("dev test red", "dev test mutants"):
+        return True
+    wanted = flow.judged(run) if proof == "dev test red" else bool((run or {}).get("risks"))
+    return wanted and any(not _is_doc(f) for f in changed)
 
 
 def _phase_applied(phase: dict, invocations, changed, top="") -> bool:
@@ -1173,16 +1191,18 @@ def gated_skills(member, roster=None) -> list:
     return out
 
 
-def _skill_findings(m, invocations, loaded, changed, top, kinds=(), agent: str = "claude") -> list:
+def _skill_findings(m, invocations, loaded, changed, top, kinds=(), agent: str = "claude", run=None) -> list:
     """`changed`: the paths the skill rules match; `kinds`: the changed paths as the phases see them (repository
-    paths), which decide the phases the member worked in. `agent`: the member's agent, whose skills it can load."""
+    paths), which decide the phases the member worked in. `agent`: the member's agent, whose skills it can load.
+    `run`: the session's run, whose size decides whether the test-first phases apply (red_owed)."""
     need = {}  # short name -> (name as written, [why])
     phases = {}
     for x in (m or {}).get("procedure") or []:
         if isinstance(x, dict):
             phases.setdefault(x.get("phase"), x)
     for g in gated_skills(m or {}):
-        if g["always"] or _phase_applied(phases.get(g["phase"]) or {}, invocations, kinds, top):
+        phase = phases.get(g["phase"]) or {}
+        if g["always"] or red_owed(phase, kinds, run) and _phase_applied(phase, invocations, kinds, top):
             need.setdefault(skillguard.short(g["skill"]), (g["skill"], []))[1].append(
                 f"the {g['phase']} phase of your procedure")
     for rule, matched in skillguard.rules_for_files(skillguard.delivered(changed)):
@@ -1280,6 +1300,7 @@ def crew_gates(member, transcript_path, cwd, roster=None, agent: str = "", sessi
     kinds = [_rel(f, top) for f in dict.fromkeys(in_repo + touched)] + [f for f in paths if f not in in_repo
                                                                          and not (top and core.is_under(f, top))]
     found = []
+    run = _or_none(lambda: _run_of(agent, session)) if session else None
     if not read_only and receipts is not None:
         for x in (m or {}).get("procedure") or []:
             proof = x.get("proof") if isinstance(x, dict) else None
@@ -1290,6 +1311,8 @@ def crew_gates(member, transcript_path, cwd, roster=None, agent: str = "", sessi
                 delivered = skillguard.delivered([os.path.realpath(f) for f in paths + touched])
                 proof_kinds = [_rel(f, top) for f in delivered]
             why = []
+            if proof and not red_owed(x, proof_kinds, run):
+                continue
             if proof and _proof_owed(x, proof_kinds, inv, top) and not _proof_met(proof, receipts, cwd, agent,
                                                                              successful, why, repo):
                 ci = " ".join(str(proof).split()) == CI_PROOF
@@ -1308,7 +1331,7 @@ def crew_gates(member, transcript_path, cwd, roster=None, agent: str = "", sessi
     # changed during its lane is another lane's, and owes it no skill
     edits = (m or {}).get("tools") not in ("review", "read")
     if loaded is not None:
-        found += _skill_findings(m, inv, loaded, paths + (touched if edits else []), top, kinds, agent)
+        found += _skill_findings(m, inv, loaded, paths + (touched if edits else []), top, kinds, agent, run)
     if in_repo or shell:
         written = {**(native_written if agent == "codex" else _written(transcript_path)), **shell}
         changed = in_repo + sorted(shell)

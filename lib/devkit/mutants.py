@@ -1,0 +1,214 @@
+# Copyright (c) 2026 Firefly Software Solutions Inc.
+# SPDX-License-Identifier: Apache-2.0
+"""`dev test mutants <file>`: plant one small fault at a time in a file and see whether a test catches it. For the code
+where a mistake costs most: money, permissions, votes, dates, another tenant's data. Tests that pass `dev test prove`
+and `dev test audit` can still miss a boundary; a fault that survives names it.
+
+There is no percentage. Each survivor is killed with a case, or accepted with a reason that is kept; any other one
+fails the command. The faults are planted in a copy of the working tree, never in the checkout. In Python they follow
+the syntax tree; in other languages they change the operators and numbers of code lines, and one that does not
+compile is not counted."""
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import os
+import re
+import shutil
+import tempfile
+from pathlib import Path
+
+from . import core, ui
+
+LIMIT = 80  # faults planted in one run by default; the rest are named as left out, never as caught
+TIMEOUT = 120  # seconds one fault may run: a fault that loops for ever is a fault its tests catch
+_COMPARE = {ast.Lt: "<=", ast.LtE: "<", ast.Gt: ">=", ast.GtE: ">", ast.Eq: "!=", ast.NotEq: "==", ast.In: "not in",
+            ast.NotIn: "in", ast.Is: "is not", ast.IsNot: "is"}
+_SHOWN = {ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">=", ast.Eq: "==", ast.NotEq: "!=", ast.In: "in",
+          ast.NotIn: "not in", ast.Is: "is", ast.IsNot: "is not"}
+_BINARY = {ast.Add: ("+", "-"), ast.Sub: ("-", "+"), ast.Mult: ("*", "/"), ast.Div: ("/", "*"),
+           ast.FloorDiv: ("//", "/"), ast.Mod: ("%", "*")}
+_OTHER = (("===", "!=="), ("!==", "==="), ("<=", "<"), (">=", ">"), ("==", "!="), ("!=", "=="), ("&&", "||"),
+          ("||", "&&"), (" < ", " <= "), (" > ", " >= "), (" + ", " - "), (" - ", " + "), (" * ", " / "))
+_COMMENT = re.compile(r"^\s*(?://|\*|/\*|#|import\b|package\b|using\b|from\b)")
+
+
+def _offsets(text: str) -> list:
+    out, at = [0], 0
+    for ln in text.splitlines(keepends=True):
+        at += len(ln.encode())
+        out.append(at)
+    return out
+
+
+def python_faults(text: str) -> list:
+    """[(line, "< to <=", the text with that fault)] for a Python module, in the order of the code."""
+    tree, raw = ast.parse(text), text.encode()
+    starts = _offsets(text)
+
+    def at(line, col):
+        return starts[line - 1] + col
+    out = []
+
+    def put(node_line, a, b, new, said):
+        out.append((node_line, said, (raw[:a] + new.encode() + raw[b:]).decode()))
+
+    def between(left, right, old, new, said):
+        a, b = at(left.end_lineno, left.end_col_offset), at(right.lineno, right.col_offset)
+        gap = raw[a:b].decode()
+        i = gap.find(old)
+        if i >= 0:
+            j = a + len(gap[:i].encode())
+            put(right.lineno, j, j + len(old.encode()), new, said)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            left = node.left
+            for op, right in zip(node.ops, node.comparators):
+                old, new = _SHOWN[type(op)], _COMPARE[type(op)]
+                between(left, right, old, new, f"{old} to {new}")
+                left = right
+        elif isinstance(node, ast.BinOp) and type(node.op) in _BINARY:
+            old, new = _BINARY[type(node.op)]
+            between(node.left, node.right, old, new, f"{old} to {new}")
+        elif isinstance(node, ast.BoolOp):
+            old, new = ("and", "or") if isinstance(node.op, ast.And) else ("or", "and")
+            for left, right in zip(node.values, node.values[1:]):
+                between(left, right, old, new, f"{old} to {new}")
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            a = at(node.lineno, node.col_offset)
+            put(node.lineno, a, at(node.operand.lineno, node.operand.col_offset), "", "not removed")
+        elif isinstance(node, ast.Constant) and type(node.value) in (int, bool):
+            a, b = at(node.lineno, node.col_offset), at(node.end_lineno, node.end_col_offset)
+            new = str(not node.value) if isinstance(node.value, bool) else str(node.value + 1)
+            put(node.lineno, a, b, new, f"{node.value} to {new}")
+        elif isinstance(node, ast.Return) and node.value is not None and not (
+                isinstance(node.value, ast.Constant) and node.value.value is None):
+            a, b = at(node.value.lineno, node.value.col_offset), at(node.value.end_lineno, node.value.end_col_offset)
+            put(node.lineno, a, b, "None", "returns None")
+    return sorted(out, key=lambda x: (x[0], x[1]))
+
+
+def text_faults(text: str) -> list:
+    """The same for another language: one operator or whole number changed per fault, outside comments and strings."""
+    out, lines = [], text.splitlines(keepends=True)
+    for i, ln in enumerate(lines):
+        if _COMMENT.match(ln):
+            continue
+        masked = re.sub(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`[^`]*`", lambda m: "\0" * len(m.group(0)), ln)
+        masked = masked.split("//")[0]
+        taken = set()
+        for old, new in _OTHER:
+            for m in re.finditer(re.escape(old), masked):
+                if taken & set(range(*m.span())) or "=>" in masked[max(0, m.start() - 1):m.end() + 1]:
+                    continue
+                taken |= set(range(*m.span()))
+                out.append((i + 1, f"{old.strip()} to {new.strip()}",
+                            "".join(lines[:i]) + ln[:m.start()] + new + ln[m.end():] + "".join(lines[i + 1:])))
+        for m in re.finditer(r"(?<![\w.])\d+(?![\w.])", masked):
+            new = str(int(m.group(0)) + 1)
+            out.append((i + 1, f"{m.group(0)} to {new}",
+                        "".join(lines[:i]) + ln[:m.start()] + new + ln[m.end():] + "".join(lines[i + 1:])))
+    return out
+
+
+def _accepted_file(top) -> Path:
+    return core.STATE / "mutants" / (hashlib.sha256(core.real(str(top)).encode()).hexdigest()[:16] + ".json")
+
+
+def key(rel: str, line_text: str, said: str) -> str:
+    """A fault's name that survives edits elsewhere in the file: the file, the line as written, and the change."""
+    return hashlib.sha256(f"{rel}\0{line_text.strip()}\0{said}".encode()).hexdigest()[:8]
+
+
+def _verdict(res) -> str:
+    from . import testx
+    if res.get("timed_out") or any(c.get("status") == "failed" and not testx._stopped_at_import(c.get("message"))
+                                   and not c.get("load_failed") for c in res["cases"]):
+        return "caught"
+    if res["cases"] and all(c.get("status") != "failed" for c in res["cases"]) and not res["rc"]:
+        return "survived"
+    return "caught" if res["rc"] is not None and not res["cases"] and res.get("crash") is False else "broken"
+
+
+def command(a, top, runners) -> int:
+    from . import testx
+    kept = core.read_json(_accepted_file(top), {}) or {}
+    for one in a.accept or []:
+        k, _, why = one.partition(":")
+        if not why.strip():
+            return testx._refuse(f"say why {k.strip()} is no gap", "--accept \"<id>: <why no test can tell it apart>\"")
+        kept[k.strip()] = why.strip()[:300]
+    if a.accept:
+        core.write_if_changed(_accepted_file(top), json.dumps(kept, indent=1))
+    repo = testx._Repo(top)
+    files = [os.path.relpath(os.path.abspath(f), top) for f in a.files]
+    bad = [f for f in files if repo.is_test(f) or not (Path(top) / f).is_file()]
+    if bad or not files:
+        return testx._refuse(f"{bad[0]} is no source file here" if bad else "name the file to plant faults in",
+                             "dev test mutants <source file> [--tests <test file>]")
+    tests = [os.path.relpath(os.path.abspath(t), top) for t in a.tests or []] or \
+        sorted(t for t in testx._dependents(repo, files) if repo.runnable(t))
+    if not tests:
+        return testx._refuse("no test reaches " + ", ".join(files), "name them: --tests <test file>")
+    by = {}
+    for t in tests:
+        r = testx.owner(runners, t)
+        if r is not None:
+            by.setdefault(id(r), (r, []))[1].append(t)
+    dest = tempfile.mkdtemp(prefix=f"{testx.PROVE_COPY}{os.getpid()}-", dir=str(_parent()))
+    env, survivors, broken, caught, accepted, left = {"PYTHONDONTWRITEBYTECODE": "1"}, [], 0, 0, 0, 0
+    try:
+        linked = testx._copy_worktree(top, dest)
+        own = testx._copy_source_paths(top, dest, linked)
+        if own:
+            env["PYTHONPATH"] = os.pathsep.join(own + [p for p in [os.environ.get("PYTHONPATH")] if p])
+        testx._carry_git(top, dest)
+
+        def run_all():
+            seen = [testx.run_tests(dest, r, files=fs, env=env, timeout=TIMEOUT, own_temp=True) for r, fs in by.values()]
+            told = [_verdict(x) for x in seen]
+            return "caught" if "caught" in told else "broken" if "broken" in told else "survived"
+        if run_all() != "survived":
+            return testx._refuse("the tests do not pass before any fault is planted", "dev test run " + " ".join(tests))
+        for f in files:
+            whole = (Path(dest) / f).read_text()
+            faults = python_faults(whole) if f.endswith(".py") else text_faults(whole)
+            if a.lines:
+                lo, _, hi = a.lines.partition("-")
+                faults = [x for x in faults if int(lo) <= x[0] <= int(hi or lo)]
+            left += max(0, len(faults) - a.max)
+            for line, said, text in faults[:a.max]:
+                (Path(dest) / f).write_text(text)
+                told = run_all()
+                src = whole.splitlines()[line - 1]
+                k = key(f, src, said)
+                if told == "caught":
+                    caught += 1
+                elif told == "broken":
+                    broken += 1
+                elif k in kept:
+                    accepted += 1
+                else:
+                    survivors.append((k, f, line, said, src.strip()))
+            (Path(dest) / f).write_text(whole)
+    finally:
+        shutil.rmtree(dest, ignore_errors=True)
+    for k, f, line, said, src in survivors:
+        print(f"  {ui.FAIL} {k} · {f}:{line} · {said} · {src[:90]}")
+    print(f"{caught} caught · {len(survivors)} survived · {accepted} accepted with a reason"
+          + (f" · {broken} did not compile" if broken else "") + (f" · {left} not planted (--max, --lines)" if left else ""))
+    if survivors:
+        print("nothing proven yet: add the case that catches each one, or accept it: --accept \"<id>: <why no test can "
+              "tell it apart>\"")
+        return 1
+    if not caught and not accepted:
+        return testx._refuse("no fault could be planted there", "name a file with calculations or conditions")
+    return 1 if left else 0
+
+
+def _parent():
+    from . import testx
+    parent = testx._tmp_parent()
+    parent.mkdir(parents=True, exist_ok=True)
+    return parent

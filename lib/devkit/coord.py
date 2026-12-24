@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import fnmatch
 
+from . import flow
+
 OPEN = ("running",)  # the only state that holds a lane and gives it scope
 DONE = ("done", "skipped")
 UNCLAIMABLE_BINDING = ("conflict", "unbound", "pending")  # a lane not bound to a launch of its own takes no step
@@ -166,13 +168,14 @@ def deps_open(run: dict, s: dict, review=None) -> list:
     """The steps `s` waits for that are not done or skipped, in the order of its `after`. A review does not wait for
     an unverified step: its Check is the verdict on that work. A review that ended with changes requested
     (`verdict` "changes", its ✗) is finished work: the step after it, the fix, does not wait for it, while the work
-    it reviewed stays unapproved."""
+    it reviewed stays unapproved. In a product run, a step of product code also waits for the architecture gate
+    (flow.waits): flow.GATE comes last, and is no step's name."""
     steps = {x.get("name"): x for x in (run or {}).get("plan") or []}
     out = [a for a in s.get("after") or [] if a in steps and steps[a].get("state") not in DONE
            and not (steps[a].get("state") == "unverified" and steps[a].get("verdict") == "changes")]
     if any(steps[a].get("state") == "unverified" for a in out) and _rv(review)(s):
         out = [a for a in out if steps[a].get("state") != "unverified"]
-    return out
+    return out + flow.waits(run, s)
 
 
 # --------------------------------------------------------------------------- intents
@@ -300,6 +303,11 @@ def unblock(run: dict, step: dict, lane_live: bool, now: float, why: str = "", r
     step.pop("waiting", None)
     owner = step.get("owner") or "main"
     why = why or "the decision it waited for is answered"
+    if not step.get("started") and flow.waits(run, step):  # it never began: the answer starts no code before the gate
+        step.update(state="pending", owner="main")
+        set_intent(run, step, member_of(step.get("label")), None, now, front=True) if step.get("label") else None
+        _history(run, step, "blocked", "pending", "main", f"{why}; it waits for {flow.GATE}", now)
+        return "pending"
     if owner == "main" or (lane_live and not busy(run, owner, step, review)):
         step["state"] = "running"
         _history(run, step, "blocked", "running", "main", why, now)

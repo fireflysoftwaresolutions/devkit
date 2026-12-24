@@ -538,7 +538,7 @@ class BriefTests(unittest.TestCase):
         part = text.split("## Skills to load first", 1)[1].split("\n## ", 1)[0]
         gated, also = part.split("Also listed for your role", 1)
         self.assertIn("The crew gates check these before you stop", gated)
-        for skill, phases in (("superpowers:test-driven-development", "Build"), ("testing", "Build and Verify"),
+        for skill, phases in (("superpowers:test-driven-development", "Build"), ("testing", "Tests first and Build and Verify"),
                               ("docs", "Document"), ("superpowers:verification-before-completion", "Verify")):
             self.assertIn(f"- `{skill}` ({phases} phase", gated)
             self.assertNotIn(f"`{skill}`", also)

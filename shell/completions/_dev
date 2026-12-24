@@ -150,6 +150,7 @@ _dev() {
         'task:Work items of a project'
         'note:Project metadata in the handoff note'
         'plan:Versioned plans and specs'
+        'flow:The size and stage of this session'\''s run, and what is missing before…'
         'progress:Live progress of agent work'
         'time:How long things take'
         'delivery:Versioning, release, test and deploy policy'
@@ -236,6 +237,7 @@ _dev() {
         (task) _dev__task && ret=0 ;;
         (note) _dev__note && ret=0 ;;
         (plan) _dev__plan && ret=0 ;;
+        (flow) _dev__flow && ret=0 ;;
         (progress) _dev__progress && ret=0 ;;
         (time) _dev__time && ret=0 ;;
         (delivery) _dev__delivery && ret=0 ;;
@@ -707,7 +709,7 @@ _dev__plan() {
 _dev__plan__new() {
   _arguments -s -S : \
     '(- *)'{-h,--help}'[show this help message and exit]' \
-    '--kind=[kind]:kind:(plan spec spike bugfix adr)' \
+    '--kind=[kind]:kind:(plan spec spike bugfix adr architecture decisions differences alignment gate)' \
     '(--project -p)'{-p+,--project=}'[project]:project: _dev_live projects -' \
     '(--initiative -i)'{-i+,--initiative=}'[initiative]:initiative: _dev_live initiatives -' \
     '*:title: '
@@ -745,6 +747,113 @@ _dev__plan__ls() {
     '(- *)'{-h,--help}'[show this help message and exit]' \
     '(--project -p)'{-p+,--project=}'[project]:project: _dev_live projects -' \
     '(--initiative -i)'{-i+,--initiative=}'[initiative]:initiative: _dev_live initiatives -'
+}
+
+_dev__flow() {
+  local curcontext=$curcontext state state_descr line ret=1
+  typeset -A opt_args
+  _arguments -C -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '1: :->cmds' \
+    '*:: :->args' && ret=0
+  case $state in
+    (cmds)
+      local -a cmds
+      cmds=(
+        'size:change the run'\''s size, with a reason'
+        'check:what a decisions, architecture, differences, alignment or gate document…'
+        'decisions:name the run'\''s decisions document'
+        'change:tell the working lanes once what the developer changed, after the…'
+        'promise:tell the developer once when a step ends with a ✓'
+        'topic:the topics the developer closed in this project'
+      )
+      _describe -t commands 'dev flow command' cmds && ret=0 ;;
+    (args)
+      curcontext=${curcontext%:*:*}:dev-flow-$words[1]:
+      case $words[1] in
+        (size) _dev__flow__size && ret=0 ;;
+        (check) _dev__flow__check && ret=0 ;;
+        (decisions) _dev__flow__decisions && ret=0 ;;
+        (change) _dev__flow__change && ret=0 ;;
+        (promise) _dev__flow__promise && ret=0 ;;
+        (topic) _dev__flow__topic && ret=0 ;;
+      esac ;;
+  esac
+  return ret
+}
+
+_dev__flow__size() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--risk=[what it touches, comma-separated]:risk: ' \
+    '--why=[the reason (kept in the run'\''s history)]:why: ' \
+    ':size:(fix feature product)'
+}
+
+_dev__flow__check() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '*:files: '
+}
+
+_dev__flow__decisions() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    ':file: '
+}
+
+_dev__flow__change() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--steps=[only the lanes of these steps, comma-separated]:steps: ' \
+    '*:said: '
+}
+
+_dev__flow__promise() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--step=[the step it depends on]:step: ' \
+    '*:what: '
+}
+
+_dev__flow__topic() {
+  local curcontext=$curcontext state state_descr line ret=1
+  typeset -A opt_args
+  _arguments -C -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '1: :->cmds' \
+    '*:: :->args' && ret=0
+  case $state in
+    (cmds)
+      local -a cmds
+      cmds=(
+        'close:close a topic'
+        'reopen:the developer brought it up again'
+      )
+      _describe -t commands 'dev flow topic command' cmds && ret=0 ;;
+    (args)
+      curcontext=${curcontext%:*:*}:dev-flow-topic-$words[1]:
+      case $words[1] in
+        (close) _dev__flow__topic__close && ret=0 ;;
+        (reopen) _dev__flow__topic__reopen && ret=0 ;;
+      esac ;;
+  esac
+  return ret
+}
+
+_dev__flow__topic__close() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--words=[the words that name it, comma-separated, in each language]:words: ' \
+    '--said=[what the developer said]:said: ' \
+    '*:topic: '
+}
+
+_dev__flow__topic__reopen() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--why=[their words]:why: ' \
+    ':id: '
 }
 
 _dev__progress() {
@@ -801,6 +910,8 @@ _dev__progress__start() {
     '--estimate=[e.g. 30m, 1h30m]:estimate: ' \
     '--mode=[guided: the developer'\''s decisions wait for the developer]:mode:(guided auto)' \
     '--plan=[the steps, separated by '\'';'\'', each with an optional estimate]:plan: ' \
+    '--size=[how much process the work needs]:size:(fix feature product)' \
+    '--risk=[what it touches, comma-separated]:risk: ' \
     '--replace[replace this session'\''s live run]' \
     '--why=[why the live run is replaced]:why: ' \
     '*:goal: '
@@ -862,6 +973,7 @@ _dev__progress__assign() {
 _dev__progress__begin() {
   _arguments -s -S : \
     '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--why=[start this step of product code before the architecture gate]:why: ' \
     '(--verbose -v)'{-v,--verbose}'[print the whole plan, not only the changed steps]' \
     ':plan step: _dev_live steps -'
 }
@@ -2245,6 +2357,8 @@ _dev__test() {
         'run:run tests: paths, --failed, --affected or --all'
         'plan:what would run and why'
         'prove:each new or changed test passes N times with the change and fails…'
+        'red:before the code'
+        'mutants:plant one fault at a time in a file whose mistakes cost most'
         'audit:tests that cannot fail'
       )
       _describe -t commands 'dev test command' cmds && ret=0 ;;
@@ -2254,6 +2368,8 @@ _dev__test() {
         (run) _dev__test__run && ret=0 ;;
         (plan) _dev__test__plan && ret=0 ;;
         (prove) _dev__test__prove && ret=0 ;;
+        (red) _dev__test__red && ret=0 ;;
+        (mutants) _dev__test__mutants && ret=0 ;;
         (audit) _dev__test__audit && ret=0 ;;
       esac ;;
   esac
@@ -2294,6 +2410,26 @@ _dev__test__prove() {
     '--json[json]' \
     '--listed[the files that hold tests are those the runner'\''s own listing names]' \
     '*:tests:_files'
+}
+
+_dev__test__red() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--since=[the base that lacks the new tests]:branch: _dev_live branches -' \
+    '--show[list the red runs recorded in this checkout]' \
+    '--runner=[runner]:name: ' \
+    '*:tests:_files'
+}
+
+_dev__test__mutants() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--tests=[the tests to run]:file:_files' \
+    '--lines=[only faults on these lines]:a-b: ' \
+    '--max=[faults planted per file]:n: ' \
+    '*--accept=[a survivor no test can tell apart]:"id\: why": ' \
+    '--runner=[runner]:name: ' \
+    '*:files: '
 }
 
 _dev__test__audit() {
@@ -2458,6 +2594,7 @@ _dev__crew__ask() {
     '--decision[a decision point]' \
     '--options=[2 to 4 options, each with its letter, separated by |]:options: ' \
     '--recommend=[the letter of the option you recommend, e.g. A]:recommend: ' \
+    '--class=[who takes the decision]:kind:(take tell show mine)' \
     '--approves=[with --decision]:plan step: _dev_live steps -' \
     '*:text: '
 }

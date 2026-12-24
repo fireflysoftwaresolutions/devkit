@@ -43,7 +43,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import coord, core, state, ui
+from . import coord, core, flow, state, ui
 from .core import STATE
 
 RUNS = STATE / "runs"
@@ -1491,13 +1491,15 @@ PACE_MIN, PACE_MAX = 0.5, 2.5
 
 def parse_plan(plan) -> list:
     """"design=30m; build=2h after design [backend]; docs" -> [(name, minutes or None, [steps it waits for],
-    activity id or "")]. The [id] tag declares the step's kind of work (an id from dev crew raci). A name that still
+    activity id or "", stage or "")]. The [id] tag declares the step's kind of work (an id from dev crew raci) or
+    its stage (flow.TAGS). A name that still
     holds an estimate ("a=5h b", two specs run together) is refused: StepError."""
     from . import raci
     items = plan if isinstance(plan, (list, tuple)) else str(plan or "").split(";")
     out = []
     for raw in items:
-        raw, act = raci.split_activity(str(raw or "").strip())  # before the `after` split, or the tag lands in it
+        raw, stage = flow.split_stage(str(raw or "").strip())
+        raw, act = raci.split_activity(raw)  # before the `after` split, or the tag lands in it
         if not raw:
             continue
         after = []
@@ -1509,7 +1511,7 @@ def parse_plan(plan) -> list:
         if "=" in name or re.search(r"@\s*\d", name):
             raise StepError(f"step “{name}” holds another estimate: separate the steps with ; "
                             f"(dev progress add \"a=5h; b=2h\")")
-        out.append((name, est, after, act))
+        out.append((name, est, after, act, stage))
     return out
 
 
@@ -1724,6 +1726,8 @@ def _build_steps(items, plan) -> list:
         s["after"] = _resolve_after(full, s, it[2])
         if len(it) > 3 and it[3]:
             s["activity"], s["activity_from"] = _activity_id(it[3]), "explicit"
+        if len(it) > 4 and it[4]:
+            s["stage"] = it[4]
     validate_plan(full)
     return new
 
@@ -2048,6 +2052,8 @@ def headline(run: dict, now: float | None = None, states=None) -> str:
     parts = [f"{done} of {counted} steps" if plan else "no plan"]
     if skipped:
         parts.append(f"{skipped} skipped")
+    if run.get("state") != "done" and flow.line(run):
+        parts.append(flow.line(run))
     for state, word in (("running", "now"), ("blocked", "blocked")):
         named = _steps_in(plan, state)
         if named:
@@ -2069,9 +2075,12 @@ def headline(run: dict, now: float | None = None, states=None) -> str:
 
 
 def start(goal: str, steps: int = 0, estimate: str = "", cwd: str | None = None, plan=None, from_agent: str | None = None,
-          now: float | None = None, mode: str = "", replace: bool = False, why: str = "") -> dict:
+          now: float | None = None, mode: str = "", replace: bool = False, why: str = "", size: str = "",
+          risks="") -> dict:
     """A new run for this session. A live run is replaced only with `replace` and a reason. From a crew
-    member: its lane's own plan inside the main run, never a new main run."""
+    member: its lane's own plan inside the main run, never a new main run. `size` and `risks`: flow.sized; a run that
+    replaces another keeps its size and risks unless new ones are given. A product run without a plan starts with
+    the stages up to the architecture gate (flow.PLAN)."""
     now = now or time.time()
     agent, sid = current_session(cwd)
     from_agent = _as_lane(from_agent, cwd)
@@ -2095,7 +2104,18 @@ def start(goal: str, steps: int = 0, estimate: str = "", cwd: str | None = None,
     project = sess.get("project") or _project(cwd)
     est = parse_minutes(estimate)
     cal = calibration(project)
+    said = {}
+    if size:
+        said = _sized(size, risks)
+    elif risks:
+        raise StepError("a risk raises a size: give both, --size feature --risk money")
+    elif replace:  # a new plan for the same work: dropping its size would open the gate
+        live = load_run(agent, sid) or {}
+        said = {k: live[k] for k in ("size", "size_asked", "risks", "ground") if live.get(k)}
     items = parse_plan(plan)
+    if not items and not steps and said.get("size") == "product":
+        items = parse_plan(list(flow.PLAN))
+    _declared_kinds(said, items)
     if not items and steps:
         items = [(f"step {i + 1}", None, [], "") for i in range(steps)]
     new = _build_steps(items, [])  # an unknown dependency or a cycle is refused before anything is saved
@@ -2103,7 +2123,7 @@ def start(goal: str, steps: int = 0, estimate: str = "", cwd: str | None = None,
            "estimate_cal": round(est * cal["ratio"], 1) if est and cal["ratio"] else est, "cal_ratio": cal["ratio"],
            "started": now, "state": "running", "updates": [], "intervals": [], "agents": {},
            "plan": new, "messages": [], "decisions": [],
-           "mode": mode if mode else mode_of(None), "mode_source": "run" if mode else "config"}
+           "mode": mode if mode else mode_of(None), "mode_source": "run" if mode else "config", **said}
     mode_of(run)  # validate before saving any run state
     _allocate(run)
     run["steps"], run["step"] = len(run["plan"]), 0
@@ -2140,6 +2160,76 @@ def start(goal: str, steps: int = 0, estimate: str = "", cwd: str | None = None,
     _bind_run_project(agent, sid, cwd, project)
     _publish()
     return run
+
+
+def _sized(size: str, risks="") -> dict:
+    """A run's size fields, or StepError with the sizes and risks there are."""
+    try:
+        final, given = flow.sized(size, risks)
+    except ValueError as e:
+        raise StepError(str(e)) from None
+    return {"size": final, "size_asked": size.strip().lower(), "risks": given}
+
+
+def _declared_kinds(run: dict, items):
+    """In a product run, each new step declares its kind of work: without one, devkit cannot tell code from design."""
+    bare = [it[0] for it in items if not it[3]] if flow.product(run) else []
+    if bare:
+        raise StepError(f"in a product run each step declares its kind of work, and “{bare[0]}” has none: "
+                        f"\"{bare[0]}=1h [backend]\" (dev crew raci lists the kinds; [{'], ['.join(flow.TAGS)}] name a "
+                        f"stage)")
+
+
+def set_size(size: str, why: str, risks="", cwd: str | None = None, now: float | None = None) -> dict:
+    """Change the run's size, with a reason kept in its history. A step of code that already runs goes on; from then
+    on the others wait for the gate when the run becomes a product."""
+    _main_only(None, "sizes the run", cwd)
+    now = now or time.time()
+    said = _sized(size, risks)
+    if not (why or "").strip():
+        raise StepError("say why the size changes: --why \"…\" (it goes into the run's history)")
+    agent, sid = current_session(cwd)
+    with _tx(agent, sid):
+        run = normalize(load_run(agent, sid) or {})
+        if not run.get("goal"):
+            raise StepError("no progress run in this session: dev progress start \"<goal>\" --size " + said["size"])
+        old = run.get("size") or "none"
+        run.update(said)
+        run.setdefault("history", []).append({"ts": round(now), "step": "(size)", "from": old, "to": said["size"],
+                                              "by": "main", "why": why.strip()[:300]})
+        _save(run)
+    _audit("plan.size", said["size"], why.strip()[:300], project=run.get("project") or "", was=old)
+    return run
+
+
+def waive_gate(which, why: str, cwd: str | None = None, now: float | None = None) -> dict:
+    """Let one step of product code start before the architecture gate, for a reason that is kept on the step, in the
+    run's history and in the audit trail. Its other dependencies still hold."""
+    _main_only(None, "starts product code before the gate", cwd)
+    now = now or time.time()
+    if not (why or "").strip():
+        raise StepError("say why it cannot wait for the gate: --why \"…\"")
+    agent, sid = current_session(cwd)
+    with _tx(agent, sid):
+        run = normalize(load_run(agent, sid) or {})
+        s = _find_step(run, which)
+        if not s:
+            raise StepError(f"no step “{which}” in the plan")
+        if not flow.waits(run, s):
+            return run
+        s["gate_waived"] = {"why": why.strip()[:300], "ts": round(now)}
+        _log_change(run, s, s.get("state"), s.get("state"), "main", why.strip(), now)
+        _claim_free_lanes(run, now)
+        _save(run)
+    _audit("plan.gate-waived", s["name"], why.strip()[:300], "override", project=run.get("project") or "")
+    return run
+
+
+def _gate_refusal(run: dict, s: dict) -> str:
+    return (f"step “{s['name']}” builds product code, and {flow.GATE} is not open yet:\n  "
+            + "\n  ".join(flow.missing(run))
+            + f"\nIf this one step cannot wait: dev progress begin \"{s['name']}\" --why \"…\" (recorded). A trial "
+              f"in a scratch folder that is thrown away is research, and needs no reason")
 
 
 def _lane(run, agent_id, now, label="", kind=""):
@@ -2183,7 +2273,40 @@ def _rechecked(run, s) -> bool:
     return False
 
 
-def _finish_step(run, s, now, agent, sid, by: str = "main"):
+def promise(what: str, which, cwd: str | None = None, now: float | None = None) -> dict:
+    """The developer asked to be told when something is ready: tell them once, when the step it depends on ends with
+    a ✓ (_keep_promises). A step that a review follows waits for that review. -> the promise"""
+    _main_only(None, "keeps the developer's requests", cwd)
+    now = now or time.time()
+    if not (what or "").strip():
+        raise StepError("say what the developer wants to know: dev flow promise \"<what is ready>\" --step <step>")
+    agent, sid = current_session(cwd)
+    with _tx(agent, sid):
+        run = normalize(load_run(agent, sid) or {})
+        s = _find_step(run, which)
+        if not s:
+            raise StepError(f"no step “{which}” in the plan")
+        s = next((x for x in run["plan"] if is_review_step(x) and s["name"] in (x.get("after") or [])), s)
+        if s.get("state") in DONE:
+            raise StepError(f"step “{s['name']}” is already {s['state']}: tell the developer now")
+        p = {"id": _next_id(run.setdefault("promises", []), "W"), "ts": round(now), "what": what.strip()[:300],
+             "step": s["name"]}
+        run["promises"].append(p)
+        _save(run)
+    return dict(p)
+
+
+def _keep_promises(run, s, now, check: str):
+    """Step `s` ended: tell the developer what they asked to hear, once, and only on a ✓."""
+    if not str(check or "").lstrip().startswith("✓"):
+        return
+    for p in run.get("promises") or []:
+        if p.get("step") == s.get("name") and not p.get("told"):
+            p["told"] = round(now)
+            notify(f"{(run.get('project') or 'devkit').split('/')[-1]} · ready", p["what"])
+
+
+def _finish_step(run, s, now, agent, sid, by: str = "main", check: str = ""):
     """Step `s` ends done now, closed by `by` (a lane's id, or "main" for the tech lead), which it keeps
     (`closed_by`, _closer). Its work ends now too (`ended`, approvals.saw), unless it ended unverified before: then
     this is a close of that work, which keeps when the work ended."""
@@ -2194,6 +2317,7 @@ def _finish_step(run, s, now, agent, sid, by: str = "main"):
     else:
         s["ended"] = now
     s.update(state="done", finished=now, closed_by=str(by or "main")[:80])
+    _keep_promises(run, s, now, check)
     _rechecked(run, s)
     s["started"] = s.get("started") or now
     record("step", agent, sid, s["name"], step_minutes(run, s, now) * 60, run.get("project", ""),
@@ -4435,7 +4559,8 @@ def take_in_saved_auto(agent: str, sid: str, now: float | None = None) -> list:
     now = now or time.time()
     run = load_run(agent, sid)
     if not run or run.get("state") not in ("running", "blocked") or not any(
-            d.get("recommend") and not d.get("approves") for d in pending_decisions(run)):
+            d.get("recommend") and not d.get("approves") and d.get("class") not in DEVELOPERS
+            for d in pending_decisions(run)):
         return []
     with _tx(agent, sid):
         run = normalize(load_run(agent, sid) or {})
@@ -4462,7 +4587,7 @@ def _take_recommended(run, now: float) -> list:
     from . import messaging
     took = []
     for d in pending_decisions(run):
-        if not d.get("recommend") or d.get("approves"):
+        if not d.get("recommend") or d.get("approves") or d.get("class") in DEVELOPERS:
             continue
         d.update(state="decided", answer=d["recommend"], by="auto", decided=round(now))
         d.pop("note", None)
@@ -4477,6 +4602,20 @@ def _take_recommended(run, now: float) -> list:
             _ended_asker_notice(run, d["from"], f"the result of their decision {d['id']} ({notice['id']})", now)
         took.append(d)
     return took
+
+
+# Who takes a decision, by whether it can be undone cheaply, who carries its consequence, and whether it changes what
+# gets built. A decision declares its class: words cannot be judged in every language.
+CLASSES = {"take": "it is technical and cheap to undo: taken and recorded",
+           "tell": "it changes cost, behavior or scope the developer will notice: taken, and told in the next update",
+           "show": "it is taste, a name, a visual direction or a price: the developer chooses",
+           "mine": "it spends, publishes, contacts people, uses an account, deletes or takes on legal risk: only the "
+                   "developer decides"}
+DEVELOPERS = ("show", "mine")
+
+
+def _classes_text() -> str:
+    return "; ".join(f"{k}: {v}" for k, v in CLASSES.items())
 
 
 DECISION_QUESTION_MAX = 300  # characters: one plain question the developer reads at a glance
@@ -4590,9 +4729,11 @@ def ask_calls(run: dict, ids=None) -> dict:
 
 
 def crew_decision(question: str, options=None, recommend: str = "", from_agent: str | None = None,
-                  cwd: str | None = None, now: float | None = None, approves: str = "") -> dict:
-    """A decision point. -> the decision record. In auto mode a decision with a recommendation is taken at once with
-    it; in guided mode, without a recommendation, or when it approves steps (only the developer's answer approves
+                  cwd: str | None = None, now: float | None = None, approves: str = "", kind: str = "") -> dict:
+    """A decision point. -> the decision record. `kind`, its class (CLASSES), says who takes it: auto mode takes
+    `take` and `tell` and leaves `show` and `mine` to the developer; a feature or product run refuses a decision
+    without one, and every run refuses a question about a topic the developer closed (topics.match). In auto mode a
+    decision with a recommendation is taken at once with it; in guided mode, without a recommendation, or when it approves steps (only the developer's answer approves
     them: approvals.verdicts), it waits for the developer: the asking member's lane waits and its step is blocked
     until the tech lead records the answer (crew_decide)."""
     from . import messaging
@@ -4609,10 +4750,20 @@ def crew_decision(question: str, options=None, recommend: str = "", from_agent: 
         rec = (recommend or "").strip()
         if rec and opts and not any(o.lower().startswith(rec.lower()) for o in opts):
             raise StepError(f"the recommendation “{rec}” is not one of the options: {' | '.join(opts)}")
+        from . import topics
+        shut = topics.match(run.get("project") or "", " | ".join([question] + opts))
+        if shut:
+            raise StepError(topics.refusal(shut))
+        if kind and kind not in CLASSES:
+            raise StepError(f"unknown class “{kind}”: {_classes_text()}")
+        if not kind and not approves and flow.judged(run):
+            raise StepError("say who takes this decision: add --class take|tell|show|mine. " + _classes_text())
         decs = run.setdefault("decisions", [])
         d = {"id": _next_id(decs, "D"), "ts": round(now), "question": question, "options": opts,
              "recommend": rec, "from": from_agent or "main", "from_name": _name_of(run, from_agent or "main"),
              "state": "pending", "answer": "", "by": ""}
+        if kind:
+            d["class"] = kind
         if approves:  # the developer's answer approves these steps (approvals.verdicts)
             from . import approvals
             try:
@@ -4621,7 +4772,7 @@ def crew_decision(question: str, options=None, recommend: str = "", from_agent: 
                 raise StepError(str(e))
         mode = mode_of(run)
         auto = mode == "auto"
-        if auto and rec and not d.get("approves"):
+        if auto and rec and not d.get("approves") and kind not in DEVELOPERS:
             d.update(state="decided", answer=rec, by="auto", decided=round(now))
         else:
             if from_agent:
@@ -4640,6 +4791,8 @@ def crew_decision(question: str, options=None, recommend: str = "", from_agent: 
             if auto and d.get("approves"):
                 d["note"] = (f"auto mode, but it approves {', '.join(f'“{s}”' for s in d['approves'])}: only the "
                              f"developer's answer approves steps, so it waits for the developer")
+            elif auto and kind in DEVELOPERS:
+                d["note"] = f"auto mode, but {CLASSES[kind]}: go on only with work that does not depend on the answer"
             elif auto:
                 d["note"] = "auto mode, but no recommendation was given: the developer decides"
         decs.append(d)
@@ -4827,8 +4980,8 @@ def _awaiting(run) -> list:
 def is_moot(run, d: dict) -> bool:
     """A pending decision nobody waits for: the crew lane that asked it has ended (done, stopped, lost, or closed
     unverified by the sweep) and no open step is blocked on it. The tech lead's own decisions, and those of a lane the run does not know, never are."""
-    if not isinstance(d, dict) or d.get("state") != "pending":
-        return False
+    if not isinstance(d, dict) or d.get("state") != "pending" or d.get("class") in DEVELOPERS:
+        return False  # the developer's own decision matters whether or not the member who raised it still works
     lane = ((run or {}).get("agents") or {}).get(d.get("from") or "main")
     if d.get("from") in (None, "", "main") or not isinstance(lane, dict) or \
             lane.get("state") not in ENDED_LANE + ("unverified",):
@@ -5273,15 +5426,19 @@ def midturn_of(sess, prompt_id) -> bool:
 
 
 
-def begin(which, cwd: str | None = None, now: float | None = None, from_agent: str | None = None) -> dict:
+def begin(which, cwd: str | None = None, now: float | None = None, from_agent: str | None = None,
+          why: str = "") -> dict:
     """Mark a step as started now (parallel work the main agent does itself). The run remembers it (`begun`), so the
     tech lead's next `dev progress step` without --step closes that step or nothing (_refuse_other_than_begun).
     Refused for a step already done or skipped: there is nothing to begin, and the refusal says how to add evidence
     to it or reopen it; refused for a step blocked on a decision that still waits for the developer, with the commands
     that answer or withdraw it. A member's blocked step goes back as an answer returns it (coord.unblock): to its lane
-    when that lane is free, else first in that lane's or its member's queue, so a lane never runs it beside another."""
+    when that lane is free, else first in that lane's or its member's queue, so a lane never runs it beside another.
+    `why` starts a step of product code before the architecture gate (waive_gate); it excuses no other dependency."""
     _main_only(from_agent, "starts the plan's steps", cwd)
     now = now or time.time()
+    if (why or "").strip():
+        waive_gate(which, why, cwd, now)
     agent, sid = current_session(cwd)
     with _tx(agent, sid):
         run = normalize(load_run(agent, sid) or {})
@@ -5292,7 +5449,9 @@ def begin(which, cwd: str | None = None, now: float | None = None, from_agent: s
             raise StepError(f"step {_closed_already(s)}, so there is nothing to begin (dev progress history says who "
                             f"closed it). To add your evidence to it: {_evidence_line(s)}; to work on it again: "
                             f"dev progress reopen \"{s['name']}\" --why \"…\"")
-        waiting = deps_open(run, s)
+        waiting = [a for a in deps_open(run, s) if a != flow.GATE]
+        if not waiting and s.get("state") == "pending" and flow.waits(run, s):
+            raise StepError(_gate_refusal(run, s))
         if waiting:
             raise StepError(f"step “{s['name']}” waits for {', '.join(waiting)}, not done yet: it starts when "
                             f"{'that is' if len(waiting) == 1 else 'they are'} done. If the order really changed, "
@@ -5490,9 +5649,11 @@ def check_close(run, target, text, explicit, force=False, now: float | None = No
             raise StepError(f"step “{target['name']}” belongs to {crew.who(_lane_name(lane or {}))}, "
                             f"still working on it; it closes when that agent finishes. Use --force only if it is "
                             f"really done.")
+    if target.get("state") == "pending" and not target.get("started") and flow.waits(run, target):
+        raise StepError(_gate_refusal(run, target))  # --force closes a step out of order, never code nobody may start
     if force:
         return gone
-    waiting = deps_open(run, target)
+    waiting = [a for a in deps_open(run, target) if a != flow.GATE]
     if waiting:
         raise StepError(f"step “{target['name']}” waits for {', '.join(waiting)}, not done yet. Close those first, "
                         f"or use --force if the order changed.")
@@ -5555,6 +5716,8 @@ def add_step(spec, cwd: str | None = None, now: float | None = None, why: str = 
         items = parse_plan(spec)
         if not items:
             raise StepError("give the step: dev progress add \"<name>=<estimate>\"")
+        if not from_agent:
+            _declared_kinds(run, items)
         if from_agent:
             lane = _lane(run, from_agent, now)
             plan = lane.setdefault("plan", [])
@@ -5572,11 +5735,88 @@ def add_step(spec, cwd: str | None = None, now: float | None = None, why: str = 
             s["added"] = round(now, 1)  # its age, and whether it is the developer's latest request (dispatch.order)
             run["plan"].append(s)
             _log_change(run, s, None, "pending", "main", why or "added during the work", now)
+        _note_growth(run, now)
         _allocate(run)
         run["steps"] = len(run["plan"])
         _advance_main(run, now)
         _save(run)
     return run
+
+
+def _note_growth(run, now: float):
+    """A feature or product run that grew by half since it was planned (and by three steps or more: a review added to
+    a small run is no growth) gets a new estimate: the old one plus the added steps'. The next update says so."""
+    base = run.setdefault("planned", {"steps": sum(1 for s in run["plan"] if not s.get("added"))})
+    since = [s for s in run["plan"] if (s.get("added") or 0) > (base.get("ts") or 0)]
+    n = step_counts(run)[1]
+    if not flow.judged(run) or len(since) < 3 or n < 1.5 * base["steps"]:
+        return
+    was = run.get("estimate") or 0
+    if was:
+        more = sum(s.get("est") or _default_step_minutes(run.get("project")) for s in since)
+        run["estimate_cal"] = round((run.get("estimate_cal") or was) * (was + more) / was, 1)
+        run["estimate"] = round(was + more, 1)
+    run["grown"] = {"from": base["steps"], "to": n, "was": was, "now": run.get("estimate") or 0, "ts": now}
+    run["planned"] = {"steps": n, "ts": now}
+
+
+def set_decisions_doc(file: str, cwd: str | None = None, now: float | None = None) -> dict:
+    """The run's decisions document: the last word when documents disagree. Later briefs name it, and a change of
+    ground must be in it before anyone hears of it (change_ground)."""
+    _main_only(None, "names the decisions document", cwd)
+    f = Path(os.path.expanduser(file)).resolve()
+    if not f.is_file():
+        raise StepError(f"no file {f}: dev plan new \"<title>\" --kind decisions writes one")
+    agent, sid = current_session(cwd)
+    with _tx(agent, sid):
+        run = normalize(load_run(agent, sid) or {})
+        if not run.get("goal"):
+            raise StepError("no progress run in this session: dev progress start \"<goal>\"")
+        run["ground"] = {"file": str(f), "sha": _sha_file(f), "ts": round(now or time.time())}
+        _save(run)
+    return run
+
+
+def _sha_file(f: Path) -> str:
+    return hashlib.sha256(f.read_bytes()).hexdigest()[:16]
+
+
+def change_ground(said: str, steps: str = "", cwd: str | None = None, now: float | None = None) -> list:
+    """The developer said something that changes the ground: one correction, the same words, to each working lane (of
+    `steps`, comma-separated, when given), once, and only after the decisions document holds it. -> the names told"""
+    _main_only(None, "tells the crew what changed", cwd)
+    now = now or time.time()
+    if not (said or "").strip():
+        raise StepError("say in one sentence how you understood it")
+    agent, sid = current_session(cwd)
+    told = []
+    with _tx(agent, sid):
+        run = normalize(load_run(agent, sid) or {})
+        ground = run.get("ground") or {}
+        if not ground.get("file"):
+            raise StepError("name the run's decisions document first: dev flow decisions <file>")
+        f = Path(ground["file"])
+        if not f.is_file() or _sha_file(f) == ground.get("sha"):
+            raise StepError(f"the decisions document does not hold this change: write it there first ({f}), then "
+                            f"tell the crew")
+        only = set()
+        for x in [x.strip() for x in (steps or "").split(",") if x.strip()]:
+            s = _find_step(run, x)
+            if not s:
+                raise StepError(f"no step “{x}” in the plan")
+            only.add(s["name"])
+        for aid, lane in working_agents(run, now, own=True):
+            if only and not any(s["name"] in only for s in coord.held(run, aid)):
+                continue
+            _post(run, "main", aid, f"The ground changed: {said.strip()} The decisions document has it and is the last "
+                  f"word: {f}. Check your work against it before you go on, and say in your report what you redid.",
+                  now, kind="notice")
+            told.append(_name_of(run, aid))
+        ground.update(sha=_sha_file(f), ts=round(now))
+        _save(run)
+    _audit("plan.ground", said.strip()[:200], f"told {', '.join(told) or 'nobody: no lane works'}",
+           project=run.get("project") or "")
+    return told
 
 
 def reopen(which, why: str, cwd: str | None = None, now: float | None = None, skip: bool = False,
@@ -6020,7 +6260,7 @@ def step(text: str, nxt: str = "", cwd: str | None = None, kind: str = "step", c
             old_state = target.get("state")
             if old_state == "unverified" and _worked_on_since(run, target, target.get("unverified_at") or 0, sid):
                 target["ended"] = now  # work redone since it ended unverified: a review begun before never saw it
-            _finish_step(run, target, now, agent, sid)
+            _finish_step(run, target, now, agent, sid, check=check)
             if (_by_name(plan).get(run.get("begun") or "") or {}).get("state", "done") in DONE:
                 run.pop("begun", None)  # the begun step is closed: the next step without --step is free again
             _log_change(run, target, old_state, "done", "main",
@@ -6173,6 +6413,7 @@ def render_update(run: dict, branch: str | None = None, now: float | None = None
         lines.append("- **You:** decide " + "; ".join(f"“{d['question'][:70]}”" for d in waiting[:2])
                      + (f" (+{len(waiting) - 2} more)" if len(waiting) > 2 else ""))
     lines.append(f"- **Next:** {nxt or 'continue the plan'}")
+    lines += _news(run)
     moot = moot_decisions(run)
     if moot:  # asked by a lane that ended, and no step waits on them: not the developer's, on a line of their own
         lines += [""] + [f"Moot: {d['id']} · “{(d.get('question') or '')[:70]}”: {_moot_reason(run, d)}. It closes "
@@ -6188,6 +6429,23 @@ def render_update(run: dict, branch: str | None = None, now: float | None = None
                          f"{_who_label(a.get('label') or a.get('type') or aid[:8])} {fmt_min(mins)}")
         lines.append("Agents: " + " · ".join(parts))
     return "\n".join(lines)
+
+
+def _news(run: dict) -> list:
+    """What the developer hears once, in the first update after it happened: decisions taken for them that they will
+    notice, promises kept, and a scope that grew. [''…] below the block, or []."""
+    mine = [u.get("ts") or 0 for u in run.get("updates") or [] if u.get("kind") != "agent"]
+    since = mine[-2] if len(mine) > 1 else 0
+    asked = {str(d.get("id")): d for d in run.get("decisions") or [] if d.get("class") == "tell"
+             and d.get("by") == "auto" and (d.get("decided") or 0) > since}
+    out = [f"Decided for you: {i} · {d['question']} → {option_of(d, d['answer']) or d['answer']} (change it: dev crew "
+           f"decide {i})" for i, d in asked.items()]
+    out += [f"Ready, as you asked: {p['what']}" for p in run.get("promises") or [] if (p.get("told") or 0) > since]
+    g = run.get("grown") or {}
+    if (g.get("ts") or 0) > since:
+        out.append(f"Scope: grew from {g['from']} to {g['to']} steps" + (
+            f", so the estimate goes from {fmt_min(g['was'])} to {fmt_min(g['now'])}" if g.get("was") else ""))
+    return [""] + out if out else []
 
 
 def step_marks(run: dict) -> dict:
@@ -6733,11 +6991,11 @@ def on_tool_done(agent: str, data: dict):
         pass  # audited by state; the nudge still goes out
     run = load_run(agent, sid)
     where = f" ({headline(run)})" if run else ""
-    nudge = (f"devkit · {fmt_min(quiet)} since your last update to the developer{where}. Send an update (it prints "
-             f"the status block): while the step is still running, `dev progress note \"<what is happening>\" --next "
-             f"\"<what is next>\"`, which changes no step; when it is finished, `dev progress step \"<what finished>\" "
-             f"--check \"<evidence>\"`. Never close a step that is not finished. If you are over your estimate, say so "
-             f"and give a new one.")
+    nudge = (f"devkit · {fmt_min(quiet)} since your last update to the developer{where}. Record where you are: `dev "
+             f"progress note \"<what is happening>\" --next \"<what is next>\"` while the step runs, which changes no "
+             f"step, or `dev progress step \"<what finished>\" --check \"<evidence>\"` when it is finished. Write to the "
+             f"developer only with news: a result they can open, a decision, a problem, a change of time or scope, or "
+             f"what they asked to hear. \"Still working\" stays in the dashboard. Over your estimate, give a new one.")
     return "\n\n".join(x for x in (mail, nudge) if x)
 
 
@@ -8485,6 +8743,13 @@ def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now
     sure = _certain_writes(lane.get("scope_writes") or {})
     if state_ == "done" and sure:
         state_, why = "unverified", f"its shell call wrote {', '.join(sure[:3])} while no other writer was at work"
+    if state_ == "done" and passed and flow.product(run) and flow.stage_of(st) == "gate":
+        from . import flowdocs
+        left = flowdocs.beside((run.get("ground") or {}).get("file") or "", run)
+        if left:
+            run.setdefault("_uncounted", []).append(f"the review “{st['name']}”")
+            state_, why = "unverified", (f"{len(left)} open in the documents, the first: {left[0]} (dev flow check "
+                                         f"<file>); settle them and launch the review again")
     if state_ == "done" and not passed and approvals.is_review(st):
         run.setdefault("_uncounted", []).append(f"the review “{st['name']}”")
         state_, why = "unverified", ("the crew gates did not pass its report (sent back, only recorded, or not "
@@ -8503,7 +8768,7 @@ def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now
         return
     if old == "unverified":
         st["ended"] = now  # its author's word on it comes after its unverified end: a review begun before never saw it
-    _finish_step(run, st, now, agent, sid, aid)
+    _finish_step(run, st, now, agent, sid, aid, check=check)
     _log_change(run, st, old, "done", aid, f"{who} {'closed it' if closing else 'finished'}; {why}", now)
     try:
         closed, unseen = _verified_by_review(run, st, check, now, agent, sid, aid)

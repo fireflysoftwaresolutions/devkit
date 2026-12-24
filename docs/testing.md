@@ -212,6 +212,32 @@ helper assertions, `pytest.raises`, table-driven Go tests, and AssertJ chains co
 The Stop hook runs the audit on the test files a development turn changed and sends the turn back when a test cannot
 fail. Fix the test or delete it; adding a meaningless assertion is not a fix.
 
+### `dev test red`
+
+Run it after you write the tests and before the code. It passes only when each new test fails for the right reason: on an
+assertion, or because a module or name of your project does not exist yet. It refuses a test that passes already, one
+that stops on a typo in a package's name or a syntax error, and one whose setup breaks. The record keeps the tests and the
+commit; `dev test red --show` lists the records for a reviewer.
+
+A record proves that the tests failed on that tree. It does not prove when the code was typed. In a feature or product
+run, a crew member that changes code owes a red run; a fix and a run without a size owe none.
+
+### `dev test mutants`
+
+`dev test mutants <file>` answers a question the other checks cannot: would the tests notice a small mistake? In a copy of
+your tree, it changes one operator, whole number, or result at a time and runs the tests that reach the file.
+
+```bash
+dev test mutants billing/fees.py                 # every fault, up to 80
+dev test mutants billing/fees.py --lines 40-75   # one function
+dev test mutants billing/fees.py --accept "3f9a01bc: a fee below zero is refused by the caller"
+```
+
+A fault that survives is a behavior no test checks: add the case that catches it, or accept it with its reason. The command
+sets no percentage. Use it on the code where a mistake costs most, such as money, permissions, votes, dates, and one
+customer's data in another's hands; in a run with a risk, the QA engineer (Mouse) owes it. It is a small planter, not a
+replacement for your stack's mutation tool on a whole module.
+
 ### `dev test prove`
 
 For each new or changed test, `prove` checks two things in a temporary copy of the repository (your work tree is

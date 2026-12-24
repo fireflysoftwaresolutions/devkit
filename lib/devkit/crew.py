@@ -1189,6 +1189,13 @@ def brief_text(m: dict, task: str, scope: str = "", step=None, roster=None, cwd=
     act = _brief_activity(m, task, step, roster, activity=activity, globs=globs)
     if act:  # the declaration the launch hook and the crew gates read, whatever language the task is written in
         b += ["", f"Kind of work: {act['name']} (`{act['id']}`)"]
+    try:
+        ground = ((live_run() or {}).get("ground") or {}).get("file")
+    except Exception:
+        ground = ""  # a run that cannot be read names no document; what else reads it says so
+    if ground:
+        b += ["", f"Decisions: `{ground}`. It is the last word: when another document disagrees with it, follow it and "
+              "say so in your report."]
     b += ["", "## Skills to load first", ""]
     skills, why = brief_skills(m, task, globs, activity=(act or {}).get("id") or "")
     know = (act or {}).get("knowledge") or {}
@@ -1758,7 +1765,7 @@ def _ask_decision(a, me) -> int:
         return 2
     question = messaging.input_text(a, authorize_text_file)  # the text, --text-file or --stdin: exactly one
     opts, rec = progress.decision_shape(question, a.options or "", a.recommend or "", getattr(a, "approves", "") or "")
-    d = progress.crew_decision(question, options=opts, recommend=rec, from_agent=me,
+    d = progress.crew_decision(question, options=opts, recommend=rec, from_agent=me, kind=getattr(a, "kind", "") or "",
                                approves=getattr(a, "approves", "") or "")
     if d["state"] == "decided":
         print(f"{ui.OK} auto mode: go ahead with {_option(d, d['answer'])} ({d['id']}, recorded; the developer can "
@@ -2430,6 +2437,10 @@ def register(add):
     x.add_argument("--options", help="2 to 4 options, each with its letter, separated by |: \"A: rewrite the parser "
                                      "| B: patch it\"")
     x.add_argument("--recommend", help="the letter of the option you recommend, e.g. A (the developer sees it first)")
+    x.add_argument("--class", dest="kind", choices=["take", "tell", "show", "mine"],
+                   help="who takes the decision: take (technical, cheap to undo), tell (taken, and told to the "
+                        "developer), show (taste: they choose), mine (money, publishing, people, accounts, deletion, "
+                        "legal risk: only they decide); required in a feature or product run")
     x.add_argument("--approves", help="with --decision: the finished steps the developer's answer approves, "
                                       "\"api, screens\" (checked against the plan)")
     x = sp.add_parser("answer", help="answer a crew message by its id")

@@ -113,24 +113,50 @@ Patterns that work:
 
 ## 3. How work flows
 
-Every request moves through the same stages. Route by this table: plan a step only for the stages whose "when"
-holds, and give each step's brief the path of the artifact the stage before it handed over.
+Size the request first, in one line the developer can change. `dev progress start --size` turns on the checks for it.
 
-| Stage | Who | When | Hands over | Where it lives |
-| --- | --- | --- | --- | --- |
-| Request | Tech lead (Morpheus); `plan` work, `crew` skill | Always | The goal, and plan steps with their kinds of work | The run (`dev progress`) |
-| Requirements | Business analyst (The Oracle); `requirements` work, `functional-analysis` skill | A feature, or the request is unclear | A spec: numbered rules, acceptance criteria with ids | `dev plan new --kind spec`, in the handoff plans folder |
-| Research | Technical researcher (Roland); `research` work and skill | A technology choice, or behavior nobody verified at the pinned version | A spike note: version, date, sources, recommendation | `dev plan new --kind spike` |
-| Architecture | Software architect (The Architect); `architecture` work | Two or more components change, or a contract does | An ADR and the contracts | `docs/adr/` when the repository keeps one, else `dev plan new --kind adr` |
-| Build | The Responsible member of the step's kind of work; the QA engineer (Mouse) for the test plan | Every change | Commits, with tests named after the criterion ids | The branch |
-| Debug | Senior engineer (Neo); `debug` work, `root-cause` skill | Whenever something fails, at any stage | The proven cause, the fix, and its regression test | The commit's `Root cause:` paragraph; a lesson when it can repeat |
-| Review and security | Code reviewer (Seraph), `review` work; Security engineer (The Keymaker), `security` work, for auth, data, money, files, or infrastructure | Before the PR is ready | Findings, and the approval (a review step's Check ✓) | The review step's report |
-| Release | Release engineer (Link); `release` work, `delivery` skill | The local suite is green | The PR, the tag, the release notes | The PR and `CHANGELOG.md` |
+| Size | When | What it gets |
+| --- | --- | --- |
+| Fix | One cause, one place, no contract changes | A failing test, the fix, the check. No plan, no document, no member |
+| Feature | New behavior inside an existing design | A short spec with criteria, the contract if one changes, tests first, build, review |
+| Product | A new system or module, several contracts, or a change of architecture | Every stage below |
 
-- **Debug is not a stage after build only.** Any member whose work fails follows the `root-cause` skill first;
-  after two failed attempts it asks you, and you send the problem to the Senior engineer (Neo).
-- **Each artifact is the next brief's input:** the spec's path goes into the architect's and the QA engineer's
-  briefs, the spike note into the ADR, the criterion ids into the builders' tests.
+Money, permissions, personal data, legal acts, deletion, or a public contract raise the size one step (`--risk money`).
+When the work grows, say so and move up: `dev flow size product --why "…"`.
+
+A step's stage comes from its kind of work, or from its own tag (`[frame]`, `[decide]`, `[direction]`, `[detail]`,
+`[align]`, `[gate]`, `[skeleton]`), beside the kind when both matter (`tables=20m [detail] [database]`).
+`dev flow` shows the stage and what the gate still misses.
+
+| Stage | Who | Hands over | Its check |
+| --- | --- | --- | --- |
+| 1 Frame | Business analyst (The Oracle), Product owner (Councillor Hamann) | The goal and what is out, in the developer's words; at most four questions, asked together, recommended option first | Its step is done |
+| 2 Research | Technical researcher (Roland) | Notes with sources, dates, and each claim proven, read, or assumed. Start what is needed whatever the answers are | Its step is done |
+| 3 Decide | Tech lead (Morpheus) | The decisions document, the last word: `dev plan new --kind decisions`, then `dev flow decisions <file>` | `dev flow check` |
+| 4 Architecture | Software architect (The Architect) | Forces with numbers, options, boundaries, contracts, threats: `--kind architecture`; risky parts proven in a scratch folder | `dev flow check` |
+| 5 Direction | UX designer (Sati) | For anything a person looks at: three directions on the same real pages. The developer chooses | A decision of class `show` |
+| 6 Detail | The Responsible member of each kind, in parallel once stage 4 is stable | Data, API, screens, tests, security, operation; each difference between documents goes to the list (`--kind differences`) | Its steps are done |
+| 7 Align | One member who reads everything | Every difference settled, and each rule traced to a module, a contract, a screen, and a test (`--kind alignment`) | `dev flow check` |
+| 8 Gate | A reviewer who wrote none of it, as the person who must build it (`--kind gate`) | Every question settled | devkit opens the gate |
+| 9 Skeleton | Senior engineer (Neo) | The thinnest path through the whole system, installed the way production is | Its step is done |
+| 10 Slices | The Responsible member of each step | Something a person can use from start to finish, tests first | `dev test red`, `dev test prove`, review |
+| 11 Release | Release engineer (Link) | The published thing, downloaded and tried | `delivery` skill |
+
+- **The gate.** In a product run, a step that builds product code waits until each stage before it is done and a review
+  tagged `[gate]` passed, by a member who wrote none of the design, with nothing open in the documents beside the
+  decisions. The tech lead cannot close it. `dev progress begin <step> --why "…"` starts one step before it, recorded.
+  A trial in a scratch folder that is thrown away is research.
+- **A feature** needs stages 1, 4 when a contract changes, and 10. **Debug is no stage:** any member whose work fails
+  follows the `root-cause` skill; after two failed attempts it asks you, and you send it to the Senior engineer (Neo).
+- **Each artifact is the next brief's input,** by path. Briefs name the decisions document by themselves. Give each fact
+  in a brief its source, and keep a value several lanes use in the decisions document's shared values.
+- **When the developer changes the ground,** in this order: write it in the decisions document, stop the work it wastes,
+  `dev flow change "<how you understood it>"` (one correction to every working lane), and tell the developer that
+  sentence.
+- **Order.** When requests pile up, say "now" or "after the gate" for each, with the reason. Run no detailed design on an
+  architecture that still moves, and say when another round of review is no longer worth it.
+- **Say the state it is in:** designed, tried in a scratch folder, coded, tested, or released. Never let one sound like
+  another.
 
 ## 4. Plan, assign, launch
 
@@ -319,8 +345,21 @@ external effects such as a push, a release, deleting data, spending, publishing,
 
 | Mode | A decision point |
 | --- | --- |
-| **auto** (default) | the recommended option is recorded as automatic at once, and the work goes on |
+| **auto** (default) | it depends on the decision's class (below): `take` and `tell` are recorded as automatic at once, `show` and `mine` wait |
 | **guided** | waits for the developer: the asking member's step is blocked until you record the answer |
+
+Class each decision by three questions: can it be undone cheaply, who carries the consequence, and does the answer
+change what gets built? A feature or product run refuses one without `--class`:
+
+| Class | When | In auto |
+| --- | --- | --- |
+| `take` | Technical and cheap to undo. Most of them | Taken and recorded |
+| `tell` | It changes cost, behavior, or scope the developer will notice | Taken, and one line in the next update |
+| `show` | Taste, names, visual direction, price | Real options with a recommendation; go on only with work that does not depend on it |
+| `mine` | Spending, publishing, contacting people, accounts and credentials, deleting data they did not name, legal risk | Only the developer |
+
+A topic the developer closed is never asked again, in any session: `dev flow topic close "<topic>" --words "<its names, in
+each language>" --said "<their words>"`; `dev crew ask` then refuses it. Reopen it only when they bring it up.
 
 A decision that approves steps (`--approves`) waits for the developer in either mode, as in guided: only the
 developer's answer approves a step. The status block's **You** line holds only what the developer alone can do: an
@@ -337,7 +376,7 @@ permission: agents act with the permissions of their own settings, and devkit's 
 ```bash
 dev crew mode                                          # effective mode and origin
 dev crew mode inherit                                  # follow saved work.mode on each operation
-dev crew ask --decision "Skip empty lines or reject the file?" --options "A: skip | B: reject" --recommend A
+dev crew ask --decision "Skip empty lines or reject the file?" --options "A: skip | B: reject" --recommend A --class take
 dev crew decisions                                      # pending and decided, with who decided
 dev crew decide D1 "B: reject"                          # the tech lead records the answer of the developer
 ```
@@ -432,6 +471,7 @@ them).
    end while a step is unverified or an approval is owed.
 4. **Check the work, don't trust the report:** read the diff (`git diff --stat`, then the files that matter), run the
    affected tests yourself (`dev test`), and spot-check a cited `file:line`.
+   Look at a deliverable as the developer will see it: real size, every page, each language, the device it is for.
 5. **Integrate** in your own lane. Run the full suite once at the end (`dev ci --run`), not after each member.
    `dev progress done` is refused while a member owns a running step: wait for its report, or skip the step on
    purpose with `dev progress skip "<step>" --why "…"`.

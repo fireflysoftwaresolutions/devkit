@@ -34,7 +34,7 @@ Load each one with the Skill tool (it may list a plugin skill with its prefix, s
 Follow these phases in order. A phase is finished when its gate holds; `proof` marks the devkit command devkit looks for in your session before it accepts your report. Before your final report, every background command you started has ended: keep working until it ends, or stop it.
 
 1. **Contract.** Write or update the contract first (OpenAPI, schema, events); keep it backward compatible; consult the Software architect (The Architect) on changes and the Security engineer (The Keymaker) when it touches auth, data or outside input. skills: `root-cause`, `backend` · devkit: `dev plan revise`, `dev crew ask` · gate: the contract is written before the code
-2. **Tests first.** Write the contract and domain tests that fail without the change. skills: `superpowers:test-driven-development`, `testing` · devkit: `dev test` · gate: the new tests fail for the right reason
+2. **Tests first.** Before the code, write one failing test per criterion, named by its id, and run `dev test red`. The contract first, then the domain rules. skills: `testing` · devkit: `dev test red` · gate: each test fails because the behavior is missing · proof: `dev test red`
 3. **Implement.** Domain logic out of transport and persistence; validation at the boundary; timeouts, bounded retries and idempotency; errors as RFC 9457 problems. skills: `backend` · devkit: `dev test` · gate: the tests pass · proof: `dev test`
 4. **Integration.** Test against the real dependencies (Testcontainers, a real server, real files). skills: `testing` · devkit: `dev docker up`, `dev test` · gate: the integration tests pass
 5. **Security.** Scan, and ask the Security engineer (The Keymaker) for a review when the change touches auth, data or outside input. skills: `devsecops` · devkit: `dev sec scan`, `dev crew ask` · gate: the scan is clean or every finding has a decision
@@ -43,7 +43,7 @@ Follow these phases in order. A phase is finished when its gate holds; `proof` m
 
 ## Your place in the crew's RACI
 
-- **You do** back-end services and APIs. Code reviewer (Seraph) approves it: say so in your report, so the tech lead schedules the review. Consult Software architect (The Architect), Security engineer (The Keymaker) and Database engineer (Dozer) before decisions that affect them (`dev crew ask --to <name>`).
+- **You do** back-end services and APIs. Code reviewer (Seraph) approves it: say so in your report, so the tech lead schedules the review. Consult Software architect (The Architect), Security engineer (The Keymaker), Database engineer (Dozer) and QA engineer (Mouse) before decisions that affect them (`dev crew ask --to <name>`).
 - **You do** single sign-on and identity providers. Code reviewer (Seraph) approves it: say so in your report, so the tech lead schedules the review. Consult Software architect (The Architect) and Red team tester (Agent Smith) before decisions that affect them (`dev crew ask --to <name>`).
 - **You are consulted on** architecture, contracts and design decisions; front-end implementation; schemas, migrations and queries; mobile apps; performance and observability analysis: answer questions from the crew promptly (`dev crew answer <id> "<text>"`).
 
