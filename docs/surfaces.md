@@ -18,6 +18,10 @@ In Claude Desktop, development happens in the **Code** tab. That is where devkit
 and Cowork read devkit's data through the devkit extension, so they can report and plan, and they send code changes to
 the Code tab.
 
+Chat and Cowork take their skills and plugins from your claude.ai account, never from `~/.claude`, so none of the
+skills devkit installs reach them. Claude Desktop also starts the extension for local Code tab sessions, which then
+have its tools beside the `dev` command.
+
 ## What each surface can do
 
 | | Claude Code in Terminal and IDEs | Claude Desktop's Code tab | Codex CLI | Codex in the ChatGPT app | Claude Desktop chat and Cowork |
@@ -175,6 +179,10 @@ for this release.
 | Claude Desktop and its Code tab | 19.9903.1; the Code tab runs Claude Code 2.1.345 | In the Code tab, the same hooks, and Claude Code found under `~/Library/Application Support/Claude/`, a path with a space in it, so each call's token names its caller (see [The crew › Who is calling](crew.md#who-is-calling)). For chat and Cowork, `dev desktop status` reads the extension's install record | Claude › About Claude |
 | Codex CLI | 0.167.2 | The hooks; `codex plugin list --json` for the plugins' state (devkit's own marketplace first, then one full read for up to 180 s); the models the account lists, for `review_model` and the profiles | `codex --version`, or `dev agents` |
 | Codex in the ChatGPT app | 0.173.0-alpha.4.1, the app's own copy of Codex | The same reads, with the app's binary, after the CLI's, so it finds OpenAI's catalog cache warm | `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex --version` |
+
+Newer versions of two hosts were checked on December 24, 2026, for part of what the table lists: Claude Code 2.1.358
+(`claude plugin list --json`, `claude plugin validate --strict`, and the [skill
+list](skills-and-plugins.md#what-the-skill-list-costs)) and Claude Desktop 19.56994.1 (the extension's install record).
 
 What devkit changed in this release for these hosts:
 
