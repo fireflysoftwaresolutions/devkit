@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="696" viewBox="0 0 1080 696" role="img" aria-labelledby="dk-title dk-desc">
+<title id="dk-title">A session starts</title>
+<desc id="dk-desc">The agent runs the SessionStart hook. The hook registers the session in the state folder, starts a settings repair and a handoff sync in the background, reads the project's note, tasks, and lessons from the handoff clone, and returns the context to the agent and a short welcome to the developer. The background sync fetches the other Macs' changes later, so the context is what the clone held at that moment.</desc>
+<rect width="1080" height="696" fill="#F3F1EB"/>
+<g font-family="Manrope, 'Manrope Variable', system-ui, -apple-system, 'Segoe UI', Arial, sans-serif">
+<circle cx="68" cy="74" r="4" fill="#FFB34A"/>
+<text x="80" y="78.5" font-size="12" font-weight="600" fill="#62645B" letter-spacing="0.48">A SESSION STARTS</text>
+<g transform="translate(156.0,104.0)">
+<line x1="0.0" y1="80.0" x2="0.0" y2="576.0" stroke="#D8D4CA" stroke-width="1.5" stroke-dasharray="4 4"/>
+<line x1="200.0" y1="80.0" x2="200.0" y2="576.0" stroke="#D8D4CA" stroke-width="1.5" stroke-dasharray="4 4"/>
+<line x1="376.0" y1="80.0" x2="376.0" y2="576.0" stroke="#D8D4CA" stroke-width="1.5" stroke-dasharray="4 4"/>
+<line x1="576.0" y1="80.0" x2="576.0" y2="576.0" stroke="#D8D4CA" stroke-width="1.5" stroke-dasharray="4 4"/>
+<line x1="784.0" y1="80.0" x2="784.0" y2="576.0" stroke="#D8D4CA" stroke-width="1.5" stroke-dasharray="4 4"/>
+<line x1="-92.0" y1="464.0" x2="860.0" y2="464.0" stroke="#D8D4CA" stroke-width="1"/>
+<path d="M0.0,136.0 L190.5,136.0" fill="none" stroke="#9D671F" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="200.0,136.0 190.0,141.0 190.0,131.0" fill="#9D671F"/>
+<rect x="53.5" y="106.0" width="93.1" height="22.0" rx="9" fill="#F3F1EB"/>
+<text x="100.0" y="121.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">SessionStart</text>
+<path d="M200.0,192.0 L368.5,192.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="376.0,192.0 368.0,196.0 368.0,188.0" fill="#62645B"/>
+<rect x="257.3" y="162.0" width="61.4" height="22.0" rx="9" fill="#F3F1EB"/>
+<text x="288.0" y="177.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">register</text>
+<path d="M200.0,248.0 L568.5,248.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-dasharray="6 5" stroke-linecap="butt"/><polygon points="576.0,248.0 568.0,252.0 568.0,244.0" fill="#62645B"/>
+<rect x="330.1" y="218.0" width="115.8" height="22.0" rx="9" fill="#F3F1EB"/>
+<text x="388.0" y="233.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">start, do not wait</text>
+<path d="M200.0,304.0 L776.5,304.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="784.0,304.0 776.0,308.0 776.0,300.0" fill="#62645B"/>
+<rect x="436.7" y="274.0" width="110.6" height="22.0" rx="9" fill="#F3F1EB"/>
+<text x="492.0" y="289.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">read the project</text>
+<path d="M200.0,360.0 L368.5,360.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="376.0,360.0 368.0,364.0 368.0,356.0" fill="#62645B"/>
+<rect x="243.3" y="330.0" width="89.4" height="22.0" rx="9" fill="#F3F1EB"/>
+<text x="288.0" y="345.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">read the run</text>
+<path d="M200.0,416.0 L0.0,416.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-dasharray="6 5" stroke-linecap="butt"/><polyline points="8.0,412.0 0.0,416.0 8.0,420.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="39.5" y="386.0" width="121.0" height="22.0" rx="9" fill="#F3F1EB"/>
+<text x="100.0" y="401.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">context, welcome</text>
+<rect x="-92.0" y="453.0" width="145.0" height="22.0" rx="11" fill="#EAE7DF"/>
+<text x="-82.0" y="468.5" font-size="12" font-weight="600" fill="#62645B" text-anchor="start" letter-spacing="0.48">LATER, DETACHED</text>
+<path d="M576.0,528.0 L776.5,528.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-dasharray="6 5" stroke-linecap="butt"/><polygon points="784.0,528.0 776.0,532.0 776.0,524.0" fill="#62645B"/>
+<rect x="617.2" y="498.0" width="125.6" height="22.0" rx="9" fill="#F3F1EB"/>
+<text x="680.0" y="513.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">commit, pull, push</text>
+<rect x="-92.0" y="0.0" width="184.0" height="80.0" rx="6.0" fill="#E6E8E6" stroke="#8D9391" stroke-width="1.5"/>
+<text x="0.0" y="34.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Agent</text>
+<text x="0.0" y="56.0" font-size="13" font-weight="400" fill="#596060" text-anchor="middle">Claude Code or Codex</text>
+<rect x="132.0" y="0.0" width="136.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="200.0" y="34.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Hook</text>
+<text x="200.0" y="56.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">session-start</text>
+<rect x="308.0" y="0.0" width="136.0" height="80.0" rx="6.0" fill="#D8DCDA" stroke="#6B8795" stroke-width="1.5"/>
+<text x="376.0" y="34.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">State folder</text>
+<text x="376.0" y="56.0" font-size="13" font-weight="400" fill="#39464B" text-anchor="middle">this Mac</text>
+<rect x="488.0" y="0.0" width="176.0" height="80.0" rx="6.0" fill="#DBDBCF" stroke="#7A8460" stroke-width="1.5"/>
+<text x="576.0" y="34.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Background dev</text>
+<text x="576.0" y="56.0" font-size="13" font-weight="400" fill="#4A5040" text-anchor="middle">repair, sync</text>
+<rect x="708.0" y="0.0" width="152.0" height="80.0" rx="6.0" fill="#D8DCDA" stroke="#6B8795" stroke-width="1.5"/>
+<text x="784.0" y="34.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Handoff clone</text>
+<text x="784.0" y="56.0" font-size="13" font-weight="400" fill="#39464B" text-anchor="middle">notes, tasks</text>
+</g>
+</g>
+</svg>

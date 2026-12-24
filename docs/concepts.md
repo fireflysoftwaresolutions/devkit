@@ -12,9 +12,11 @@ knows about your work lives in git (your repositories and the private handoff re
 each Mac.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/architecture-dark.svg">
-  <img src="images/diagrams/architecture-light.svg" alt="How devkit fits together: the devkit repo installs rules, the devkit plugin, and hooks into Claude Code (CLI and Desktop) and Codex (CLI and the ChatGPT app); the agents work in your repositories and exchange context, session records, tasks, and lessons with the private handoff repo, which a sync after every delivery event and the scheduled launchd jobs keep current; repositories and the handoff repo are pushed to GitHub, and the dashboard and overview read the handoff repo." width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/architecture-containers-dark.svg">
+  <img src="images/diagrams/architecture-containers-light.svg" alt="Containers of devkit on one Mac: the agents call the hooks, the developer runs the dev command, and Claude Desktop's chat calls the MCP server; these, the plugin and rules, the launchd jobs, and the dashboard come from one pinned copy, which keeps this Mac's state in the state folder, shares work through the handoff repository, and reads its settings from the configuration." width="100%">
 </picture>
+
+[Architecture](architecture.md) goes further: how the code is grouped, what each part may never do, and why.
 
 | Part | What it does | Where it lives | More |
 | --- | --- | --- | --- |

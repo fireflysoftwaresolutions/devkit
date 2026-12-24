@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1184" height="640" viewBox="0 0 1184 640" role="img" aria-labelledby="dk-title dk-desc">
+<title id="dk-title">devkit · system context</title>
+<desc id="dk-desc">devkit and what surrounds it. The developer asks an agent for work and runs dev in a terminal. Claude Code, Codex, and Claude Desktop's chat call devkit through hooks, commands, and tools. devkit pushes branches, opens pull requests, and reads CI on the git hosts, and keeps the state of the work in the handoff repository, a private git repository that the other Macs share. A teammate reviews the pull requests on the git host.</desc>
+<rect width="1184" height="640" fill="#10110F"/>
+<g font-family="Manrope, 'Manrope Variable', system-ui, -apple-system, 'Segoe UI', Arial, sans-serif">
+<circle cx="68" cy="74" r="4" fill="#FFB34A"/>
+<text x="80" y="78.5" font-size="12" font-weight="600" fill="#BFB8AB" letter-spacing="0.48">DEVKIT · SYSTEM CONTEXT</text>
+<g transform="translate(104.0,168.0)">
+<rect x="-40.0" y="-64.0" width="288.0" height="472.0" rx="12" fill="#1A1B17" stroke="#2E302A" stroke-width="1" stroke-dasharray="6 4"/>
+<text x="-24.0" y="-40.0" font-size="12" font-weight="600" fill="#BFB8AB" text-anchor="start" letter-spacing="0.48">AGENTS</text>
+<path d="M468.0,40.0 L231.5,40.0" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="224.0,40.0 232.0,36.0 232.0,44.0" fill="#BFB8AB"/>
+<rect x="298.0" y="28.0" width="96.0" height="24.0" rx="11.0" fill="#10110F"/>
+<text x="346.0" y="44.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">asks for work</text>
+<path d="M536.0,96.0 L536.0,144.5" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="536.0,152.0 532.0,144.0 540.0,144.0" fill="#BFB8AB"/>
+<rect x="501.9" y="112.0" width="68.1" height="24.0" rx="11.0" fill="#10110F"/>
+<text x="536.0" y="128.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">runs dev</text>
+<path d="M248.0,192.0 L408.5,192.0" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="416.0,192.0 408.0,196.0 408.0,188.0" fill="#BFB8AB"/>
+<rect x="273.0" y="180.0" width="118.0" height="24.0" rx="11.0" fill="#10110F"/>
+<text x="332.0" y="196.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">hooks, dev, tools</text>
+<path d="M656.0,192.0 L768.5,192.0" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="776.0,192.0 768.0,196.0 768.0,188.0" fill="#BFB8AB"/>
+<rect x="666.1" y="180.0" width="99.8" height="24.0" rx="11.0" fill="#10110F"/>
+<text x="716.0" y="196.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">push, PRs, CI</text>
+<path d="M536.0,232.0 L536.0,292.5" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="536.0,300.0 532.0,292.0 540.0,292.0" fill="#BFB8AB"/>
+<rect x="478.1" y="254.0" width="115.8" height="24.0" rx="11.0" fill="#10110F"/>
+<text x="536.0" y="270.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">reads and writes</text>
+<path d="M896.0,96.0 L896.0,136.5" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="896.0,144.0 892.0,136.0 900.0,136.0" fill="#BFB8AB"/>
+<rect x="850.3" y="108.0" width="91.4" height="24.0" rx="11.0" fill="#10110F"/>
+<text x="896.0" y="124.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">reviews PRs</text>
+<path d="M768.5,344.0 L663.5,344.0" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="656.0,344.0 664.0,340.0 664.0,348.0" fill="#BFB8AB"/><polygon points="776.0,344.0 768.0,348.0 768.0,340.0" fill="#BFB8AB"/>
+<rect x="694.1" y="332.0" width="43.9" height="24.0" rx="11.0" fill="#10110F"/>
+<text x="716.0" y="348.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">sync</text>
+<rect x="-16.0" y="-8.0" width="240.0" height="96.0" rx="6.0" fill="#222726" stroke="#7C8583" stroke-width="1.5"/>
+<text x="104.0" y="25.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Claude Code</text>
+<text x="104.0" y="47.0" font-size="13" font-weight="400" fill="#A7AEAC" text-anchor="middle">[External system] · terminal,</text>
+<text x="104.0" y="65.0" font-size="13" font-weight="400" fill="#A7AEAC" text-anchor="middle">desktop, IDE</text>
+<rect x="-16.0" y="144.0" width="240.0" height="96.0" rx="6.0" fill="#222726" stroke="#7C8583" stroke-width="1.5"/>
+<text x="104.0" y="177.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Codex</text>
+<text x="104.0" y="199.0" font-size="13" font-weight="400" fill="#A7AEAC" text-anchor="middle">[External system] · CLI, IDE,</text>
+<text x="104.0" y="217.0" font-size="13" font-weight="400" fill="#A7AEAC" text-anchor="middle">ChatGPT app</text>
+<rect x="-16.0" y="304.0" width="240.0" height="80.0" rx="6.0" fill="#222726" stroke="#7C8583" stroke-width="1.5"/>
+<text x="104.0" y="338.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Claude Desktop chat</text>
+<text x="104.0" y="360.0" font-size="13" font-weight="400" fill="#A7AEAC" text-anchor="middle">[External system] · and Cowork</text>
+<circle cx="536.0" cy="-4.0" r="9" fill="#1F201C" stroke="#BFB8AB" stroke-width="1.5"/><path d="M519.0,24.0 Q519.0,8.0 536.0,8.0 Q553.0,8.0 553.0,24.0 Z" fill="#1F201C" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="536.0" y="51.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Developer</text>
+<text x="536.0" y="73.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">[Person]</text>
+<rect x="416.0" y="152.0" width="240.0" height="80.0" rx="6.0" fill="#FFB34A" stroke="#FFB34A" stroke-width="2"/>
+<text x="536.0" y="186.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">devkit</text>
+<text x="536.0" y="208.0" font-size="13" font-weight="400" fill="#272820" text-anchor="middle">[Software system] · on this Mac</text>
+<path d="M416.0,308.0 A120.0,8 0 0 1 656.0,308.0 L656.0,380.0 A120.0,8 0 0 1 416.0,380.0 Z" fill="#293235" stroke="#8EA3AB" stroke-width="1.5"/><path d="M416.0,308.0 A120.0,8 0 0 0 656.0,308.0" fill="none" stroke="#8EA3AB" stroke-width="1.5"/>
+<text x="536.0" y="346.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Handoff repository</text>
+<text x="536.0" y="368.0" font-size="13" font-weight="400" fill="#A4B4B9" text-anchor="middle">[Database: private git]</text>
+<circle cx="896.0" cy="-4.0" r="9" fill="#1F201C" stroke="#BFB8AB" stroke-width="1.5"/><path d="M879.0,24.0 Q879.0,8.0 896.0,8.0 Q913.0,8.0 913.0,24.0 Z" fill="#1F201C" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="896.0" y="51.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Teammate</text>
+<text x="896.0" y="73.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">[Person]</text>
+<rect x="776.0" y="144.0" width="240.0" height="96.0" rx="6.0" fill="#222726" stroke="#7C8583" stroke-width="1.5"/>
+<text x="896.0" y="177.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Git hosts and CI</text>
+<text x="896.0" y="199.0" font-size="13" font-weight="400" fill="#A7AEAC" text-anchor="middle">[External system] · code, PRs,</text>
+<text x="896.0" y="217.0" font-size="13" font-weight="400" fill="#A7AEAC" text-anchor="middle">pipelines</text>
+<rect x="776.0" y="296.0" width="240.0" height="96.0" rx="6.0" fill="#222726" stroke="#7C8583" stroke-width="1.5"/>
+<text x="896.0" y="329.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Other Macs</text>
+<text x="896.0" y="351.0" font-size="13" font-weight="400" fill="#A7AEAC" text-anchor="middle">[External system] · yours and the</text>
+<text x="896.0" y="369.0" font-size="13" font-weight="400" fill="#A7AEAC" text-anchor="middle">team's</text>
+</g>
+</g>
+</svg>

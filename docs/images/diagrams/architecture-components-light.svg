@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1152" height="952" viewBox="0 0 1152 952" role="img" aria-labelledby="dk-title dk-desc">
+<title id="dk-title">devkit · components of dev and its hooks</title>
+<desc id="dk-desc">The modules of lib/devkit in fourteen groups. The entry points, which are the command line, the hooks, and the MCP server, call twelve groups of features. Among them, crew and progress asks identity who is calling, delivery asks security to scan for secrets, and lessons are stored as handoff records. Every group stands on the foundation, which holds the paths, the configuration, and the locked, atomic writes.</desc>
+<rect width="1152" height="952" fill="#F3F1EB"/>
+<g font-family="Manrope, 'Manrope Variable', system-ui, -apple-system, 'Segoe UI', Arial, sans-serif">
+<circle cx="68" cy="74" r="4" fill="#FFB34A"/>
+<text x="80" y="78.5" font-size="12" font-weight="600" fill="#62645B" letter-spacing="0.48">DEVKIT · COMPONENTS OF DEV AND ITS HOOKS</text>
+<g transform="translate(96.0,176.0)">
+<rect x="-32.0" y="80.0" width="1024.0" height="496.0" rx="12" fill="#EAE7DF" stroke="#D8D4CA" stroke-width="1" stroke-dasharray="6 4"/>
+<text x="-16.0" y="104.0" font-size="12" font-weight="600" fill="#62645B" text-anchor="start" letter-spacing="0.48">FEATURES</text>
+<path d="M480.0,8.0 L480.0,72.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="480.0,80.0 476.0,72.0 484.0,72.0" fill="#62645B"/>
+<rect x="461.8" y="32.0" width="36.4" height="24.0" rx="11.0" fill="#F3F1EB"/>
+<text x="480.0" y="48.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">call</text>
+<path d="M364.0,168.0 L235.5,168.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="228.0,168.0 236.0,164.0 236.0,172.0" fill="#62645B"/>
+<rect x="256.3" y="156.0" width="79.5" height="24.0" rx="11.0" fill="#EAE7DF"/>
+<text x="296.0" y="172.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">who calls?</text>
+<path d="M596.0,168.0 L732.5,168.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="740.0,168.0 732.0,172.0 732.0,164.0" fill="#62645B"/>
+<rect x="629.1" y="156.0" width="77.9" height="24.0" rx="11.0" fill="#EAE7DF"/>
+<text x="668.0" y="172.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">messages</text>
+<path d="M596.0,280.0 L732.5,280.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="740.0,280.0 732.0,284.0 732.0,276.0" fill="#62645B"/>
+<rect x="625.3" y="268.0" width="85.4" height="24.0" rx="11.0" fill="#EAE7DF"/>
+<text x="668.0" y="284.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">secret scan</text>
+<path d="M228.0,392.0 L356.5,392.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="364.0,392.0 356.0,396.0 356.0,388.0" fill="#62645B"/>
+<rect x="265.4" y="380.0" width="61.3" height="24.0" rx="11.0" fill="#EAE7DF"/>
+<text x="296.0" y="396.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">records</text>
+<path d="M740.0,392.0 L603.5,392.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="596.0,392.0 604.0,388.0 604.0,396.0" fill="#62645B"/>
+<rect x="646.4" y="380.0" width="43.2" height="24.0" rx="11.0" fill="#EAE7DF"/>
+<text x="668.0" y="396.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">read</text>
+<path d="M596.0,504.0 L732.5,504.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="740.0,504.0 732.0,508.0 732.0,500.0" fill="#62645B"/>
+<rect x="624.8" y="492.0" width="86.3" height="24.0" rx="11.0" fill="#EAE7DF"/>
+<text x="668.0" y="508.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">installs jobs</text>
+<path d="M480.0,576.0 L480.0,624.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="480.0,632.0 476.0,624.0 484.0,624.0" fill="#62645B"/>
+<rect x="385.1" y="592.0" width="189.8" height="24.0" rx="11.0" fill="#F3F1EB"/>
+<text x="480.0" y="608.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">paths, settings, locked writes</text>
+<rect x="364.0" y="-72.0" width="232.0" height="80.0" rx="6.0" fill="#FFB34A" stroke="#F0A33C" stroke-width="2"/>
+<text x="480.0" y="-38.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Entry points</text>
+<text x="480.0" y="-16.0" font-size="13" font-weight="400" fill="#272820" text-anchor="middle">cli · hooks · mcp</text>
+<rect x="-4.0" y="128.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="112.0" y="162.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Identity and shell</text>
+<text x="112.0" y="184.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">identity · shellparse</text>
+<rect x="364.0" y="128.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="480.0" y="162.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Crew and progress</text>
+<text x="480.0" y="184.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">progress · crew · gates</text>
+<rect x="740.0" y="128.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="856.0" y="162.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Sessions and turns</text>
+<text x="856.0" y="184.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">canary · watch · peers</text>
+<rect x="-4.0" y="240.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="112.0" y="274.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Tests</text>
+<text x="112.0" y="296.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">testx · testaudit</text>
+<rect x="364.0" y="240.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="480.0" y="274.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Delivery and CI</text>
+<text x="480.0" y="296.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">gitx · ciwatch</text>
+<rect x="740.0" y="240.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="856.0" y="274.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Security and audit</text>
+<text x="856.0" y="296.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">security · audit</text>
+<rect x="-4.0" y="352.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="112.0" y="386.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Lessons and bugs</text>
+<text x="112.0" y="408.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">lessons · bugs</text>
+<rect x="364.0" y="352.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="480.0" y="386.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Handoff and work items</text>
+<text x="480.0" y="408.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">registry · work · plans</text>
+<rect x="740.0" y="352.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="856.0" y="386.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Views and reports</text>
+<text x="856.0" y="408.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">dashboard · report</text>
+<rect x="-4.0" y="464.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="112.0" y="498.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Docs and visual checks</text>
+<text x="112.0" y="520.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">docs · diagram · visual</text>
+<rect x="364.0" y="464.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="480.0" y="498.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Setup and extensions</text>
+<text x="480.0" y="520.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">setup · ext · policy</text>
+<rect x="740.0" y="464.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="856.0" y="498.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Jobs, files, and disk</text>
+<text x="856.0" y="520.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">jobs · fs · gc</text>
+<rect x="364.0" y="632.0" width="232.0" height="80.0" rx="6.0" fill="#D8DCDA" stroke="#6B8795" stroke-width="1.5"/>
+<text x="480.0" y="666.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Foundation</text>
+<text x="480.0" y="688.0" font-size="13" font-weight="400" fill="#39464B" text-anchor="middle">core · state · configschema</text>
+</g>
+</g>
+</svg>

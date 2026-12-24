@@ -245,12 +245,13 @@ held for private handling; uncertainty never falls back to public posting. Votes
 ## How it fits together
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/diagrams/architecture-dark.svg">
-  <img src="docs/images/diagrams/architecture-light.svg" alt="How devkit fits together: the devkit repo installs rules, the devkit plugin, and hooks into Claude Code (CLI and Desktop) and Codex (CLI and the ChatGPT app); the agents work in your repositories and exchange context, session records, tasks, and lessons with the private handoff repo, which a sync after every delivery event and the scheduled launchd jobs keep current; repositories and the handoff repo are pushed to GitHub, and the dashboard and overview read the handoff repo." width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/diagrams/architecture-context-dark.svg">
+  <img src="docs/images/diagrams/architecture-context-light.svg" alt="System context of devkit: the developer asks an agent for work and runs dev in a terminal; Claude Code, Codex, and Claude Desktop's chat call devkit through hooks, commands, and tools; devkit pushes, opens pull requests, and reads CI on the git hosts, where a teammate reviews; it keeps the state of the work in the handoff repository, a private git repository that the other Macs share." width="100%">
 </picture>
 
 [Concepts › How devkit fits together](docs/concepts.md#how-devkit-fits-together) explains each part, what happens
-in a turn, and which check enforces which rule; [A request from start to release](docs/tutorials/request-to-release.md)
+in a turn, and which check enforces which rule; [Architecture](docs/architecture.md) shows how devkit is built;
+[A request from start to release](docs/tutorials/request-to-release.md)
 follows one change through them.
 
 ## What's inside
@@ -309,6 +310,7 @@ follows one change through them.
 | [Disk and cleanup](docs/disk-and-cleanup.md) | `dev gc` safety rules and automatic cleanup |
 | [Docker](docs/docker.md) | Colima, Compose, Buildx, Testcontainers |
 | [Troubleshooting](docs/troubleshooting.md) | Logs, common problems, pin refusals and rollback, resetting |
+| [Architecture](docs/architecture.md) | How devkit is built: context, containers, and components (C4), four flows, the rules of the design, and the price of each decision |
 | [Developing devkit](docs/development.md) | Code layout, tests, brand assets, release process |
 
 ## Credits and license

@@ -1,0 +1,112 @@
+{
+  "name": "architecture-crew-member",
+  "kind": "sequence",
+  "title": "A crew member works",
+  "desc": "The tech lead assigns a step and launches a member. The hooks record the launch, add the required skills to the brief, open the member's lane, and route its dev calls to that lane while it works. When it stops, the hooks check its report, send it back once when something is missing, then close the lane and leave a notice for the tech lead.",
+  "participants": [
+    {
+      "id": "lead",
+      "label": "Tech lead",
+      "sub": "main session",
+      "family": "steel"
+    },
+    {
+      "id": "member",
+      "label": "Crew member",
+      "sub": "subagent",
+      "family": "steel"
+    },
+    {
+      "id": "hook",
+      "label": "Hooks",
+      "sub": "devkit",
+      "family": "neutral"
+    },
+    {
+      "id": "run",
+      "label": "State folder",
+      "sub": "session, run",
+      "family": "slate"
+    }
+  ],
+  "messages": [
+    {
+      "divider": "Launch"
+    },
+    {
+      "from": "lead",
+      "to": "run",
+      "label": "dev progress assign, with files"
+    },
+    {
+      "from": "lead",
+      "to": "hook",
+      "label": "PreToolUse: launch"
+    },
+    {
+      "from": "hook",
+      "to": "run",
+      "label": "record the launch"
+    },
+    {
+      "from": "hook",
+      "to": "member",
+      "label": "brief with skills"
+    },
+    {
+      "from": "member",
+      "to": "hook",
+      "label": "SubagentStart"
+    },
+    {
+      "from": "hook",
+      "to": "run",
+      "label": "open the lane"
+    },
+    {
+      "divider": "Work"
+    },
+    {
+      "from": "member",
+      "to": "hook",
+      "label": "every tool call"
+    },
+    {
+      "from": "hook",
+      "to": "member",
+      "label": "its lane, advice",
+      "style": "return"
+    },
+    {
+      "from": "member",
+      "to": "run",
+      "label": "dev progress step, with evidence"
+    },
+    {
+      "divider": "Report"
+    },
+    {
+      "from": "member",
+      "to": "hook",
+      "label": "SubagentStop",
+      "style": "primary"
+    },
+    {
+      "from": "hook",
+      "to": "member",
+      "label": "back once, if it fails",
+      "style": "return"
+    },
+    {
+      "from": "hook",
+      "to": "run",
+      "label": "close the lane"
+    },
+    {
+      "from": "run",
+      "to": "lead",
+      "label": "notice, at its next hook",
+      "style": "async"
+    }
+  ]
+}

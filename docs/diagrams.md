@@ -100,7 +100,12 @@ system-font fallback never overflows a box.
 
 | Spec | Shows | Used in |
 | --- | --- | --- |
-| `docs/diagrams/architecture.json` | How devkit fits together | README |
+| `docs/diagrams/architecture-context.json` | devkit and what surrounds it (C4 context) | README, [Architecture](architecture.md) |
+| `docs/diagrams/architecture-containers.json` | What runs and what is stored on one Mac (C4 containers) | [Concepts](concepts.md), [Architecture](architecture.md) |
+| `docs/diagrams/architecture-components.json` | The modules of `lib/devkit` by responsibility (C4 components) | [Architecture](architecture.md) |
+| `docs/diagrams/architecture-session-start.json` | A session starts | [Architecture](architecture.md) |
+| `docs/diagrams/architecture-crew-member.json` | A crew member is launched, works, and reports | [Architecture](architecture.md) |
+| `docs/diagrams/architecture-install.json` | devkit is updated and installed | [Architecture](architecture.md) |
 | `docs/diagrams/lifecycle-map.json` | From plan to operate: the command and skill at each stage | README, [Concepts](concepts.md) |
 | `docs/diagrams/session-lifecycle.json` | A session with devkit, hook by hook | [Concepts](concepts.md) |
 | `docs/diagrams/work-hierarchy.json` | Portfolio, initiatives, projects, and their records | [Concepts](concepts.md), [Initiatives](initiatives.md) |

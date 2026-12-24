@@ -1,0 +1,82 @@
+{
+  "name": "architecture-session-start",
+  "kind": "sequence",
+  "title": "A session starts",
+  "desc": "The agent runs the SessionStart hook. The hook registers the session in the state folder, starts a settings repair and a handoff sync in the background, reads the project's note, tasks, and lessons from the handoff clone, and returns the context to the agent and a short welcome to the developer. The background sync fetches the other Macs' changes later, so the context is what the clone held at that moment.",
+  "participants": [
+    {
+      "id": "agent",
+      "label": "Agent",
+      "sub": "Claude Code or Codex",
+      "family": "steel"
+    },
+    {
+      "id": "hook",
+      "label": "Hook",
+      "sub": "session-start",
+      "family": "neutral"
+    },
+    {
+      "id": "state",
+      "label": "State folder",
+      "sub": "this Mac",
+      "family": "slate"
+    },
+    {
+      "id": "bg",
+      "label": "Background dev",
+      "sub": "repair, sync",
+      "family": "olive"
+    },
+    {
+      "id": "handoff",
+      "label": "Handoff clone",
+      "sub": "notes, tasks",
+      "family": "slate"
+    }
+  ],
+  "messages": [
+    {
+      "from": "agent",
+      "to": "hook",
+      "label": "SessionStart",
+      "style": "primary"
+    },
+    {
+      "from": "hook",
+      "to": "state",
+      "label": "register"
+    },
+    {
+      "from": "hook",
+      "to": "bg",
+      "label": "start, do not wait",
+      "style": "async"
+    },
+    {
+      "from": "hook",
+      "to": "handoff",
+      "label": "read the project"
+    },
+    {
+      "from": "hook",
+      "to": "state",
+      "label": "read the run"
+    },
+    {
+      "from": "hook",
+      "to": "agent",
+      "label": "context, welcome",
+      "style": "return"
+    },
+    {
+      "divider": "Later, detached"
+    },
+    {
+      "from": "bg",
+      "to": "handoff",
+      "label": "commit, pull, push",
+      "style": "async"
+    }
+  ]
+}

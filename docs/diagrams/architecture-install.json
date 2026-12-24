@@ -1,0 +1,91 @@
+{
+  "name": "architecture-install",
+  "kind": "sequence",
+  "title": "devkit is updated and installed",
+  "desc": "dev update moves the checkout to the newest release and runs dev install. The install accepts only a release that the git host confirms, or a commit whose local tests passed. It exports that commit from git into a read-only copy with checksums, and starts again from the copy. The copy makes older copies run its code, and writes the agents' settings, hooks, instructions, and the launchd jobs.",
+  "participants": [
+    {
+      "id": "dev",
+      "label": "Developer",
+      "sub": "in a terminal",
+      "family": "neutral"
+    },
+    {
+      "id": "src",
+      "label": "Checkout",
+      "sub": "devkit repository",
+      "family": "neutral"
+    },
+    {
+      "id": "host",
+      "label": "Git host",
+      "sub": "release tags",
+      "family": "steel"
+    },
+    {
+      "id": "pin",
+      "label": "Pinned copy",
+      "sub": "read-only",
+      "family": "neutral"
+    },
+    {
+      "id": "mac",
+      "label": "This Mac",
+      "sub": "agents, launchd",
+      "family": "steel"
+    }
+  ],
+  "messages": [
+    {
+      "from": "dev",
+      "to": "src",
+      "label": "dev update"
+    },
+    {
+      "from": "src",
+      "to": "host",
+      "label": "newest release?"
+    },
+    {
+      "divider": "dev install"
+    },
+    {
+      "from": "src",
+      "to": "host",
+      "label": "same commit there?"
+    },
+    {
+      "from": "host",
+      "to": "src",
+      "label": "yes: a release",
+      "style": "return"
+    },
+    {
+      "from": "src",
+      "to": "pin",
+      "label": "export from git, checksum",
+      "style": "primary"
+    },
+    {
+      "from": "src",
+      "to": "pin",
+      "label": "start again from the copy"
+    },
+    {
+      "from": "pin",
+      "to": "pin",
+      "label": "retire older copies"
+    },
+    {
+      "from": "pin",
+      "to": "mac",
+      "label": "settings, hooks, jobs"
+    },
+    {
+      "from": "pin",
+      "to": "dev",
+      "label": "run dev doctor, restart sessions",
+      "style": "return"
+    }
+  ]
+}
