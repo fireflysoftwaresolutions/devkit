@@ -799,6 +799,7 @@ def pr_fresh(slug: str, branch: str):
 
 
 SIZES_WAIT = 10.0  # seconds a size measurement waits to be stored; then it is not kept (measured again later)
+SIZE_MAX_AGE = 86400  # the scheduled jobs measure only sizes older than a day: du of every project takes minutes
 
 
 def _store_sizes(measured: dict, prune: bool):
@@ -820,7 +821,8 @@ def _store_sizes(measured: dict, prune: bool):
 
 def sizes(paths, refresh=False, max_age=3600) -> dict:
     """{path: KB} of `paths`, from the cache when its size is younger than `max_age` seconds, else measured (du,
-    which can take minutes: outside the cache's lock)."""
+    which can take minutes: outside the cache's lock). Each size is stored as soon as it is measured, so a run
+    stopped at its time limit keeps what it measured."""
     cache = read_json(STATE / "cache" / "sizes.json", {}) or {}
     now = time.time()
     measured = {}
@@ -829,7 +831,8 @@ def sizes(paths, refresh=False, max_age=3600) -> dict:
         if refresh or not hit or now - hit[1] > max_age:
             kb = core.du_kb(p, exclude="worktrees")
             if kb is not None:
-                measured[p] = [kb, now]
+                measured[p] = [kb, time.time()]
+                _store_sizes({p: measured[p]}, prune=False)
     stored = _store_sizes(measured, prune=True)
     cache = stored if stored is not None else {**cache, **measured}
     return {p: cache.get(p, [None, None])[0] for p in paths}
@@ -938,10 +941,12 @@ def _main_active(main: Path, wts) -> bool:
     return False
 
 
-def build(with_prs=True, refresh_prs=False, with_sizes=False, refresh_sizes=False, pr_max_age=900) -> dict:
+def build(with_prs=True, refresh_prs=False, with_sizes=False, refresh_sizes=False, pr_max_age=900,
+          size_max_age=3600) -> dict:
     """The projects map of this Mac. The repositories are inspected at once, INSPECT_WORKERS at a time, and their
     checkouts on a second pool of as many (a repository waits for its checkouts, never the other way round), in
-    their discover() order. A refresh of the pull requests or the sizes reads every git answer again (GitReads)."""
+    their discover() order. A refresh of the pull requests or the sizes reads every git answer again (GitReads).
+    `size_max_age`: with_sizes measures only the sizes older than this many seconds."""
     core.active_cwds()  # first and alone: the scan sees every process's folder, and the map's own git must not be one
     projects = []
     mains, plain, issues = discover()
@@ -967,7 +972,7 @@ def build(with_prs=True, refresh_prs=False, with_sizes=False, refresh_sizes=Fals
     if with_sizes:
         paths = [p["path"] for p in projects] + [w["path"] for p in projects for w in p["worktrees"]
                                                  if not w.get("missing")]
-        sz = sizes(paths, refresh=refresh_sizes)
+        sz = sizes(paths, refresh=refresh_sizes, max_age=size_max_age)
     else:
         sz = _stored_sizes()
     for p in projects:

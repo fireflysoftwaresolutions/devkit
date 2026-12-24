@@ -7,3 +7,4 @@
 - A Stop or a PostToolUse hook no longer runs into its time limit on a long turn: the check for required skills reads
   each part of the transcript once, matches a repeated command once, and gives up after 4 seconds.
 - A hook that the agent stops at its time limit is reported with how long it ran and where it was, not only by name.
+- A disk-size measurement stopped halfway keeps the sizes it had measured, so the next run does not start from zero.
