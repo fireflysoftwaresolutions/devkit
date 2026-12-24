@@ -786,6 +786,26 @@ def content_digest(path) -> str:
     return "sha256:" + h.hexdigest()
 
 
+def _folder_stamp(path) -> str:
+    """A cheap mark of a folder's state: each file's path, size, dates and inode, nothing read. The change date (ctime)
+    is the system's own, so an edit that puts back the size and the modification date still changes the mark."""
+    root, h = Path(path), hashlib.sha256()
+    for dp, dns, fns in os.walk(root):
+        dns[:] = sorted(d for d in dns if d not in RUNTIME_FILES)
+        for name in sorted(fns) + dns:
+            if name in RUNTIME_FILES:
+                continue
+            p = Path(dp, name)
+            try:
+                s = p.lstat()
+                mark = "dir" if name in dns and not p.is_symlink() else \
+                    f"{s.st_mode} {s.st_size} {s.st_mtime_ns} {s.st_ctime_ns} {s.st_ino}"
+            except OSError as e:
+                mark = type(e).__name__
+            h.update(f"{p.relative_to(root).as_posix()} {mark}\n".encode())
+    return h.hexdigest()
+
+
 def read_lock(path: Path = None) -> dict:
     doc = _read_json(path or lock_file())
     return doc if isinstance(doc, dict) else {}
@@ -1487,17 +1507,47 @@ def report_drift(rows: list, audit=None, seen: Path = None) -> list:
     return new
 
 
+def _remembered_digests(paths: list) -> dict:
+    """{path: content_digest} of drifted folders, for the session start alone: a folder whose stamp (_folder_stamp) is
+    the last one's keeps its last digest, so an unchanged one is not read again. No trust check uses these."""
+    from . import state
+    f = drift_seen_file().with_name("ext-digests.json")
+    last = _read_json(f)
+    last = last if isinstance(last, dict) else {}
+    out, now = {}, {}
+    for p in paths:
+        stamp, was = _folder_stamp(p), last.get(p)
+        known = isinstance(was, list) and len(was) == 2 and was[0] == stamp
+        out[p] = was[1] if known else content_digest(p)
+        now[p] = [stamp, out[p]]
+    if any(last.get(p) != v for p, v in now.items()):
+        try:  # the folders of this start last, so the oldest go first when the list is long
+            state.update(f, lambda doc: dict(list({**{k: v for k, v in doc.items() if k not in now},
+                                                   **now}.items())[-TOLD_MAX:]))
+        except (state.StateBusy, OSError):
+            pass  # read again next time
+    return out
+
+
+TOLD_MAX = 500  # told changes and folder digests kept: rows a session cannot see stay, so the lists need an end
+
+
 def _untold(rows: list, observed: dict) -> set:
     """The drifts, as (id, detail), that no session on this Mac told in full yet; they count as told from now on. A
     drift is another one when what is installed differs at all: its version, commit, command, or any file. How devkit
-    words it does not count. When the list cannot be written, every drift is untold: rather twice than never."""
+    words it does not count. A told drift is forgotten only when its row is read without it, accepted or changed
+    again: a session that does not see the row (another project's, an agent turned off, a record it cannot read)
+    says nothing about it. When the list cannot be written, every drift is untold: rather twice than never."""
     from . import state
     current = {}
+    digests = _remembered_digests([observed[r["id"]]["path"] for r in rows if (observed.get(r["id"]) or {}).get("path")
+                                   and any(d["kind"] in REPORTED for d in r.get("drift") or [])])
+    read = {r["id"] for r in rows if r.get("state") != "missing"}
     for r in rows:
         drifts = [d for d in r.get("drift") or [] if d["kind"] in REPORTED]
         o = observed.get(r["id"]) or {}
         mark = json.dumps([o.get(k) for k in ("version", "sha", "ref", "repo", "url", "command", "spec")]
-                          + [content_digest(o["path"]) if drifts and o.get("path") else ""])
+                          + [digests.get(o.get("path"), "")])
         for d in drifts:
             what = f"{d['from']} → {d['to']}" if d.get("to") else f"{d['kind']}: {d['detail']}"
             key = hashlib.sha256(f"{what}|{mark}".encode()).hexdigest()[:16]
@@ -1505,7 +1555,9 @@ def _untold(rows: list, observed: dict) -> set:
     new = set()
 
     def upd(doc):
-        for k in [k for k in doc if k not in current]:
+        for k in [k for k in doc if k not in current and k.rpartition("|")[0] in read]:
+            doc.pop(k)
+        for k in sorted((k for k in doc if k not in current), key=lambda k: doc[k])[:max(0, len(doc) - TOLD_MAX)]:
             doc.pop(k)
         for k, told in current.items():
             if k not in doc:

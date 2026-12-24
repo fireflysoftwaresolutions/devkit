@@ -5,6 +5,7 @@
 # change in full once. Real files in temporary homes; no process, no network.
 # Run: python3 -m unittest tests.test_ext_updates -v
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -235,6 +236,49 @@ class SessionLineTests(Home):
             with self.subTest(label):
                 self.assertIn(text, self.line())
                 self.assertNotIn(text, self.line())
+
+    def test_a_change_stays_told_through_a_session_that_does_not_see_its_row(self):
+        records = self.h.claude / "plugins/installed_plugins.json"
+        self.marketplace_plugin("stranger@acme", "1.0.0")
+        self.line()
+        kept = records.read_text()
+        for label, text in (("one row gone", json.dumps({"plugins": {
+                k: v for k, v in json.loads(kept)["plugins"].items() if k != "stranger@acme"}})),
+                            ("the record unreadable", "{")):
+            records.write_text(text)
+            self.line()
+            records.write_text(kept)
+            with self.subTest(label):
+                again = self.line()
+                self.assertNotIn("7.0.1", again)
+                self.assertNotIn("stranger", again)
+
+    def test_a_change_that_comes_back_after_it_was_accepted_is_told_again(self):
+        self.line()
+        ext.record_lock("claude", self.h)
+        self.line()
+        self.marketplace_plugin(self.PID, "7.0.0")
+        self.assertIn("7.0.1 → 7.0.0", self.line())
+        ext.record_lock("claude", self.h)
+        self.line()
+        self.marketplace_plugin(self.PID, "7.0.1")
+        self.assertIn("7.0.0 → 7.0.1", self.line())
+
+    def test_an_unchanged_folder_is_not_read_again_at_the_next_session(self):
+        folder = str(self.h.claude / "plugins/cache" / OFFICIAL / "superpowers/7.0.1")
+        self.line()
+        with mock.patch.object(ext, "content_digest", wraps=ext.content_digest) as read:
+            self.assertIn("1 extension still differs", self.line())
+        self.assertNotIn(folder, [str(c.args[0]) for c in read.call_args_list])
+
+    def test_other_files_of_the_same_size_and_date_are_still_told(self):
+        f = self.h.claude / "plugins/cache" / OFFICIAL / "superpowers/7.0.1/hooks/x.py"
+        self.write(f, "good")
+        self.line()
+        was = f.stat()
+        f.write_text("evil")
+        os.utime(f, ns=(was.st_atime_ns, was.st_mtime_ns))
+        self.assertIn("7.0.0 → 7.0.1", self.line())
 
     def test_a_first_session_names_every_change_it_will_only_count_later(self):
         names = [f"stranger-{n}" for n in range(7)]
