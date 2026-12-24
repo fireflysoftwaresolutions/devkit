@@ -1012,7 +1012,7 @@ def brief(agent: str, sid: str, reason: str = "manual", chat: bool = False, now=
             for d in decs[-IDS:]:
                 s = f"decision {d['id']} from {_who(d.get('from_name')) or '?'}"
                 if o["texts"]:
-                    opts = " | ".join(d.get("options") or [])
+                    opts = " | ".join(_cut(x, progress.OPTION_SHORT) for x in d.get("options") or [])
                     s += f" {_quote(d.get('question'), 200)}" + (f" ({opts}" + (
                         f"; recommended {d['recommend']}" if d.get("recommend") else "") + ")" if opts else "")
                 parts.append(s)

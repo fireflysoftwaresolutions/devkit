@@ -1190,6 +1190,7 @@ def _decision_need(d: dict, roster, ref: str = "") -> dict:
     records). The command shows the recommended option, or a placeholder when there is none."""
     m, who = _asker(d.get("from_name"), roster)
     q = (d.get("question") or "").rstrip()
+    q = q if len(q) <= 300 else q[:299].rstrip() + "…"  # dev crew read D<n> has the whole text
     rec = str(d.get("recommend") or "").strip()
     said = f" {m['name'] if m else who} recommends {rec}." if rec else ""
     ref = ref or d.get("id")

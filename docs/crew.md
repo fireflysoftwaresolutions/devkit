@@ -1164,10 +1164,11 @@ How a decision travels:
 
 1. A member reaches a decision point and runs
    `dev crew ask --decision "<question>" --options "A: <one choice> | B: <another>" --recommend A`, with
-   `--approves "<steps>"` when your answer approves finished work. A decision has a question under 300 characters,
-   2 to 4 options, each with its letter, and a recommendation that is one of them. Its options, as devkit offers
-   them (with "(Recommended)"), stay under 300 characters together, so the audit keeps them whole: about 60
-   characters each for four. devkit refuses any other shape and prints the corrected command.
+   `--approves "<steps>"` when your answer approves finished work. A decision has a question of at most 600
+   characters, 2 to 4 options of at most 300 characters each, each with its letter, and a recommendation that is one
+   of them. An option over 80 characters is offered by its start, with the whole text as its description in the
+   question dialog; lists and the audit trail show the start too, and `dev crew read D3` shows the whole decision. Put
+   what tells the options apart first. devkit refuses any other shape and prints the corrected command.
 2. **Auto:** the recommended answer is recorded as automatic at once, and the member continues its assigned work;
    main-only operations still go to the tech lead. An automatic decision never claims you gave the answer, and you
    can replace it later with `dev crew decide`. A decision asked with `--approves` is never automatic: only your

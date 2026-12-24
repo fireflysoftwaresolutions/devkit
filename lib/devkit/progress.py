@@ -4436,7 +4436,10 @@ def _readable_message(ref, from_agent=None, cwd=None):
 def crew_read(ref, *, cursor="", from_agent=None, cwd=None):
     from . import messaging
     _, item, _ = _readable_message(ref, from_agent, cwd)
-    return messaging.read_page(item, cursor=cursor)
+    page = messaging.read_page(item, cursor=cursor)
+    if item.get("question"):  # a decision: its options and reason too, whole, which the lists show in short
+        page.update({k: item[k] for k in ("options", "recommend", "why", "answer") if item.get(k)})
+    return page
 
 
 def crew_ack(ref, *, digest, generation, from_agent=None, cwd=None):
@@ -4844,7 +4847,10 @@ def _classes_text() -> str:
     return "; ".join(f"{k}: {v}" for k, v in CLASSES.items())
 
 
-DECISION_QUESTION_MAX = 300  # characters: one plain question the developer reads at a glance
+DECISION_QUESTION_MAX = 600  # characters: one plain question, with what the developer needs to understand it
+DECISION_OPTION_MAX = 300  # characters of each option, without its letter
+DECISION_SHOWN = 300  # characters of a question in an update or a list; dev crew read D<n> has the whole text
+OPTION_SHORT = 80  # characters of an option in a label and in a list; the whole one stands beside it (_short_option)
 DECISION_WHY_MAX = 600  # characters: the reason shown beside it
 _LETTERED = re.compile(r"([A-Za-z])\s*:\s*(\S.*)")
 
@@ -4854,11 +4860,11 @@ def _cli_quote(text) -> str:
 
 
 def decision_shape(question: str, options="", recommend: str = "", approves: str = "") -> tuple:
-    """`dev crew ask --decision` in the shape the developer can be asked nicely: a question under 300 characters,
-    2 to 4 options, each "<letter>: <what it means>", and a recommendation that is one of them. The labels devkit
-    offers for the options (ask_labels) fit together in an audit record (under audit.VALUE_CUT characters), so
-    `dev audit verify` can rebuild the decision from it. -> (options, the recommended option's letter). Raises
-    StepError with the corrected command when the shape is wrong."""
+    """`dev crew ask --decision` in the shape the developer can be asked nicely: a question of at most
+    DECISION_QUESTION_MAX characters, 2 to 4 options, each "<letter>: <what it means>" in at most
+    DECISION_OPTION_MAX, and a recommendation that is one of them. A long option is offered by a short label with its
+    whole text beside it (ask_calls), and the audit trail keeps the start of each (audit.fit_labels). -> (options,
+    the recommended option's letter). Raises StepError with the corrected command when the shape is wrong."""
     q = " ".join(str(question or "").split())
     opts = [o.strip() for o in (options if isinstance(options, list) else str(options or "").split("|")) if o.strip()]
     rec = (recommend or "").strip()
@@ -4872,7 +4878,7 @@ def decision_shape(question: str, options="", recommend: str = "", approves: str
     letter = _letter(hit) if hit else ""
     problems = []
     if len(q) > DECISION_QUESTION_MAX:
-        problems.append(f"the question has {len(q)} characters: keep it under {DECISION_QUESTION_MAX}, one plain "
+        problems.append(f"the question has {len(q)} characters: keep it to {DECISION_QUESTION_MAX}, one plain "
                         f"question, and put the details in the options or your report")
     if not 2 <= len(opts) <= 4:
         problems.append(f"a decision has 2 to 4 options, it has {len(opts)}"
@@ -4882,20 +4888,15 @@ def decision_shape(question: str, options="", recommend: str = "", approves: str
     if not letter:
         problems.append(f"the recommendation “{rec}” is not one of the options" if rec else
                         "name the option you recommend by its letter")
-    each = None
-    if lettered and letter and 2 <= len(opts) <= 4:
-        from . import audit
-        size = len(" | ".join(ask_labels({"id": "D0", "options": opts, "recommend": letter})))
-        if size >= audit.VALUE_CUT:
-            each = (audit.VALUE_CUT - 1 - (size - sum(len(o) for o in opts))) // len(opts)
-            problems.append(f"as devkit offers them, the options are {size} characters together, and an audit record "
-                            f"keeps {audit.VALUE_CUT} characters of them: keep them to at most {each} characters "
-                            f"each, and put the details in your report")
+    sizes = {_letter(o): len(o.split(":", 1)[1].strip()) for o in fixed}
+    long = {k: n for k, n in sizes.items() if n > DECISION_OPTION_MAX}
+    if long:
+        problems.append(" and ".join(f"option {k} has {n} characters" for k, n in long.items())
+                        + f": keep each option to {DECISION_OPTION_MAX}, and put the details in your report")
     if not problems:
         return opts, letter
     shown = (fixed + [f"{chr(65 + i)}: <another choice>" for i in range(len(fixed), 2)])[:4]
-    if each is not None:
-        shown = [f"{_letter(o)}: <at most {each} characters>" for o in shown]
+    shown = [f"{_letter(o)}: <at most {DECISION_OPTION_MAX} characters>" if _letter(o) in long else o for o in shown]
     cmd = (f"dev crew ask --decision "
            f"{_cli_quote(q if len(q) <= DECISION_QUESTION_MAX else '<the question>')} "
            f"--options {_cli_quote(' | '.join(shown))} --recommend {letter or 'A'}"
@@ -4926,9 +4927,10 @@ def ask_calls(run: dict, ids=None) -> dict:
     """The question tool calls that ask the developer decisions (`ids`, else every pending one, oldest first):
     {"calls": [{"questions": [...]}], "typed": [ids]}. Each question is "D<n> · <question> <who asks, what it
     blocks>" with the header "D<n>" and devkit's labels (ask_labels): the recommended option first, marked
-    "(Recommended)". At most four questions go in one call. A decision without 2 to 4 options goes to `typed`: the
-    tech lead shows it in the final message and records the developer's reply. Raises StepError for an id the run
-    lacks or one already decided by the tech lead or the developer."""
+    "(Recommended)". An option its label cuts has its whole text as the description. At most four questions go in one
+    call. A decision without 2 to 4 options goes to `typed`: the tech lead shows it in the final message and records
+    the developer's reply. Raises StepError for an id the run lacks or one already decided by the tech lead or the
+    developer."""
     if ids:
         picked = []
         for i in ids:
@@ -4950,7 +4952,8 @@ def ask_calls(run: dict, ids=None) -> dict:
             typed.append(d["id"])
             continue
         asked.append({"question": f"{ask_text(d)} {_ask_context(run, d)}", "header": d["id"], "multiSelect": False,
-                      "options": [{"label": label, "description": ""} for label in ask_labels(d)]})
+                      "options": [{"label": label, "description": o if _short_option(o) != o else ""}
+                                  for label, o in zip(ask_labels(d), _offered(d))]})
     calls = [asked[i:i + ASK_PER_CALL] for i in range(0, len(asked), ASK_PER_CALL)]
     return {"calls": [{"questions": c} for c in calls], "typed": typed}
 
@@ -5037,9 +5040,10 @@ def crew_decision(question: str, options=None, recommend: str = "", from_agent: 
         decs.append(d)
         run["decisions"] = decs
         _save(run, touch_session=False)
+    from . import audit
     _audit("crew.decision", d["id"], d["question"][:300], d["state"], project=run.get("project") or "",
            by=d.get("by") or "", answer=d.get("answer") or "", mode=mode, asked_by=d["from_name"],
-           options=d.get("options") or [], labels=" | ".join(ask_labels(d)), session=f"{agent}:{sid}")
+           options=d.get("options") or [], labels=audit.fit_labels(ask_labels(d)), session=f"{agent}:{sid}")
     if d["state"] == "pending":
         _notify_idle(agent, sid, d)
     return d
@@ -5090,7 +5094,7 @@ def crew_decide(decision_id: str, answer: str, cwd: str | None = None, now: floa
             d["answer_ref"] = notice["ref"]
             _ended_asker_notice(run, d["from"], f"the result of their decision {d['id']} ({notice['id']})", now)
         _save(run, touch_session=False)
-    _audit("crew.decided", d["id"], d["answer"][:300], project=run.get("project") or "", by=d["by"],
+    _audit("crew.decided", d["id"], d["answer"][:DECISION_QUESTION_MAX], project=run.get("project") or "", by=d["by"],
            overrides=d.get("overrides") or "", session=f"{agent}:{sid}", options=d.get("options") or [])
     return dict(d, sent_back=[dict(s) for s in back])  # for the command's own lines; never saved
 
@@ -5484,7 +5488,8 @@ def _letter(option: str) -> str:
 
 def option_of(d: dict, text):
     """The decision's option an answer names: the option, with or without the question tool's "(Recommended)", its
-    letter ("B" for "B: reject") or its words without the letter ("reject"); None when none or several do."""
+    letter ("B" for "B: reject"), its short label (_short_option) or its words without the letter ("reject"); None
+    when none or several do."""
     return _named_option(d.get("options"), text)
 
 
@@ -5499,7 +5504,7 @@ def _named_option(opts, text, prefix: bool = False):
     t = _norm(_RECOMMENDED.sub("", str(text or "")))
     if not t:
         return None
-    tests = [lambda o: t == _norm(o), lambda o: ":" in o and t == _norm(o.split(":", 1)[0]),
+    tests = [lambda o: t in (_norm(o), _norm(_short_option(o))), lambda o: ":" in o and t == _norm(o.split(":", 1)[0]),
              lambda o: t == _option_text(o)] + ([lambda o: _norm(o).startswith(t)] if prefix else [])
     for match in tests:
         hits = [o for o in opts or [] if match(o)]
@@ -5508,12 +5513,23 @@ def _named_option(opts, text, prefix: bool = False):
     return None
 
 
+def _short_option(o) -> str:
+    """An option as a label or a list shows it: whole up to OPTION_SHORT characters, else its start, cut at a word."""
+    o = str(o)
+    return o if len(o) <= OPTION_SHORT else _short(o, OPTION_SHORT)
+
+
+def _offered(d: dict) -> list:
+    """A decision's options in the order devkit offers them: the recommended one first, then the others in theirs."""
+    rec = _recommended(d)
+    return ([rec] if rec else []) + [o for o in d.get("options") or [] if o != rec]
+
+
 def ask_labels(d: dict) -> list:
     """A decision's option labels as devkit offers them (ask_calls): the recommended option first, marked
-    "(Recommended)", then the others in their order."""
-    opts = d.get("options") or []
+    "(Recommended)", then the others in their order, each in its short form."""
     rec = _recommended(d)
-    return [o + (" (Recommended)" if o == rec else "") for o in ([rec] if rec else []) + [o for o in opts if o != rec]]
+    return [_short_option(o) + (" (Recommended)" if o == rec else "") for o in _offered(d)]
 
 
 def _decision(run, did):
@@ -6740,8 +6756,9 @@ def _news(run: dict) -> list:
     since = mine[-2] if len(mine) > 1 else 0
     asked = {str(d.get("id")): d for d in run.get("decisions") or [] if d.get("class") == "tell"
              and d.get("by") == "auto" and (d.get("decided") or 0) > since}
-    out = [f"Decided for you: {i} · {d['question']} → {option_of(d, d['answer']) or d['answer']} (change it: dev crew "
-           f"decide {i})" for i, d in asked.items()]
+    out = [f"Decided for you: {i} · {_short(d['question'], DECISION_SHOWN)} → "
+           f"{_short_option(option_of(d, d['answer']) or d['answer'])} (change it: dev crew decide {i})"
+           for i, d in asked.items()]
     out += [f"Ready, as you asked: {p['what']}" for p in run.get("promises") or [] if (p.get("told") or 0) > since]
     g = run.get("grown") or {}
     if (g.get("ts") or 0) > since:
@@ -8878,8 +8895,8 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
     Else, and whenever the call only reads (call_reads), it has an unknown writer (a script, a test that writes, a
     program outside the session): nobody is accused, and the tech lead hears of it once (_tell_unknown_writes). Only a
     certain file makes the lane's report unverified (_end_member_step). An open step whose scope holds a held or
-    unknown file keeps it (`other_writes`), which the review step after it lists; the audit trail gets a scope.write record per kind. -> the
-    lane's scope_writes, or None without a lane or when it has none."""
+    unknown file keeps it (`other_writes`), which the review step after it lists; the audit trail gets a scope.write
+    record per kind. -> the lane's scope_writes, or None without a lane or when it has none."""
     from . import crew
     now = now or time.time()
     paths = sorted({str(p) for p in paths or [] if p})

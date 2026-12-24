@@ -8,6 +8,8 @@
 
 ### Changed
 
+- A decision for the developer takes a question of up to 600 characters and options of up to 300 each. The question
+  dialog and the lists show the start of a long option, and the whole text stands beside it and in `dev crew read D3`.
 - A file that changes during a reviewer's command is credited to the call that names it. A file no call names is the
   reviewer's, and ends its report unverified, only when its command can write and no other agent was at work; the
   notice says how to clear a file the developer edited by hand. Otherwise its writer is unknown: the tech lead hears of

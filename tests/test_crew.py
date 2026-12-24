@@ -901,7 +901,7 @@ class CrewSessionTests(unittest.TestCase):
                     (["Which?", "--options", "A: a | B: b | C: c | D: d | E: e", "--recommend", "A"], "2 to 4 options"),
                     (["Skip or reject?", "--options", "A: skip | B: reject"], "--recommend A"),
                     (["Skip or reject?", "--options", "A: skip | B: reject", "--recommend", "C"], "--recommend A"),
-                    (["Which file? " + "x" * 300, "--options", "A: skip | B: reject", "--recommend", "A"], "300")):
+                    (["Which file? " + "x" * 600, "--options", "A: skip | B: reject", "--recommend", "A"], "600")):
                 rc, _, err = run_cli("crew", "ask", "--decision", *args)
                 self.assertEqual(rc, 2, args)
                 self.assertIn(fix, err, args)
