@@ -1298,8 +1298,7 @@ class ImportEvidenceTests(unittest.TestCase):
     def test_a_run_that_imported_a_changed_file_from_the_checkout_is_not_proven_and_names_it(self):
         with Env() as e:
             r = e.repo(SRC_PKG)
-            # a .pth whose code puts the checkout's src first: devkit reads no folder from a line that runs code
-            (site_packages(r) / "_pkg_paths.pth").write_text(f"import sys; sys.path.insert(0, {str(r / 'src')!r})\n")
+            self.checkout_first(r)
             src_change(r)
             rc, data, text = self.prove(r)
             self.assertEqual(2, rc, text)
@@ -1310,9 +1309,10 @@ class ImportEvidenceTests(unittest.TestCase):
             self.assertIn("src/pkg/mod.py", out)
 
     def checkout_first(self, r, src=None):
-        """A .pth whose code puts the checkout's src (or `src`) first on the path of every Python of the venv."""
+        """A .pth whose code puts the checkout's src (or `src`) first on the path of every Python of the venv. It builds
+        the path as it runs, so the copy's environment cannot name the copy's folder in its place."""
         (site_packages(r) / "_pkg_paths.pth").write_text(
-            f"import sys; sys.path.insert(0, {str(src or r / 'src')!r})\n")
+            f"import sys; sys.path.insert(0, '/'.join({str(src or r / 'src').split('/')!r}))\n")
 
     def test_an_import_inside_a_patched_sys_modules_still_names_the_checkouts_file(self):
         # patch.dict(sys.modules) drops the module again before the process ends: the import is recorded when it runs
@@ -1331,8 +1331,8 @@ class ImportEvidenceTests(unittest.TestCase):
             self.assertEqual(["cannot be proven: imported the checkout's src/pkg/mod.py"],
                              [t["verdict"] for t in data["tests"]])
 
-    def test_a_python_child_started_with_I_leaves_no_record_so_the_test_is_not_proven(self):
-        # -I ignores PYTHONPATH, so the child runs without the recorder: what it imported is unknown
+    def test_a_python_child_started_with_S_leaves_no_record_so_the_test_is_not_proven(self):
+        # -S skips the environment's startup, so the child runs without the recorder: what it imported is unknown
         test = ("import subprocess\nimport sys\nimport unittest\n\n\nclass ModTests(unittest.TestCase):\n"
                 "    def test_one(self):\n        self.assertEqual(1, 1)\n")
         with Env() as e:
@@ -1340,13 +1340,14 @@ class ImportEvidenceTests(unittest.TestCase):
             self.checkout_first(r)
             edit(r, {"src/pkg/mod.py": "def value():\n    return 2\n",
                      "tests/test_mod.py": test + "\n    def test_two(self):\n        p = subprocess.run([sys.executable, "
-                                                 "'-I', '-c', 'from pkg import mod; raise SystemExit(mod.value() != 2)'])"
+                                                 "'-ES', '-c', 'import sys; sys.path[:0] = [\"src\"]; from pkg import mod; '"
+                                                 "'raise SystemExit(mod.value() != 2)'])"
                                                  "\n        self.assertEqual(0, p.returncode)\n"})
             rc, data, text = self.prove(r)
             self.assertEqual(2, rc, text)
             self.assertEqual([testx._NO_IMPORT_RECORD], [t["verdict"] for t in data["tests"]])
             rc, out, err = dev(r, "prove", "--runs", "1")
-            self.assertIn("-I -c from pkg import mod", out)  # names the child that ran unrecorded
+            self.assertIn("-ES -c import sys", out)  # names the child that ran unrecorded
 
     # an unrecorded child in one test file costs only that file its proof: the other file's record still proves it
     def test_an_unrecorded_child_in_one_test_file_leaves_the_other_files_proven(self):
@@ -1357,7 +1358,7 @@ class ImportEvidenceTests(unittest.TestCase):
             (site_packages(r) / "_pkg_editable.pth").write_text(f"{r / 'src'}\n")
             src_change(r)
             edit(r, {"tests/test_child.py": child + "\n    def test_two(self):\n        subprocess.run([sys.executable, "
-                                                    "'-I', '-c', 'pass'])\n        self.assertEqual(mod.value(), 2)\n"})
+                                                    "'-ES', '-c', 'pass'])\n        self.assertEqual(mod.value(), 2)\n"})
             rc, data, text = self.prove(r)
             self.assertEqual(0, rc, text)
             self.assertEqual({("tests.test_child.ChildTests.test_two", testx._NO_IMPORT_RECORD),
@@ -1379,7 +1380,7 @@ class ImportEvidenceTests(unittest.TestCase):
             (site_packages(r) / "_pkg_editable.pth").write_text(f"{r / 'src'}\n")
             src_change(r)
             edit(r, {"tests/test_child.py": child + "\n    def test_two(self):\n        subprocess.run([sys.executable, "
-                                                    "'-I', '-c', 'pass'])\n        self.assertEqual(mod.value(), 2)\n",
+                                                    "'-ES', '-c', 'pass'])\n        self.assertEqual(mod.value(), 2)\n",
                      "tests/test_once.py": once + TEST_TWO})
             rc, data, text = self.prove(r)
             self.assertEqual(0, rc, text)
@@ -1402,7 +1403,7 @@ class ImportEvidenceTests(unittest.TestCase):
             (site_packages(r) / "_pkg_editable.pth").write_text(f"{r / 'src'}\n")
             src_change(r)
             edit(r, {"tests/test_child.py": child + "\n    def test_two(self):\n        subprocess.run([sys.executable, "
-                                                    "'-I', '-c', 'pass'])\n        self.assertEqual(mod.value(), 2)\n",
+                                                    "'-ES', '-c', 'pass'])\n        self.assertEqual(mod.value(), 2)\n",
                      "js/one.test.mjs": js + 'test("two", () => assert.equal(2, 2));\n'})
             with mock.patch.object(testx, "run_tests", wraps=testx.run_tests) as runs:
                 rc, out, err = dev(r, "prove", "--json", "--runs", "1")

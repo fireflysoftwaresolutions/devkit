@@ -159,10 +159,7 @@ def command(a, top, runners) -> int:
     dest = tempfile.mkdtemp(prefix=f"{testx.PROVE_COPY}{os.getpid()}-", dir=str(_parent()))
     env, survivors, broken, caught, accepted, left = {"PYTHONDONTWRITEBYTECODE": "1"}, [], 0, 0, 0, 0
     try:
-        linked = testx._copy_worktree(top, dest)
-        own = testx._copy_source_paths(top, dest, linked)
-        if own:
-            env["PYTHONPATH"] = os.pathsep.join(own + [p for p in [os.environ.get("PYTHONPATH")] if p])
+        testx._copy_worktree(top, dest)  # with an environment of its own, so an editable install runs the copy
         testx._carry_git(top, dest)
 
         def run_all():

@@ -69,6 +69,9 @@ tests get the same audit when it stops (the crew gates).
 
 `dev test prove` runs the tests in a copy of the working tree that carries the checkout's git repository, and it
 counts a changed test helper or fixture as part of the change, so a fix that lives only in a helper is proven too.
+Only a failure inside a test's body is proof: a failing fixture or `setUp`, a skip, or an import error is "cannot be
+proven." A test of a module the branch adds stops at its import, so prove a later change to that module against the
+commit before it (`dev test prove --since <ref>`, or `--since HEAD` for uncommitted changes).
 An exported copy (`git archive`) has no `.git`: a test that runs git on the repository root
 fails there. Build test repositories from files: copy what the test needs into a temporary folder, `git init`, and
 commit.
@@ -109,9 +112,10 @@ changed source file selects the tests that import it (directly or through other 
 change to build files, lockfiles, test configuration or shared fixtures (`conftest.py`, `jest.config.*`, `pom.xml`,
 `package.json`, `go.mod`, …) selects everything, because everything can break. When the radius is everything, devkit
 says which file caused it and how long the full run takes, instead of starting hours of tests silently. On a branch
-100 or more files from its base whose changes reach 50 or more test files, plain `dev test` starts none of them: it
-gives the count and the estimate, names the tests of your uncommitted changes as `dev test run <files>`, and exits 2.
-Run that command, or `dev test --affected` for the whole selection.
+100 or more files from its base whose changes reach 50 or more test files, plain `dev test` runs only the tests your
+uncommitted changes reach and says how many it left out: a partial pass is evidence for those changes only. With
+nothing uncommitted it starts none, exits 2, and names the command for your last commit (`dev test --since HEAD~1`).
+`dev test --affected` runs the whole selection.
 
 The loop:
 
