@@ -116,6 +116,9 @@ install.sh · Brewfile   bootstrap and toolchain
 .github/                devkit's own CI (Python 3.9 and 3.13 on macOS), PR template and Dependabot
 ```
 
+[Architecture](architecture.md) groups these modules by responsibility and explains how they work together. Put a new
+module in one of its groups: `tests/test_architecture_doc.py` fails until you do.
+
 ## Design principles
 
 - **Standard library only, Python 3.9 compatible.** `dev` runs with Homebrew Python or the macOS system

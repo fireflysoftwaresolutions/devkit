@@ -1,0 +1,184 @@
+{
+  "name": "architecture-containers",
+  "kind": "c4",
+  "title": "devkit · containers on one Mac",
+  "desc": "What runs and what is stored. The agents call devkit's hooks, the developer runs the dev command, and Claude Desktop's chat calls the MCP server. These, the plugin, the dashboard, and the launchd jobs all come from one pinned, read-only release copy. That copy keeps this Mac's state in a local folder, reads its settings from the configuration file, and keeps shared work in the handoff repository.",
+  "nodes": [
+    {
+      "id": "agents",
+      "type": "external",
+      "label": "Claude Code, Codex",
+      "col": 0,
+      "row": -0.5
+    },
+    {
+      "id": "dev",
+      "type": "person",
+      "label": "Developer",
+      "col": 1,
+      "row": -0.5
+    },
+    {
+      "id": "chat",
+      "type": "external",
+      "label": "Claude Desktop chat",
+      "col": 2,
+      "row": -0.5
+    },
+    {
+      "id": "hooks",
+      "type": "container",
+      "label": "Hooks",
+      "tech": "dev hook",
+      "col": 0,
+      "row": 1
+    },
+    {
+      "id": "cli",
+      "type": "container",
+      "label": "dev command",
+      "tech": "Python",
+      "col": 1,
+      "row": 1,
+      "emphasis": true
+    },
+    {
+      "id": "mcp",
+      "type": "container",
+      "label": "MCP server",
+      "tech": "stdio",
+      "col": 2,
+      "row": 1
+    },
+    {
+      "id": "plugin",
+      "type": "container",
+      "label": "Plugin and rules",
+      "tech": "Markdown",
+      "col": 0,
+      "row": 2
+    },
+    {
+      "id": "dash",
+      "type": "container",
+      "label": "Dashboard",
+      "tech": "local HTTP",
+      "col": 2,
+      "row": 2
+    },
+    {
+      "id": "jobs",
+      "type": "container",
+      "label": "Background jobs",
+      "tech": "launchd",
+      "col": 1,
+      "row": 2
+    },
+    {
+      "id": "state",
+      "type": "database",
+      "label": "State folder",
+      "tech": "JSON files",
+      "col": 0,
+      "row": 3
+    },
+    {
+      "id": "handoff",
+      "type": "database",
+      "label": "Handoff repository",
+      "tech": "git",
+      "col": 1,
+      "row": 3
+    },
+    {
+      "id": "config",
+      "type": "database",
+      "label": "Configuration",
+      "tech": "JSON",
+      "col": 2,
+      "row": 3
+    }
+  ],
+  "groups": [
+    {
+      "id": "pin",
+      "title": "Pinned copy",
+      "nodes": [
+        "hooks",
+        "cli",
+        "mcp",
+        "plugin",
+        "dash",
+        "jobs"
+      ],
+      "dashed": true
+    }
+  ],
+  "edges": [
+    {
+      "from": "agents",
+      "to": "hooks",
+      "label": "every event",
+      "label_at": "source"
+    },
+    {
+      "from": "dev",
+      "to": "cli",
+      "label": "runs",
+      "label_at": "source"
+    },
+    {
+      "from": "chat",
+      "to": "mcp",
+      "label": "calls tools",
+      "label_at": "source"
+    },
+    {
+      "from": "hooks",
+      "to": "cli",
+      "label": "start syncs"
+    },
+    {
+      "from": "mcp",
+      "to": "cli",
+      "label": "runs"
+    },
+    {
+      "from": "cli",
+      "to": "dash",
+      "label": "starts",
+      "from_side": "bottom",
+      "to_side": "top"
+    },
+    {
+      "from": "jobs",
+      "to": "cli",
+      "label": "run",
+      "from_side": "top",
+      "to_side": "bottom",
+      "label_at": "source"
+    },
+    {
+      "from": "pin",
+      "to": "state",
+      "label": "this Mac's state",
+      "both": true,
+      "from_side": "bottom",
+      "to_side": "top"
+    },
+    {
+      "from": "pin",
+      "to": "handoff",
+      "label": "shared work",
+      "both": true
+    },
+    {
+      "from": "config",
+      "to": "pin",
+      "label": "settings",
+      "from_side": "top",
+      "to_side": "bottom"
+    }
+  ],
+  "equal_widths": "all"
+}

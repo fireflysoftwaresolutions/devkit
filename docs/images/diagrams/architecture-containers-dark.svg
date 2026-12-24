@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="832" viewBox="0 0 1040 832" role="img" aria-labelledby="dk-title dk-desc">
+<title id="dk-title">devkit · containers on one Mac</title>
+<desc id="dk-desc">What runs and what is stored. The agents call devkit's hooks, the developer runs the dev command, and Claude Desktop's chat calls the MCP server. These, the plugin, the dashboard, and the launchd jobs all come from one pinned, read-only release copy. That copy keeps this Mac's state in a local folder, reads its settings from the configuration file, and keeps shared work in the handoff repository.</desc>
+<rect width="1040" height="832" fill="#10110F"/>
+<g font-family="Manrope, 'Manrope Variable', system-ui, -apple-system, 'Segoe UI', Arial, sans-serif">
+<circle cx="68" cy="74" r="4" fill="#FFB34A"/>
+<text x="80" y="78.5" font-size="12" font-weight="600" fill="#BFB8AB" letter-spacing="0.48">DEVKIT · CONTAINERS ON ONE MAC</text>
+<g transform="translate(88.0,64.0)">
+<rect x="-24.0" y="240.0" width="912.0" height="288.0" rx="12" fill="#1A1B17" stroke="#2E302A" stroke-width="1" stroke-dasharray="6 4"/>
+<text x="-8.0" y="264.0" font-size="12" font-weight="600" fill="#BFB8AB" text-anchor="start" letter-spacing="0.48">PINNED COPY</text>
+<path d="M104.0,136.0 L104.0,288.5" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="104.0,296.0 100.0,288.0 108.0,288.0" fill="#BFB8AB"/>
+<rect x="60.9" y="204.0" width="86.2" height="24.0" rx="11.0" fill="#10110F"/>
+<text x="104.0" y="220.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">every event</text>
+<path d="M448.0,152.0 L448.0,288.5" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="448.0,296.0 444.0,288.0 452.0,288.0" fill="#BFB8AB"/>
+<rect x="426.8" y="212.0" width="42.4" height="24.0" rx="11.0" fill="#10110F"/>
+<text x="448.0" y="228.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">runs</text>
+<path d="M760.0,136.0 L760.0,288.5" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="760.0,296.0 756.0,288.0 764.0,288.0" fill="#BFB8AB"/>
+<rect x="722.2" y="204.0" width="75.7" height="24.0" rx="11.0" fill="#10110F"/>
+<text x="760.0" y="220.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">calls tools</text>
+<path d="M208.0,336.0 L336.5,336.0" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="344.0,336.0 336.0,340.0 336.0,332.0" fill="#BFB8AB"/>
+<rect x="235.6" y="324.0" width="80.8" height="24.0" rx="11.0" fill="#1A1B17"/>
+<text x="276.0" y="340.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">start syncs</text>
+<path d="M656.0,336.0 L559.5,336.0" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="552.0,336.0 560.0,332.0 560.0,340.0" fill="#BFB8AB"/>
+<rect x="582.8" y="324.0" width="42.4" height="24.0" rx="11.0" fill="#1A1B17"/>
+<text x="604.0" y="340.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">runs</text>
+<path d="M460.0,376.0 L460.0,388.0 Q460.0,400.0 472.0,400.0 L751.8,400.0 Q760.0,400.0 760.0,408.2 L760.0,416.5" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="760.0,424.0 756.0,416.0 764.0,416.0" fill="#BFB8AB"/>
+<rect x="585.4" y="388.0" width="49.2" height="24.0" rx="11.0" fill="#1A1B17"/>
+<text x="610.0" y="404.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">starts</text>
+<path d="M436.0,424.0 L436.0,383.5" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="436.0,376.0 440.0,384.0 432.0,384.0" fill="#BFB8AB"/>
+<rect x="418.2" y="388.0" width="35.7" height="24.0" rx="11.0" fill="#1A1B17"/>
+<text x="436.0" y="404.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">run</text>
+<path d="M104.0,535.5 L104.0,604.5" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="104.0,612.0 100.0,604.0 108.0,604.0" fill="#BFB8AB"/><polygon points="104.0,528.0 108.0,536.0 100.0,536.0" fill="#BFB8AB"/>
+<rect x="49.4" y="558.0" width="109.2" height="24.0" rx="11.0" fill="#10110F"/>
+<text x="104.0" y="574.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">this Mac's state</text>
+<path d="M448.0,535.5 L448.0,604.5" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="448.0,612.0 444.0,604.0 452.0,604.0" fill="#BFB8AB"/><polygon points="448.0,528.0 452.0,536.0 444.0,536.0" fill="#BFB8AB"/>
+<rect x="403.0" y="558.0" width="90.0" height="24.0" rx="11.0" fill="#10110F"/>
+<text x="448.0" y="574.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">shared work</text>
+<path d="M760.0,612.0 L760.0,535.5" fill="none" stroke="#BFB8AB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="760.0,528.0 764.0,536.0 756.0,536.0" fill="#BFB8AB"/>
+<rect x="728.6" y="558.0" width="62.8" height="24.0" rx="11.0" fill="#10110F"/>
+<text x="760.0" y="574.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">settings</text>
+<rect x="0.0" y="56.0" width="208.0" height="80.0" rx="6.0" fill="#222726" stroke="#7C8583" stroke-width="1.5"/>
+<text x="104.0" y="90.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Claude Code, Codex</text>
+<text x="104.0" y="112.0" font-size="13" font-weight="400" fill="#A7AEAC" text-anchor="middle">[External system]</text>
+<circle cx="448.0" cy="52.0" r="9" fill="#1F201C" stroke="#BFB8AB" stroke-width="1.5"/><path d="M431.0,80.0 Q431.0,64.0 448.0,64.0 Q465.0,64.0 465.0,80.0 Z" fill="#1F201C" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="448.0" y="107.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Developer</text>
+<text x="448.0" y="129.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">[Person]</text>
+<rect x="656.0" y="56.0" width="208.0" height="80.0" rx="6.0" fill="#222726" stroke="#7C8583" stroke-width="1.5"/>
+<text x="760.0" y="90.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Claude Desktop chat</text>
+<text x="760.0" y="112.0" font-size="13" font-weight="400" fill="#A7AEAC" text-anchor="middle">[External system]</text>
+<rect x="0.0" y="296.0" width="208.0" height="80.0" rx="6.0" fill="#1F201C" stroke="#4C4E45" stroke-width="1.5"/>
+<text x="104.0" y="330.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Hooks</text>
+<text x="104.0" y="352.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">[Container: dev hook]</text>
+<rect x="344.0" y="296.0" width="208.0" height="80.0" rx="6.0" fill="#FFB34A" stroke="#FFB34A" stroke-width="2"/>
+<text x="448.0" y="330.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">dev command</text>
+<text x="448.0" y="352.0" font-size="13" font-weight="400" fill="#272820" text-anchor="middle">[Container: Python]</text>
+<rect x="656.0" y="296.0" width="208.0" height="80.0" rx="6.0" fill="#1F201C" stroke="#4C4E45" stroke-width="1.5"/>
+<text x="760.0" y="330.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">MCP server</text>
+<text x="760.0" y="352.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">[Container: stdio]</text>
+<rect x="0.0" y="424.0" width="208.0" height="80.0" rx="6.0" fill="#1F201C" stroke="#4C4E45" stroke-width="1.5"/>
+<text x="104.0" y="458.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Plugin and rules</text>
+<text x="104.0" y="480.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">[Container: Markdown]</text>
+<rect x="656.0" y="424.0" width="208.0" height="80.0" rx="6.0" fill="#1F201C" stroke="#4C4E45" stroke-width="1.5"/>
+<text x="760.0" y="458.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Dashboard</text>
+<text x="760.0" y="480.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">[Container: local HTTP]</text>
+<rect x="344.0" y="424.0" width="208.0" height="80.0" rx="6.0" fill="#1F201C" stroke="#4C4E45" stroke-width="1.5"/>
+<text x="448.0" y="458.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Background jobs</text>
+<text x="448.0" y="480.0" font-size="13" font-weight="400" fill="#BFB8AB" text-anchor="middle">[Container: launchd]</text>
+<path d="M0.0,620.0 A104.0,8 0 0 1 208.0,620.0 L208.0,692.0 A104.0,8 0 0 1 0.0,692.0 Z" fill="#293235" stroke="#8EA3AB" stroke-width="1.5"/><path d="M0.0,620.0 A104.0,8 0 0 0 208.0,620.0" fill="none" stroke="#8EA3AB" stroke-width="1.5"/>
+<text x="104.0" y="658.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">State folder</text>
+<text x="104.0" y="680.0" font-size="13" font-weight="400" fill="#A4B4B9" text-anchor="middle">[Database: JSON files]</text>
+<path d="M344.0,620.0 A104.0,8 0 0 1 552.0,620.0 L552.0,692.0 A104.0,8 0 0 1 344.0,692.0 Z" fill="#293235" stroke="#8EA3AB" stroke-width="1.5"/><path d="M344.0,620.0 A104.0,8 0 0 0 552.0,620.0" fill="none" stroke="#8EA3AB" stroke-width="1.5"/>
+<text x="448.0" y="658.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Handoff repository</text>
+<text x="448.0" y="680.0" font-size="13" font-weight="400" fill="#A4B4B9" text-anchor="middle">[Database: git]</text>
+<path d="M656.0,620.0 A104.0,8 0 0 1 864.0,620.0 L864.0,692.0 A104.0,8 0 0 1 656.0,692.0 Z" fill="#293235" stroke="#8EA3AB" stroke-width="1.5"/><path d="M656.0,620.0 A104.0,8 0 0 0 864.0,620.0" fill="none" stroke="#8EA3AB" stroke-width="1.5"/>
+<text x="760.0" y="658.0" font-size="16" font-weight="600" fill="#F3F1EB" text-anchor="middle">Configuration</text>
+<text x="760.0" y="680.0" font-size="13" font-weight="400" fill="#A4B4B9" text-anchor="middle">[Database: JSON]</text>
+</g>
+</g>
+</svg>

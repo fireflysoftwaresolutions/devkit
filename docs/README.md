@@ -76,6 +76,7 @@ Then follow one request the whole way:
 
 | Guide | What it covers |
 | --- | --- |
+| [Architecture](architecture.md) | How devkit is built, for a developer who has never seen it: what surrounds it, what runs and what is stored, the modules by responsibility, four flows step by step, the rules that hold the design, what happens when two sessions or two Macs write at once, and what each decision costs |
 | [Developing devkit](development.md) | Code layout, design principles, tests, trying a change through the pinned copy, the release process |
 
 ## Quick reference
