@@ -332,7 +332,7 @@ destination cannot override private or uncertain classification. See
 | `dev bug` or `dev bug ls [--open\|--fixed\|--kind KIND\|--mine\|--local]` | The bugs in the cache, ranked, with votes, impact, detour status, and fix version | Anyone |
 | `dev bug show <number\|fingerprint>` | One bug: versions, votes, detours with their trust, related lessons | Anyone |
 | `dev bug search <words\|fingerprint>` | Finds bugs by generated title or fingerprint | Anyone |
-| `dev bug report [fingerprint] [--title "…"] [--security]` | Files a bug, or votes on a known one, and starts the send at once when it goes without review. A report that duplicates a queued one (same title and sending, and the same bug unless it has only a title) adds nothing | Anyone |
+| `dev bug report [fingerprint] [--title "…"] [--body "…"] [--security]` | Files a bug, or votes on a known one, and starts the send at once when it goes without review. `--body` is the description, in at most 200 characters, cleaned and reviewed as the title is; a vote holds none. A report that duplicates a queued one (same title and sending, and the same bug unless it has only a title) adds nothing | Anyone |
 | `dev bug detour <fingerprint> --hint "…"\|--dev "…"\|--text "…"` | Records a detour of one to five steps, after the evidence check. A `--dev` step may start with `dev` | Anyone |
 | `dev bug top [--task]` | Hotfix recommendations | Anyone |
 | `dev bug sync` | Refreshes the cache and sends what waits in the outbox | Anyone |
@@ -419,7 +419,9 @@ no backticks, quotes, or fingerprints:
 | `command` | `dev <command> does not work as expected` |
 
 Only allowlisted report fields fill a title: the public command word, the `dev` command, the hook event, and the
-exception class. Free text never does. The `[bug]` prefix of earlier titles is gone; the `devkit-bug` and `kind:*`
+exception class. Free text never does. When a report's title or description names a `dev` command that devkit has
+(`dev lesson prevent finds no lesson`), that command fills the title, so `command` reports can be told apart; the rest of the
+text shows only as the reporter's description. The `[bug]` prefix of earlier titles is gone; the `devkit-bug` and `kind:*`
 labels say it.
 
 **The body** opens with a sentence from the title table and five facts, then sections in a fixed order. For a crash

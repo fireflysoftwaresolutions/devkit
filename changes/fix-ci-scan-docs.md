@@ -15,9 +15,12 @@
   that no page shows. Every other rule still applies to them.
 - `dev lesson prevent` takes several lesson ids at once; it read them as one title and found no lesson. When a rule
   needs a recorded command or error first, the refusal names the command that records it.
+- The registry's title of a `dev bug report --title` report names the `dev` command the text is about, not only "a dev
+  command".
 
 ### Added
 
+- `dev bug report --body "…"` adds a description of at most 200 characters, cleaned and reviewed as the title is.
 - The hook that warns about known mistakes has three rules of its own, which need no recorded lesson: a wait loop on
   `pgrep -f`, a kill by command-line pattern (`pkill -f`), and a list in an unquoted zsh variable. They never refuse a
   call.

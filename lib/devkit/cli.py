@@ -3823,7 +3823,8 @@ def _bug_queued(bugs, r: dict, what: str):
 
 def _bug_report(a, bugs):
     agent, session = _bug_session()
-    r = bugs.file_report(a.fingerprint, title=a.title, security=a.security, session=session, agent=agent)
+    r = bugs.file_report(a.fingerprint, title=a.title, body=a.body, security=a.security, session=session,
+                         agent=agent)
     if r.get("duplicate"):
         print(f"{ui.OK} {r['type']} {r['id']} with this title is already queued: this filing adds nothing "
               f"(devkit bug {r['fingerprint']})")
@@ -5257,6 +5258,8 @@ def build_parser(only: str = None):
     x.add_argument("--title", default="", help="a command that misbehaves without an error: free text, cleaned of "
                                                 "this Mac's private words and sent automatically once the developer "
                                                 "shares (dev bug share)")
+    x.add_argument("--body", default="", help="what you ran, what you expected and what happened: free text of at most "
+                                               "200 characters, cleaned and sent as the title is")
     x.add_argument("--security", action="store_true", help="for private vulnerability reporting only")
     x = bsp.add_parser("detour", help="record a detour, once the session ledger shows it worked")
     x.add_argument("fingerprint")

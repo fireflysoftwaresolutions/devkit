@@ -4396,17 +4396,33 @@ def file_detour(fp: str, steps: list, session: str) -> dict:
             "consent": _awaits_consent(item), "sending": _send_soon(item), "why": why}
 
 
-def file_report(fp: str = "", *, title: str = "", security: bool = False, session: str = "",
+def _command_named(*texts) -> str:
+    """The first `dev` command that free text names, as devkit's parser names it (_public_command), or "": it fills the
+    title the registry shows, which free text never does."""
+    for m in re.finditer(r"(?<![\w./-])dev ((?:[a-z][\w-]*)(?: [a-z][\w-]*)?)", "\n".join(texts)):
+        found = _public_command(m.group(1))
+        if found:
+            return found
+    return ""
+
+
+def file_report(fp: str = "", *, title: str = "", body: str = "", security: bool = False, session: str = "",
                 agent: str = "") -> dict:
     """File a bug, or vote on a known one, with impact `blocked`. `fp`: a fingerprint this machine recorded;
-    `title`: a command that misbehaves without an error (free text, scrubbed here). A report of a security failure,
+    `title`: a command that misbehaves without an error; `body`: what happened, at most MAX_TEXT characters (both free
+    text, scrubbed here). A `dev` command they name becomes the report's command, so the registry's title says which
+    one it is (_command_named). A report of a security failure,
     or with `security`, goes only to private vulnerability reporting. While bugs.sync and the developer's consent to
     the current text cover it, the item goes out without review and the send starts at once (_send_soon); otherwise
     it waits for the developer. A report that repeats one already queued, the same way and with its title (and its
     fingerprint, unless it has only a title), adds nothing: the result is that report's, with `duplicate`
     (_queued_report). -> _filed's dict; ValueError says what to name instead, and then nothing is recorded or
     queued."""
-    occ = None
+    occ, said = None, "\n".join(x for x in (title, body) if x)
+    detail = scrub_text(body, deny_words())[0].strip() if body else ""
+    if len(detail) > MAX_TEXT:
+        raise ValueError(f"the description has {len(detail)} characters and a report holds {MAX_TEXT}: say what you "
+                         "ran, what you expected and what happened")
     if fp:
         if not _fits(fp, _FP_RE):
             raise ValueError("a fingerprint is 12 lowercase hex characters (`dev bug ls --local` lists them)")
@@ -4414,17 +4430,20 @@ def file_report(fp: str = "", *, title: str = "", security: bool = False, sessio
     elif title:  # routed as the queue will route it: the flag, or the text as filed and as cleaned (_security)
         text = scrub_text(title, deny_words())[0][:MAX_TEXT]
         same = _queued_report({"payload": {"type": "report", "kind": "command", "title": text},
-                               "security": security or is_security({}, title)})
+                               "security": security or is_security({}, said)})
         if same is not None:  # one issue per bug: nothing recorded, so no automatic report opens another
             return _filed(same, duplicate=True, sending=False)
         fp = _hex(6)  # a misbehavior without an error has nothing to hash: its own new bug
-        occ = record_occurrence("command", fp, session=session, security=security, text=title)
+        occ = record_occurrence("command", fp, command=_command_named(title, body), session=session, security=security,
+                                text=said)
     else:
         raise ValueError("name what failed: `dev bug report <fingerprint>` (`dev bug ls --local` lists them), or "
                          "`--title \"…\"` for a command that misbehaves without an error")
     version = _public_version(core.VERSION)
     known = fp in load_cache()["bugs"]
     if known and not security:
+        if detail:
+            raise ValueError(f"devkit bug {fp} is known, and a vote holds no description: run it again without --body")
         payload = {"devkit_bug": SCHEMA_VERSION, "type": "vote", "fingerprint": fp, "version": version,
                    "impact": "blocked", "window": _day(time.time())}
     elif occ is None:
@@ -4435,10 +4454,12 @@ def file_report(fp: str = "", *, title: str = "", security: bool = False, sessio
                    **build_report({**occ, "impact": "blocked", "agent": agent})}
         if title:
             payload["title"] = scrub_text(title, deny_words())[0][:MAX_TEXT]
+        if detail:
+            payload["text"] = detail
     problems = validate_payload(payload)
     if problems:
         raise ValueError("the report does not pass devkit's checks: " + "; ".join(problems))
-    private = bool(security or (occ and is_security(occ)))
+    private = bool(security or (occ and is_security(occ, said)))
     item_id, new = _enqueue({"payload": payload, **({"security": True} if private else {})})
     item = _load_item(item_id) or {"id": item_id, "payload": payload}
     return _filed(item, duplicate=not new, sending=new and _send_soon(item))
