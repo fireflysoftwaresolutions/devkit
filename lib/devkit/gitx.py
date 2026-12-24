@@ -1968,7 +1968,7 @@ _SIDE_EFFECT = re.compile(r"(?i)("
                           r"\bcodecov\b|\bcoveralls\b|\bmvnw?\b[^\n]*\bdeploy\b|\bgradlew?\b[^\n]*\bpublish)")
 _PLUMBING = re.compile(r"\$\{?GITHUB_(ENV|OUTPUT|PATH|STEP_SUMMARY|STATE)\b")
 _INSTALL = re.compile(r"(?i)^\s*(npm\s+(ci|install|i)\b|pnpm\s+(i|install)\b|yarn(\s+install)?\s*($|--)|bun\s+install|"
-                      r"pip3?\s+install|python3?\s+-m\s+pip\s+install|uv\s+(sync|pip\s+install)|poetry\s+install|"
+                      r"pip3?\s+install|python3?\s+-m\s+pip\s+install|uv\s+(sync|(pip|tool)\s+install)|pipx\s+install|poetry\s+install|"
                       r"pipenv\s+install|bundle\s+install|composer\s+install|go\s+mod\s+download|corepack\s+enable)")
 _SAFE_EXPR = {"github.workspace": None, "runner.temp": None, "runner.os": "macOS", "github.event_name": "pull_request"}
 

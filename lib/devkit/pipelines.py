@@ -2596,6 +2596,42 @@ _NPM_OPTS_WITH_VALUE = {"--prefix", "-C", "--registry", "--cache", "--userconfig
                         "--before", "--script-shell"}
 
 
+# Options of `uv tool install`, `uvx` and `pipx` whose next word is their value, not the tool
+_TOOL_OPTS_WITH_VALUE = {
+    "--with", "-w", "--with-requirements", "--with-editable", "--with-executables-from", "--python", "-p", "--index",
+    "--default-index", "--index-url", "-i", "--extra-index-url", "--find-links", "-f", "--constraints", "-c",
+    "--overrides", "--build-constraints", "-b", "--cache-dir", "--config-file", "--config-setting", "-C", "--resolution",
+    "--prerelease", "--exclude-newer", "--link-mode", "--index-strategy", "--keyring-provider", "--env-file",
+    "--directory", "--project", "--color", "--reinstall-package", "--refresh-package", "--upgrade-package", "-P",
+    "--no-build-package", "--no-binary-package", "--python-platform", "--torch-backend", "--allow-insecure-host",
+    "--suffix", "--pip-args", "--preinstall"}
+
+
+def _tool_spec(args: str) -> str:
+    """What `uv tool install`, `uvx` or `pipx` installs, from the words after it: the value of `--from` (uv) or
+    `--spec` (pipx), else the first word that is no option and no option's value; "" when there is none."""
+    words, first, k = re.sub(r"['\"]", "", args).split(), "", 0
+    while k < len(words):
+        name, eq, value = words[k].partition("=")
+        if name in ("--from", "--spec"):
+            return value if eq else "".join(words[k + 1:k + 2])
+        if not words[k].startswith("-"):
+            first = words[k]
+            break
+        k += 2 if name in _TOOL_OPTS_WITH_VALUE and not eq else 1
+    return first
+
+
+def _tool_pinned(spec: str) -> bool:
+    """Whether a tool's spec names what it installs: a version (`ruff==0.14.0`, `ruff@0.14.0`), a Git reference, a
+    file, this checkout's own folder, or a value only the run knows."""
+    if spec.startswith((".", "/", "~", "$")) or spec.endswith((".whl", ".tar.gz")):
+        return True
+    if "://" in spec:
+        return "@" in spec.rpartition("/")[2]
+    return bool(re.search(r"[=@][\d$]|==", spec))
+
+
 def _npm_packages(text: str) -> list:
     """The packages an `npm install` names after its options, its words read as the shell reads them: neither an
     option nor the value an option takes is a package."""
@@ -2703,10 +2739,12 @@ def _row_checks(pl, j, ln, row, ctx, file) -> list:
                 add("unpinned-tool", f"`pip install {' '.join(tools)}` installs whatever version is newest",
                     f"pin it: `{tools[0]}==<version>`")
             continue
-        m = re.match(r"^(?:pipx\s+(?:install|run)|uv\s+tool\s+(?:install|run)|uvx)\s+(?:--\S+\s+)*(\S+)", c)
-        if m and not re.search(r"[=@]\d|==", m.group(1)) and m.group(1) not in ("--from",):
-            add("unpinned-tool", f"`{c[:60]}` runs whatever version is newest", f"pin it: `{m.group(1)}@<version>` "
-                "(uvx) or `{m.group(1)}==<version>` (pipx)".replace("{m.group(1)}", m.group(1)), "low")
+        m = re.match(r"^(pipx\s+(?:install|run)|uv\s+tool\s+(?:install|run)|uvx)\s+(.*)$", c)
+        if m:
+            tool = _tool_spec(m.group(2))
+            if tool and not _tool_pinned(tool):
+                add("unpinned-tool", f"`{c[:60]}` runs whatever version is newest", f"pin it: `{tool}@<version>` (uvx) "
+                    f"or `{tool}==<version>` (uv tool install, pipx)", "low")
             continue
         m = re.match(r"^go\s+install\s+(\S+)", c)
         if m and (m.group(1).endswith("@latest") or "@" not in m.group(1)):

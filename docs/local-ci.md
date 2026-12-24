@@ -90,7 +90,7 @@ Steps that cannot or must not run on your Mac are skipped, and each gets a line 
 | Skipped | Why |
 | --- | --- |
 | Setup actions (`uses:`) | Your local toolchain stands in for them |
-| Dependency installs (`npm ci`, `pip install`, `uv sync`, …) | Your local environment is used; nothing is reinstalled |
+| Dependency and tool installs (`npm ci`, `pip install`, `uv sync`, `uv tool install`, `pipx install`, …) | Your local environment is used; nothing is reinstalled |
 | Side effects: publishing, deploying, pushing, system installs, coverage uploads | They change things outside your Mac |
 | A hosted runner's own setup (the list below) | They would delete your caches and images, install system packages, rewrite your settings, or fill your home folder; a Mac has no use for a Linux runner's system caches |
 | Steps that need CI secrets or write CI plumbing (`$GITHUB_ENV`, `$GITHUB_OUTPUT`) | They only make sense on the runner |

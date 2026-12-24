@@ -97,6 +97,16 @@ class JobsGithubSkips(unittest.TestCase):
                           "d": (True, False, True)})
 
 
+class ToolsAreNotInstalledHere(unittest.TestCase):
+    def test_a_uv_or_pipx_tool_install_is_setup_and_the_check_after_it_still_runs(self):
+        for install in ("uv tool install --python 3.12 ruff==0.14.0", "pipx install ruff==0.14.0"):
+            with self.subTest(install=install):
+                steps = plan(ON_PR + job("lint") + f"      - run: {install}\n"
+                             f"      - run: {install} && ruff check .\n")["lint"]["steps"]
+                self.assertIn("dependency install", steps[1]["skip"])
+                self.assertEqual((steps[2]["skip"], steps[2]["run"]), (None, "ruff check ."))
+
+
 class WorkflowsThatCheckNoChange(unittest.TestCase):
     def test_only_a_trigger_that_can_run_on_a_change_plans_its_steps(self):
         cases = {"\n  push:\n    tags: ['v*']": False, " {push: {tags: ['v*']}}": False,

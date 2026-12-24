@@ -15,6 +15,9 @@
   that no page shows. Every other rule still applies to them.
 - `dev lesson prevent` takes several lesson ids at once; it read them as one title and found no lesson. When a rule
   needs a recorded command or error first, the refusal names the command that records it.
+- `dev ci audit` reads the options of `uv tool install`, `uvx`, and `pipx`: it reported a pinned tool after
+  `--python 3.12`, and missed one without a version after `--with <package>==…`.
+- `dev ci --run` no longer runs `uv tool install` and `pipx install` steps on your Mac.
 - `dev sec scan` lists each scanner's findings worst first and says how many it leaves out. It cut the list without a
   word, and an error could be among the hidden ones.
 - `dev sec scan docs` scans the folder `docs`. Without `./` it was read as a project's name.
