@@ -226,8 +226,10 @@ def _git(top, *args, timeout=60) -> str:
 
 
 def _ls(top, *flags) -> list:
+    """The files git lists. An untracked folder that is a git repository of its own is listed as one name that ends
+    with "/", never its files: they are not this repository's, so it is left out."""
     out = _git(top, "ls-files", "-z", *flags)
-    return [f for f in out.split("\0") if f and not (SKIP_SEGMENTS & set(f.split("/")[:-1]))]
+    return [f for f in out.split("\0") if f and not f.endswith("/") and not (SKIP_SEGMENTS & set(f.split("/")[:-1]))]
 
 
 _NAME_TOKEN = re.compile(r"(?<![\w.-])([\w-]+(?:\.[\w-]+)+)(?![\w-])")
