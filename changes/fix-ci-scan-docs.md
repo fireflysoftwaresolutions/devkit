@@ -10,7 +10,9 @@
   `uv run` options, a package script, or `-m`/`-k`, or when the change is in a folder the suite does not collect. It
   names the changed file that makes a step run again.
 - `dev diagram check` fails a straight edge between nodes that are not in line. It passed a line that touched neither
-  node.
+  node. It also refuses a node shape the engine does not draw, and anything the check of the rendered file refuses.
+- The check of an SVG file finds the fill under a text inside a shape drawn with arcs or relative commands. It refused
+  the text of an emphasized `store` node in the dark theme, which is easy to read.
 - `dev docs check` no longer asks for a `<title>` in the icons of an interface: SVGs outside the documentation folders
   that no page shows. Every other rule still applies to them.
 - `dev lesson prevent` takes several lesson ids at once; it read them as one title and found no lesson. When a rule

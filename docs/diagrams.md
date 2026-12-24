@@ -55,6 +55,7 @@ commit them). Specs under a `diagrams/` folder render to the sibling `images/dia
 | --- | --- |
 | `overlap` | nodes closer than 8 px, groups overlapping without nesting, a node straddling a group |
 | `overflow` | text that does not fit its box (boxes grow; a fixed `width` can still be too small) |
+| `shape` | a node shape the engine does not draw (it draws `box`, `pill`, `note`, `store`, `decision`, and `actor`) |
 | `edge` | an edge that does not touch the nodes it connects: `route: "straight"` between nodes that are not in line |
 | `crossing` | an edge through a node it does not connect, through a label, or through a group title |
 | `label` | edge labels colliding with each other, with nodes, group titles, the kicker, legend, or caption |
@@ -63,6 +64,9 @@ commit them). Specs under a `diagrams/` folder render to the sibling `images/dia
 | `bounds` | anything outside the live area |
 | `a11y` | missing `title` or `desc` |
 | `amber` | more than one focal element (one `emphasis` node or one `primary` path) |
+
+The check of a spec also renders it in both themes and applies the checks of an SVG file, so a spec that passes never
+gives an SVG that fails.
 
 `dev diagram check` on an SVG file (any SVG, not only devkit's) checks the viewBox, `<title>`, scripts, and external
 references, type size, and text contrast against the shape painted underneath each text.

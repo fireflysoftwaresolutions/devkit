@@ -99,6 +99,39 @@ class ValidatorTests(unittest.TestCase):
         nodes[1]["row"] = 0  # in line: the straight edge reaches both
         self.assertEqual(d.check(flow(nodes=nodes, edges=[dict(edge, route="straight")])), [])
 
+    # The check of a rendered file read an arc's radii and flags as points, so it lost the fill under a store's text
+    # wherever the store was not in the first column.
+    def test_an_emphasized_node_of_every_shape_passes_as_a_spec_and_as_a_file_in_both_themes(self):
+        for shape in d.SHAPES:
+            nodes = [{"id": "app", "label": "App", "col": 0, "row": 0},
+                     {"id": "it", "label": "Lockers", "sub": "holds parcels", "shape": shape, "emphasis": True,
+                      "col": 1, "row": 1}]
+            with self.subTest(shape=shape):
+                self.assertEqual(d.check(flow(nodes=nodes, edges=[])), [])
+                for theme in ("light", "dark"):
+                    self.assertEqual(d.check_svg_text(d.render(flow(nodes=nodes, edges=[]), theme)), [])
+
+    def test_the_fill_under_a_text_is_found_whatever_the_path_is_written_with(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><title>t</title><path d="%s" fill="%s"/>' \
+              '<text x="300" y="100" font-size="16" fill="#111111">Open</text></svg>'
+        paths = ("M250,60 A50,8 0 0 1 350,60 L350,140 A50,8 0 0 1 250,140 Z", "m250 60h100v80h-100z",
+                 "M250,60 l100,0 0,80 -100,0 z", "M250 140C250 60 350 60 350 140z")
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertEqual(d.check_svg_text(svg % (path, "#FFB34A")), [])
+                self.assertEqual(len(d.check_svg_text(svg % (path, "#222222"))), 1)
+        self.assertEqual(d.check_svg_text(svg % ("M10,10 A5,300 0 0 1 90,10 Z", "#222222")), [])  # it is elsewhere
+
+    def test_the_spec_check_refuses_what_the_check_of_its_file_refuses(self):
+        # a control character pasted into a label makes the file unreadable, which no rule on the layout sees
+        spec = flow(nodes=[{"id": "a", "label": "Lock\u0001ers", "col": 0, "row": 0}], edges=[])
+        self.assertEqual([p.split(" (")[0] for p in d.check(spec)],
+                         ["[light] rendered svg: not well-formed", "[dark] rendered svg: not well-formed"])
+
+    def test_a_shape_the_engine_does_not_draw_is_refused(self):
+        spec = flow(nodes=[{"id": "db", "label": "Lockers", "shape": "cylinder", "col": 0, "row": 0}], edges=[])
+        self.assertEqual([p.split(",")[0] for p in d.check(spec)], ["shape: node db asks for “cylinder”"])
+
     def test_label_overlap(self):
         spec = flow(grid={"col": 200, "row": 120}, edges=[{"from": "a", "to": "b", "label": "a very long edge label"}])
         self.assertTrue(any(p.startswith("label") for p in d.check(spec)))

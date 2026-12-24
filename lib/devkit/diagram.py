@@ -238,6 +238,7 @@ class Model:
         self.reserved = []    # (Rect, what) kicker, legend, caption
         self.focal = 0
         self.primary_edges = []
+        self.unknown = []     # (node id, shape) shapes the engine does not draw
         self.wrapped = []     # (owner, lines, max_lines, max_w, widths)
         self.W = self.H = 0
 
@@ -346,6 +347,9 @@ C4_TYPES = {"person": ("actor", "neutral", "Person"), "system": ("box", "neutral
             "queue": ("pill", "olive", "Queue")}
 
 
+SHAPES = ("box", "pill", "note", "store", "decision", "actor")
+
+
 def _node_box(n, cw, kind):
     """Size a node from its text. Returns (w, h, label_lines, sub_lines)."""
     shape = n.get("shape", "pill" if kind == "state" else "box")
@@ -432,6 +436,9 @@ def _draw_node(cv: Canvas, n, r: Rect, lines, subs, kind):
     fam_name = "focal" if n.get("emphasis") else n.get("family", "neutral")
     fam = t["families"].get(fam_name, t["families"]["neutral"])
     shape = n.get("shape", "pill" if kind == "state" else "box")
+    if shape not in SHAPES:
+        cv.m.unknown.append((n["id"], shape))
+        shape = "box"  # text on no shape at all would sit on the canvas in the colors of a box
     sw = 2 if n.get("emphasis") else 1.5
     dash = ' stroke-dasharray="6 4"' if n.get("dashed") else ""
     L = cv.front
@@ -1173,6 +1180,8 @@ def validate(m: Model, theme: str = "light") -> list:
         P.append("a11y: missing title (spec.title)")
     if not m.desc:
         P.append("a11y: missing description (spec.desc)")
+    for nid, shape in m.unknown:
+        P.append(f"shape: node {nid} asks for “{shape}”, drawn as a box: use one of {', '.join(SHAPES)}")
     canvas = Rect(0, 0, m.W, m.H)
     live = Rect(MARGIN - 8, KICKER_Y - 8, m.W - 2 * MARGIN + 16, m.H - KICKER_Y - MARGIN + 16)
     nodes = list(m.nodes.items())
@@ -1269,19 +1278,60 @@ def load(spec_or_path):
 
 
 def check(spec_or_path, themes=("light", "dark")) -> list:
-    """Validate a spec in every theme. -> problems (empty list = clean)."""
+    """Validate a spec in every theme, and the SVG it renders to by check_svg's rules. -> problems (empty list =
+    clean)."""
     spec = load(spec_or_path)
     out = []
     for th in themes:
         try:
-            _, m = build(spec, th)
+            svg, m = build(spec, th)
         except (KeyError, ValueError) as e:
             return [f"spec: {e}"]
-        out += [f"[{th}] {p}" if p.startswith("contrast") else p for p in validate(m, th)]
+        found = [f"[{th}] {p}" if p.startswith("contrast") else p for p in validate(m, th)]
+        # what the check of the rendered file would refuse, unless the model's rule of that name said it already
+        said = {p.replace(f"[{th}] ", "").split(":")[0] for p in found}
+        out += found + [f"[{th}] rendered {p}" for p in check_svg_text(svg) if p.split(":")[0] not in said]
     return sorted(set(out), key=out.index)
 
 
 _NUM = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+_PATH_TOKEN = re.compile(r"[A-Za-z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+_PATH_ARGS = {"M": 2, "L": 2, "T": 2, "H": 1, "V": 1, "C": 6, "S": 4, "Q": 4, "A": 7}  # numbers one command takes
+
+
+def _path_points(d: str) -> tuple:
+    """The x and the y values a path goes through, control points included, in absolute coordinates. An arc counts by
+    where it ends: its radii, angle and flags are no points."""
+    tokens, xs, ys = _PATH_TOKEN.findall(d), [], []
+    x = y = x0 = y0 = 0.0
+    cmd, k = "", 0
+    while k < len(tokens):
+        if tokens[k].isalpha():
+            cmd, k = tokens[k], k + 1
+            if cmd in "Zz":
+                x, y = x0, y0
+            continue
+        n = _PATH_ARGS.get(cmd.upper())
+        if not n or k + n > len(tokens):
+            break
+        v, k = [float(t) for t in tokens[k:k + n]], k + n
+        dx, dy = (x, y) if cmd.islower() else (0.0, 0.0)
+        kind = cmd.upper()
+        if kind == "H":
+            points = [(v[0] + dx, y)]
+        elif kind == "V":
+            points = [(x, v[0] + dy)]
+        else:
+            v = v[5:] if kind == "A" else v
+            points = [(a + dx, b + dy) for a, b in zip(v[0::2], v[1::2])]
+        x, y = points[-1]
+        if kind == "M":
+            x0, y0, cmd = x, y, "l" if cmd == "m" else "L"  # more pairs after a move draw lines
+        xs += [p[0] for p in points]
+        ys += [p[1] for p in points]
+    return xs, ys
 
 
 def _shape_bbox(tag, el):
@@ -1292,10 +1342,11 @@ def _shape_bbox(tag, el):
         if tag == "circle":
             cx, cy, r = float(el.get("cx", 0)), float(el.get("cy", 0)), float(el.get("r", 0))
             return Rect(cx - r, cy - r, 2 * r, 2 * r)
-        nums = [float(n) for n in _NUM.findall(el.get("d") or el.get("points") or "")]
-        if tag == "path":  # drop arc radii/flags is overkill; extents of all numbers are a safe over-estimate
-            pass
-        xs, ys = nums[0::2], nums[1::2]
+        if tag == "path":
+            xs, ys = _path_points(el.get("d") or "")
+        else:
+            nums = [float(n) for n in _NUM.findall(el.get("points") or "")]
+            xs, ys = nums[0::2], nums[1::2]
         if xs and ys:
             return Rect(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
     except (TypeError, ValueError):
@@ -1306,8 +1357,12 @@ def _shape_bbox(tag, el):
 def check_svg(path) -> list:
     """Checks for any SVG file: viewBox, title, no scripts/external refs, type size, and text contrast measured
     against the filled shape painted underneath each text (painter's order, translate() transforms)."""
+    return check_svg_text(Path(path).read_text(errors="ignore"))
+
+
+def check_svg_text(raw: str) -> list:
+    """check_svg's rules on an SVG's text."""
     P = []
-    raw = Path(path).read_text(errors="ignore")
     if "<!DOCTYPE" in raw or "<!ENTITY" in raw:
         return ["svg: DOCTYPE/ENTITY declarations are not allowed (entity expansion risk)"]
     try:
