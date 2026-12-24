@@ -13,7 +13,6 @@
 #
 # Tests carry comments, not docstrings (`dev test prove` leaves out tests with one).
 # Run: python3 -m unittest tests.test_state_e2e
-import argparse
 import calendar
 import contextlib
 import copy

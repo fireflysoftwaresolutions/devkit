@@ -10,7 +10,6 @@ All checks are local and fast: they read the CLIs' own credential caches, never 
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 from . import core
 from .core import HOME

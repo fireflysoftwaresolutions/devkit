@@ -247,7 +247,7 @@ _dev_here='tasks steps plans branches worktrees'
 _dev_spec() {
   c='' o='' v='' p='';
   case "$1" in
-    '') c='help ls go alias status clone new adopt open claude codex handoff-import handoff session task note plan flow progress time delivery lesson bug sleep jobs audit report rm mv cp files find grep diff stubs team initiative overview standup dashboard config agents calver plugin wt backup sync du free gc canary ci watch watches branch commit rebase push pr run release issue git gh test mcp desktop crew ext impeccable visual doctor install docs sec diagram setup prompt update docker version completion' o='-h --help' ;;
+    '') c='help ls go alias status clone new adopt open claude codex handoff-import handoff session task note plan flow progress time delivery lesson bug sleep jobs audit report rm mv cp files find grep diff stubs dead team initiative overview standup dashboard config agents calver plugin wt backup sync du free gc canary ci watch watches branch commit rebase push pr run release issue git gh test mcp desktop crew ext impeccable visual doctor install docs sec diagram setup prompt update docker version completion' o='-h --help' ;;
     'help') o='-h --help' ;;
     'ls') o='-h --help --offline --names --all --json' ;;
     'go') o='-h --help' p='l:projects:-:: l:worktrees:@1::' ;;
@@ -364,6 +364,7 @@ _dev_spec() {
     'grep') o='-h --help -i --ignore-case -s --case-sensitive -F --fixed -w --word -g --glob -t --type -l --files -C --context --count --max --max-per-file --all --ast --lang --json' v='-g=n --glob=n -t=n --type=n -C=n --context=n --max=n --max-per-file=n --lang=n' p='n *f' ;;
     'diff') o='-h --help --staged --cached --word --names --syntax -U --unified --max --fold --no-index' v='-U=n --unified=n --max=n --fold=n' p='*l:branches:-::f' ;;
     'stubs') o='-h --help --staged --since --all --json -p --project' v='--since=l:branches:-:: -p=l:projects:-:: --project=l:projects:-::' p='*f' ;;
+    'dead') o='-h --help --changed --all --duplicates --accept --baseline --why --prune --json' v='--accept=n --why=n' p='*f' ;;
     'team') o='-h --help --hours' v='--hours=n' ;;
     'initiative') c='new add rm ls show' o='-h --help' ;;
     'initiative new') o='-h --help --title --projects' v='--title=n --projects=l:projects:ids::' p='n' ;;

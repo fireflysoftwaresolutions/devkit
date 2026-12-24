@@ -46,7 +46,7 @@ import contextvars
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import core, state
+from . import state
 
 _CONTEXT_NOTIFICATIONS = contextvars.ContextVar("devkit_context_notifications", default=None)
 
@@ -93,7 +93,6 @@ KINDS = ("question", "decision", "ready", "member", "ci", "notice", "peer")
 PEER_REASONS_MAX = 5  # reasons of each kind can_arrive lists from other sessions
 EXIT = {"events": 0, "error": 1, "nothing": 2, "timeout": 3, "superseded": 5}
 BACKGROUND_MIN = 240  # a Claude Code background command: one notification when it exits, no 30-minute limit
-MONITOR_MIN = 28  # under a Claude Code Monitor, which ends after 30 minutes
 FOREGROUND_MIN = 9  # a crew member in the foreground: under a shell's 10-minute limit (Codex runs it whole)
 # Claude Code moves a crew member's foreground command to the background after 3 minutes, whatever Bash timeout it
 # asks for (its result says "subagentCapApplied"), so the member gets its turn back with no answer while the wait goes

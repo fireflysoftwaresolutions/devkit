@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 
 from devkit import testx  # noqa: E402
-from test_testx import Env, dev, edit, write  # noqa: E402
+from test_testx import Env, dev, edit  # noqa: E402
 
 TEST_SIZE = """
     import pytest

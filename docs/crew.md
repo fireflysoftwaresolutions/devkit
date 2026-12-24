@@ -386,8 +386,9 @@ Most work starts in a project with code, and often without a document of its arc
 there:
 
 1. `dev flow map` reads the code and writes `architecture-as-found.md` in the project's plans folder: the modules and what
-   each uses, modules that depend on each other, processes, contracts, stores, what tests reach, and the files where change
-   and size meet. Run it again whenever you like; `dev flow map --age` says how many commits it is behind.
+   each uses, modules that depend on each other, processes, contracts, stores, what tests reach, how much looks dead in each
+   module, and the files where change and size meet. Run it again whenever you like; `dev flow map --age` says how many
+   commits it is behind.
 2. The map ends in the questions the code cannot answer, such as what must never break and why it is built this way. Answer
    each with its source, or write `unknown:` and how to learn it. An honest gap is better than an invented reason, and your
    answers survive the next run.
@@ -934,6 +935,7 @@ each check that fails, naming every missing item and the command that fixes it:
    | Skills | The skills of each procedure phase it worked in, and the skills devkit's rules require for the files it changed |
    | Unfinished work | No stubs, placeholders, or untracked TODOs in the files it changed |
    | Tests | No test that cannot fail in the test files it changed |
+   | Dead code | No code it wrote that surely nothing uses or that can never run, without a [reason](dead-code.md#keep-something-with-a-reason) |
    | Lessons | Two or more refusals answered with a lesson that was recorded or counted: a `dev lesson add` or `dev lesson recur` whose output shows the lesson's id with its check mark (a refused add or a recur of no lesson does not count, whatever its exit code), or a vote on the bug a refusal's marker names. A refusal the [bug registry](bug-registry.md) served a workaround for in the session, or one an open lesson of the project, its initiatives, or the global scope covers, owes nothing |
    | Background work | Every started command has ended; native completion or a correlated terminal output must establish its result before it can support verification |
 
@@ -1225,7 +1227,7 @@ guardrails are devkit's own commands and records, and advice in a member's conte
 | Steps change only with evidence | closing a step needs `--check`, and a member's step ends done only on its evidence, otherwise unverified (`E-evidence`); a step whose dependencies are open is refused, except a review step after unverified work (`E-deps`); a finished step whose dependency was reopened is rechecked before the run ends: it clears when it finishes again after that dependency, or with `dev progress confirm <step> --why "…"` (`E-recheck`); keeping a step open while gate findings remain is planned (`E-gate-findings`) |
 | Mistakes are fixable and visible | `dev progress reopen` or `dev progress skip` with `--why`, and `dev progress add`; every change is in `dev progress history` (`E-fixable`) |
 | A member that never reports back | after `progress.stale_agent_hours` (6) its lane is closed as lost and its step goes back to pending, for its member's next lane (`E-lost-lane`) |
-| Every report is checked | the status block, the step's record, and the crew gates at SubagentStop (`E-status-block`, `E-step-records`, `E-proofs`, `E-skills`, `E-stubs`, `E-tests-fail`, `E-lessons`, `E-background`) |
+| Every report is checked | the status block, the step's record, and the crew gates at SubagentStop (`E-status-block`, `E-step-records`, `E-proofs`, `E-skills`, `E-stubs`, `E-tests-fail`, `E-dead`, `E-lessons`, `E-background`) |
 | Only the tech lead plans, assigns, and decides | from a lane, `assign`, `begin`, `reopen`, `skip`, `confirm`, `done`, `decide`, `withdraw`, and `mode` are refused, and in the main session they need a call its token verifies: a script run by path from the call's own shell counts, a background command does not (`E-main-only`, `E-caller`) |
 | Decisions | guided waits for your decisions; auto records the recommended option and goes on (`E-decisions`) |
 

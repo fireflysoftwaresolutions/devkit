@@ -25,7 +25,7 @@ import _hermetic  # noqa: E402
 _hermetic.activate()
 sys.path.insert(0, str(ROOT / "lib"))
 
-from devkit import audit, hooks, identity, state  # noqa: E402
+from devkit import hooks, identity, state  # noqa: E402
 from devkit import progress as pg  # noqa: E402
 from codexrollout import OTHER, SID, SUB, Rollout  # noqa: E402
 from test_identity_token import LANE, TokenCase  # noqa: E402

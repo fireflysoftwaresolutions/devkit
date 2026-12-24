@@ -20,7 +20,6 @@ include them), and `dev stubs` (a change or a whole repository).
 """
 from __future__ import annotations
 
-import fnmatch
 import os
 import re
 import subprocess
@@ -232,10 +231,6 @@ def commit_gate(top: str, command: str) -> str | None:
     if not uniq:
         return None
     return message(uniq) + " Commit after that, or with dev commit --wip when the work is meant to stay unfinished."
-
-
-def matches_any(rel: str, globs) -> bool:
-    return any(fnmatch.fnmatch(rel, g) for g in globs or [])
 
 
 def cmd(a) -> int:

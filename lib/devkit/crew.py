@@ -555,6 +555,8 @@ ENFORCEMENT = (
      "devkit.gates.crew_gates", "enforced"),
     ("E-tests-fail", "A member's new tests can fail", "SubagentStop: the crew gates", "devkit.gates.crew_gates",
      "enforced"),
+    ("E-dead", "A member's change adds no code that surely nothing uses, without a reason", "SubagentStop: the crew gates",
+     "devkit.gates.crew_gates", "enforced"),
     ("E-lessons", "A member records a lesson after a repeated refusal", "SubagentStop: the crew gates",
      "devkit.gates.crew_gates", "enforced"),
     ("E-background", "A member's background commands have ended before it reports (Claude Code; the tech lead is "

@@ -27,7 +27,7 @@ import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit 
 from devkit import canary, cli, core, desktop, hooks, mcp, prompt, skillguard, state  # noqa: E402
 from devkit import continuity as ct  # noqa: E402
 from devkit import progress as pg  # noqa: E402
-from test_continuity import SID, T0, Base, fixture  # noqa: E402
+from test_continuity import SID, T0, Base  # noqa: E402
 
 SUMMARY_WITHOUT_REQUESTS = "<summary>The session works on a release. Nothing else is recorded here.</summary>"
 

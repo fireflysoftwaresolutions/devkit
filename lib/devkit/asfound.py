@@ -212,7 +212,7 @@ def _churn(top, module) -> Counter:
 
 def facts(top) -> dict:
     """What the code shows, as data."""
-    from . import pipelines, testx
+    from . import dead, pipelines, testx
     top = str(top)
     listed = [f for f in testx._ls(top, "-co", "--exclude-standard") if not os.path.islink(os.path.join(top, f))]
     files = [f for f in listed if _ext(f) in SOURCE]
@@ -229,13 +229,15 @@ def facts(top) -> dict:
             for used, users in repo.graph(lang).items():
                 if module.get(used) and _read(top, used).strip() and any(u in tested for u in users):
                     reached[module[used]] += 1
+    unused = dead.per_module(top, module)
     mods = []
     for m in sorted(set(module.values())):
         own = [f for f in code if module[f] == m]
         langs = Counter(SOURCE[_ext(f)] for f in own)
         mods.append({"name": m, "files": len(own), "lines": sum(lines[f] for f in own),
                      "language": langs.most_common(1)[0][0], "uses": [k for k, _ in uses.get(m, Counter()).most_common()],
-                     "changes": sum(churn[f] for f in own), "tested": reached[m]})
+                     "changes": sum(churn[f] for f in own), "tested": reached[m],
+                     "dead": None if unused is None else unused[m]})
     mods.sort(key=lambda x: -x["lines"])
     stores = sorted({(m.group(1).lower(), f) for f in listed if re.search(
         r"(^|/)(docker-)?compose[^/]*\.ya?ml$|(^|/)(application[^/]*\.(ya?ml|properties)|\.env\.example|\.env\.sample)$", f)
@@ -263,14 +265,14 @@ def render(d: dict) -> str:
     """The part of the map devkit writes."""
     rows = [f"| `{m['name']}` | {m['language']} | {m['files']} | {m['lines']} | "
             + (", ".join(f"`{u}`" for u in m["uses"][:6]) + (f" +{len(m['uses']) - 6}" if len(m["uses"]) > 6 else "") or "–")
-            + f" | {m['tested'] or 'none seen'} | {m['changes']} |" for m in d["modules"][:SHOWN]]
+            + f" | {m['tested'] or 'none seen'} | {m['changes']} | {'not read' if m['dead'] is None else m['dead']} |" for m in d["modules"][:SHOWN]]
     more = len(d["modules"]) - SHOWN
     return "\n".join([
         START, f"_Read from the code at {d['head'] or 'no commit'} on {time.strftime('%Y-%m-%d')} by `dev flow map`. Do not "
         f"edit this part: it is written again at each run._", "",
         f"{d['files']} source files and {d['tests']} test files. " + ", ".join(f"{k}: {n}" for k, n in d["languages"]) + ".",
-        "", "## Modules", "", "| Module | Language | Files | Lines | Uses | Files a test imports | Changes in 6 months |",
-        "| --- | --- | --- | --- | --- | --- | --- |"] + rows + ([f"\n{more} smaller modules are not listed."] if more > 0 else [])
+        "", "## Modules", "", "| Module | Language | Files | Lines | Uses | Files a test imports | Changes in 6 months | "
+        "Looks dead (`dev dead --all`) |", "| --- | --- | --- | --- | --- | --- | --- | --- |"] + rows + ([f"\n{more} smaller modules are not listed."] if more > 0 else [])
         + ([] if d["graphed"] else ["\ndevkit reads no imports of these languages: what each module uses is unknown."])
         + ["", "## Modules that depend on each other", "",
            _list([", ".join(f"`{x}`" for x in c) for c in d["cycles"][:6]], "None found."),

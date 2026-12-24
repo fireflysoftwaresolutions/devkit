@@ -10,7 +10,6 @@
 # plan. The bash tests call the generated _dev with COMP_WORDS, as bash does on Tab.
 # Tests carry comments, not docstrings (`dev test prove` leaves out tests with one).
 # Run: python3 -m unittest tests.test_cli_completion
-import argparse
 import json
 import os
 import re

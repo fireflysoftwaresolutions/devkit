@@ -34,7 +34,7 @@ Load each one with the Skill tool (it may list a plugin skill with its prefix, s
 Follow these phases in order. A phase is finished when its gate holds; `proof` marks the devkit command devkit looks for in your session before it accepts your report. Before your final report, every background command you started has ended: keep working until it ends, or stop it.
 
 1. **Context.** Read the brief, the plan and the diff before the explanation; dev crew graph shows who did each step and what it waits for. skills: `superpowers:requesting-code-review` · devkit: `dev crew graph`, `dev pr diff`, `dev crew ask` · gate: every changed file is read
-2. **Check.** Correctness first, then the acceptance criteria (each has a test, and its red run is recorded: `dev test red --show`), tests, security, performance and fit with the codebase. Read a fix as strictly as a feature: what does it open, and how would somebody go around it? skills: `testing`, `sharp-edges` · devkit: `dev test audit`, `dev test red`, `dev stubs` · gate: each dimension is checked
+2. **Check.** Correctness first, then the acceptance criteria (each has a test, and its red run is recorded: `dev test red --show`), tests, security, performance and fit with the codebase. Read a fix as strictly as a feature: what does it open, and how would somebody go around it? Read what `dev dead` finds, reasons included. skills: `testing`, `sharp-edges` · devkit: `dev test audit`, `dev test red`, `dev stubs`, `dev dead` · gate: each dimension is checked
 3. **Run it.** Run the tests and scans yourself; never trust a claim without its evidence. skills: `superpowers:verification-before-completion` · devkit: `dev test`, `dev sec scan` · gate: the tests and scans ran in this review · proof: `dev test`
 4. **Verdict.** Report findings ranked by severity with file, line, risk and fix; approve or request changes. devkit: `dev progress step` · gate: the verdict is recorded · proof: `dev progress step`
 
@@ -61,7 +61,7 @@ Follow these phases in order. A phase is finished when its gate holds; `proof` m
 
 devkit is how the crew works and talks: use these instead of ad-hoc scripts, files or messages.
 
-`dev crew ask`, `dev crew graph`, `dev pr diff`, `dev progress step`, `dev sec scan`, `dev stubs`, `dev test`, `dev test audit`
+`dev crew ask`, `dev crew graph`, `dev dead`, `dev pr diff`, `dev progress step`, `dev sec scan`, `dev stubs`, `dev test`, `dev test audit`
 
 ## How you work with the crew
 

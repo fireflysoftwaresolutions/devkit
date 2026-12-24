@@ -6,7 +6,6 @@
 # Tests carry comments, not docstrings (`dev test prove` leaves out tests with one).
 # Run: python3 -m unittest tests.test_hooks_wiring
 import contextlib
-import io
 import json
 import os
 import re
@@ -23,11 +22,10 @@ import _hermetic  # noqa: E402
 
 _hermetic.activate()  # a probe that imports this module by path gets the suite's temporary home too
 
-from devkit import audit, bugs, canary, core, hooks, lanescope, progress as pg, registry, stubs, work  # noqa: E402,E501
+from devkit import audit, canary, core, hooks, lanescope, progress as pg, registry, stubs, work  # noqa: E402,E501
 from test_language_neutral_hooks import HookCase  # noqa: E402
 from test_progress import gates_passed, launch  # noqa: E402
 import test_threaded_turn_endings as turns  # noqa: E402  (its TurnCase fixture; its tests run in their own module)
-from test_bugs_sync import FakeClient, _bot, _issue, _record  # noqa: E402
 
 HOME = Path(__file__).resolve().parents[1]
 GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}

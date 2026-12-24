@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for devkit. Run: python3 -m unittest discover -s tests -v"""
 import json
-import os
 import sys
 import tempfile
 import unittest

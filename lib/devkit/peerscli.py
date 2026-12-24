@@ -22,13 +22,11 @@ import re
 import time
 
 COMMANDS = ("ls", "tell", "ask", "answer", "inbox", "read", "ack", "replay", "claim", "release", "claims", "escalate", "escalations")
-WRITES = ("tell", "ask", "answer", "claim", "release", "escalate")  # the tech lead's alone
 COMMANDS_HELP = ("ls: the agent sessions on this Mac · tell, ask: a note or a question to other sessions · answer: "
                  "reply to a question · inbox: paged message previews · read: full-body pages · ack: an exact digest "
                  "receipt · replay: retry pending intents · claim, release: hold or give up "
                  "a shared resource · claims: the claims that hold · escalate: a disagreement for the developer · "
                  "escalations: the open ones")
-INBOX_SHOWN = 20  # the latest messages `dev session inbox` prints without --all
 _FOR = re.compile(r"(\d+(?:\.\d+)?)\s*(m|min|mins|minutes?|h|hours?)?", re.IGNORECASE)
 
 

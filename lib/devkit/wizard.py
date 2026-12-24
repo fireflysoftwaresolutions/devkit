@@ -1023,11 +1023,6 @@ def _valid_repo(login: str):
     return check
 
 
-def _code(text: str) -> str:
-    """`commands` in bold, the rest as is."""
-    return re.sub(r"`([^`]+)`", lambda m: tui.bold(m.group(1)), text)
-
-
 class _Q:
     """One question of a section: its answer key, a short label for the answered list, and a prompt factory."""
 
@@ -1186,16 +1181,6 @@ def _ended(rc) -> str:
     if rc == CRASH_EXIT and getattr(rc, "crash", None):
         return f"devkit crashed (exit code {int(rc)})"
     return f"exit code {int(rc)}"
-
-
-def _reasons(rc, tail=(), part="", n=4) -> list:
-    """Why a child failed, for a step's detail: the part it was in, then devkit's crash notice and crash file, or the
-    last lines it wrote on stderr, or else its last output lines."""
-    out = [f"in {part}"] if part else []
-    crash = getattr(rc, "crash", [])
-    if crash:
-        return out + [crash[0]] + ([f"Details: {rc.crash_file}"] if rc.crash_file else [])
-    return out + ((getattr(rc, "err", []) or [x for x in tail if x])[-n:])
 
 
 @contextmanager

@@ -13,7 +13,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,7 +25,7 @@ import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit 
 from devkit import approvals, cli, hooks, progress as pg, work  # noqa: E402
 from test_progress import launch  # noqa: E402
 from test_state_e2e import dev, patch_if  # noqa: E402
-from test_watch import Script, WatchCase, watch  # noqa: E402
+from test_watch import WatchCase, watch  # noqa: E402
 
 TANK_REPORT = ("**[Firefly> DevKit · Backend engineer (Tank)]** acme/api · `main` · the API\n"
                "- **Done:** the API\n- **Check:** ✓ 9 API tests pass\n- **Next:** the tech lead")

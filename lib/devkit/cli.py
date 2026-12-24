@@ -84,6 +84,7 @@ COMMANDS = [
         ("issue ls|view|create", "Issues, compact"),
         ("git … · gh …", "Escape hatches to git and gh, with the same policy checks"),
         ("stubs [--staged|--all]", "Unfinished work: stubs, placeholders, TODOs without a task (also checked on commit)"),
+        ("dead [--all] [--duplicates]", "Dead code: unused, unreachable, or copied; accept with a reason; never deletes"),
         ("test [run|plan|prove|audit]", "Tests: last failures first, then what your changes can affect; prove and "
                                         "audit check that tests can fail"),
         ("crew [show|brief|route|delegate|next|owner|ask|mode|decide|graph|rules|raci]",
@@ -5603,6 +5604,9 @@ def build_parser(only: str = None):
     if wanted("stubs"):
         from . import stubs as _stubs
         _stubs.register(add)
+    if wanted("dead"):
+        from . import dead as _dead
+        _dead.register(add)
     add("team", cmd_team, "Who is working on what, across machines and developers").add_argument(
         "--hours", type=float, default=24)
     p = add("initiative", cmd_initiative, "Cross-project initiatives (integrations, platforms, programmes)")
