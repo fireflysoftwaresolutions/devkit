@@ -264,6 +264,26 @@ class WorkspaceRunTests(unittest.TestCase):
             edit(r, {**WIDER, new: "from lockers.size import fits\n\n\ndef test_ten():\n    assert fits(10)\n"})
             self.assertEqual((0, {new + "::test_ten": "proves the change"}), self.prove(r, new))
 
+    def test_a_fixture_that_fails_without_the_change_proves_nothing(self):
+        new = "packages/lockers/tests/test_edge.py"
+        with Env() as e:
+            r = self.repo(e)
+            edit(r, {**WIDER, new: """
+                import pytest
+                from lockers.size import fits
+
+
+                @pytest.fixture
+                def locker():
+                    assert fits(10)
+                    return 10
+
+
+                def test_ten(locker):
+                    assert locker == 10
+                """})
+            self.assertEqual((2, {new + "::test_ten": testx._SETUP_STOPPED}), self.prove(r))
+
     def test_a_recorded_failure_runs_again_until_it_passes(self):
         with Env() as e:
             r = self.repo(e)

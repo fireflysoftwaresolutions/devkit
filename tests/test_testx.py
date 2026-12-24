@@ -2786,7 +2786,7 @@ class CalcTests(unittest.TestCase):
             rows = {t["id"]: t for t in json.loads(out)["tests"]}
             self.assertEqual(rows["test_calc.CalcTests.test_mul"]["verdict"], "proves the change")
             self.assertEqual(rows["test_calc.TableTests.test_six"]["verdict"],
-                             "cannot be proven: stops in its class or module setup without the change")
+                             "cannot be proven: fails in its setup or teardown without the change, not in its body")
             self.assertIn("has no attribute 'mul'", rows["test_calc.TableTests.test_six"]["message"])
 
     # a test module whose top level reads a name the change adds raises AttributeError on import without the change.

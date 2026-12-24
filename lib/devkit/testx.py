@@ -2152,6 +2152,8 @@ def parse_junit(text, top, base, runner) -> list:
         out.append(_case(id_, file, line, status, msg, tc.get("time") or 0, name))
         if bad is not None:
             out[-1]["failure"] = _failure_of(msg, error=bad.tag == "error")
+            if runner == "pytest" and bad.tag == "error" and not module:
+                out[-1]["stopped"] = "setup"  # pytest's error is a fixture's, in setup or teardown: never the body's
     return out
 
 
@@ -2337,6 +2339,7 @@ _UT_NEXT = re.compile(r"^([A-Za-z_]\w*) \(([\w.]+)\) \.\.\. (.*)$")
 _UT_STATUS = re.compile(r"(ok|FAIL|ERROR|expected failure|unexpected success|skipped(?: '.*'| \".*\")?)\s*$")
 _UT_STOP = re.compile(r"^(?:[=-]{20,}\s*$|Ran \d+ tests? in )")
 _UT_FRAME = re.compile(r'^\s*File "(.+?)", line (\d+), in ')
+_UT_AROUND = re.compile(r", in (?:async)?(?:setUp|SetUp|tearDown|TearDown)\s*$")
 _UT_LOADER = ("unittest.loader._FailedTest", "unittest.loader.ModuleImportFailure")
 
 
@@ -2441,7 +2444,15 @@ def parse_unittest(text, top, runner, names=()) -> list:
         msg = next((b.strip() for b in body[after:] if b.strip() and not b.startswith((" ", "\t"))), "") or \
             _first_line("\n".join(b for b in body if not b.startswith("Traceback")))
         prev = cases.get(id_)
+        # where the last traceback starts: a method unittest calls around the test is no failure of the test's body
+        last = max([k for k, b in enumerate(body) if b.startswith("Traceback (most recent call last)")], default=0)
+        around = next((_UT_AROUND.search(body[k]) for k, _ in frames if k > last), None)
+        if around and prev and prev["status"] == "failed" and prev["message"] and not prev.get("stopped"):
+            i = j  # the test's own failure is already here: its tearDown's comes on top
+            continue
         cases[id_] = _case(id_, file or (prev or {}).get("file", ""), line, "failed", msg, 0, m.group(2))
+        if around:
+            cases[id_]["stopped"] = "setup"
         # FAIL: the test's assertion failed; ERROR: it raised something else
         cases[id_]["failure"] = ("assertion" if m.group(1) == "FAIL" else "an unexpected success"
                                  if m.group(1) == "UNEXPECTED SUCCESS" else _failure_of(msg, error=True))
@@ -2823,7 +2834,8 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
     text = "".join(out)
     cases = {}
     for c in _collect(top, runner, cmd, text, t0):
-        if c["id"] not in cases or c["status"] == "failed":
+        held = cases.get(c["id"])  # pytest reports a test whose body and teardown both failed twice: the body's stays
+        if held is None or c["status"] == "failed" and not (held["status"] == "failed" and c.get("stopped")):
             cases[c["id"]] = c
     # a name asked for that no longer exists (renamed or deleted) selects no test: it is not a failure of this run
     not_found = [c["id"] for c in cases.values() if c.get("not_found")]
@@ -4987,7 +4999,8 @@ def _no_runner(a, f) -> str:
 
 _IMPORTS_ADDED = "cannot be proven: imports a file the change adds"
 _IMPORT_STOPPED = "cannot be proven: stops at an import without the change"
-_SETUP_STOPPED = "cannot be proven: stops in its class or module setup without the change"
+_SETUP_STOPPED = "cannot be proven: fails in its setup or teardown without the change, not in its body"
+_SKIPPED_WITHOUT = "cannot be proven: its runner skips it, or expects its failure, without the change"
 # inconclusive outcomes, listed, never red
 _CHECKOUT_IMPORT = "cannot be proven: imported the checkout's "  # + the changed files it imported
 _NO_IMPORT_RECORD = "cannot be proven: no record of what the run imported"
@@ -5003,8 +5016,8 @@ _JS_KEPT = "cannot be proven: its module keeps its change: " + _JS_NOT_REBUILT
 # is now (_prove): + what it raised
 _NOT_ASSERTION = "cannot be proven: without the change it fails on "
 
-_NOT_PROVEN = ("skipped", "expected failure", _IMPORTS_ADDED, _IMPORT_STOPPED, _SETUP_STOPPED, _NO_IMPORT_RECORD,
-               _NOT_FROM_COPY, _JS_KEPT)
+_NOT_PROVEN = ("skipped", "expected failure", _IMPORTS_ADDED, _IMPORT_STOPPED, _SETUP_STOPPED, _SKIPPED_WITHOUT,
+               _NO_IMPORT_RECORD, _NOT_FROM_COPY, _JS_KEPT)
 
 
 def _not_proven(verdict: str) -> bool:
@@ -5800,6 +5813,10 @@ def _prove(a, top, runners) -> int:
                     cover = _cover(res, f, _id(i))
                     found.setdefault((f, _id(i)), {"file": f, "id": _id(i), "passes": 0,
                                                    "message": cover[1] if cover else "did not run"})
+                if not ids and res and not any(k[0] == f for k in found):  # no result is this file's: say so
+                    cover = _cover(res, f, f) or ("", res["failures"][0]["message"] if res["crash"] else "did not run")
+                    found[(f, f)] = {"file": f, "id": f, "passes": 0, "message": cover[1],
+                                     "skips": runs if res.get("unattributed_skips") else 0}
         without, by_file = {}, {}  # by_file: a test file's own import evidence, when the run's was incomplete
         if not problem:
             for f, text in inner.items():  # before _restore_base, which clears the copy's bytecode caches
@@ -5813,7 +5830,7 @@ def _prove(a, top, runners) -> int:
                                 **({"isolated_imports": True} if isolated else {}))
                 imports_attested = imports_attested and res.get("imports_attested") is True
                 for key, c in place(res, members):
-                    without[key] = (c["status"], c["message"], "load" if c.get("load_failed") else "",
+                    without[key] = (c["status"], c["message"], "load" if c.get("load_failed") else c.get("stopped", ""),
                                     c.get("failure") or "an error its runner did not name")
                 # a test with no result of its own: only a failure that stopped it before it ran says what happened
                 # to it; else it did not run, as far as anyone can tell
@@ -5910,7 +5927,8 @@ def _prove(a, top, runners) -> int:
                    # or member only the support's edit gives) says nothing about what it asserts
                    f"{_NOT_ASSERTION}{failure}, not on an assertion" if key in rerun and not again_now.get(key) else
                    "proves the change" if st == "failed" else
-                   "does not test the change" if st == "passed" else "did not run without the change")
+                   "does not test the change" if st == "passed" else
+                   _SKIPPED_WITHOUT if st in ("skipped", "expected_failure") else "did not run without the change")
         rows.append({"id": rec["id"], "file": rec["file"], "with_change": f"{p}/{runs}", "without_change": st,
                      "verdict": verdict, "message": msg if st == "failed" else rec["message"],
                      # no record of a JavaScript run's imports: only the workspace links were checked
@@ -5972,8 +5990,10 @@ def _prove(a, top, runners) -> int:
                                           "change they stop at the import, before any assertion:"),
                 (_IMPORT_STOPPED, ui.WARN, "cannot be proven: without the change they stop at an import or collection "
                                            "error, before any assertion:"),
-                (_SETUP_STOPPED, ui.WARN, "cannot be proven: without the change their class or module setup fails, "
-                                          "before any assertion:"),
+                (_SETUP_STOPPED, ui.WARN, "cannot be proven: without the change their setup or teardown fails (a "
+                                          "fixture, setUp, a class or module setup), not their body:"),
+                (_SKIPPED_WITHOUT, ui.WARN, "cannot be proven: without the change their runner skips them, or expects "
+                                            "their failure:"),
                 (_NO_IMPORT_RECORD, ui.WARN, "cannot be proven: the run without the change left no record of the "
                                              "files it imported (a Python started with -I, -S or -E, or with a "
                                              "PYTHONPATH without devkit's recorder, skips the record" +
@@ -6015,6 +6035,10 @@ def _prove(a, top, runners) -> int:
         if verdict == "proves the change" and any(x.get("imports_checked") for x in mine):
             print(ui.dim("    for JavaScript, prove checks only that no node_modules link resolves a workspace package "
                          "into the checkout: nothing records which files the run without the change imported"))
+    if not a.since and any(x["verdict"] in (_IMPORTS_ADDED, _IMPORT_STOPPED) for x in rows):
+        print(f"  {ui.ARROW} the run without the change is {label}, which lacks everything this branch added. For a later "
+              f"change on the branch, name the commit before it: dev test prove --since <ref> (HEAD: the uncommitted "
+              f"changes)")
     if rc == 2:
         print(f"{ui.WARN} nothing proven: no new or changed test here could be proven against the change")
     return rc
