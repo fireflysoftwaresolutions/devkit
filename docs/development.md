@@ -123,8 +123,9 @@ module in one of its groups: `tests/test_architecture_doc.py` fails until you do
 
 - **Standard library only, Python 3.9 compatible.** `dev` runs with Homebrew Python or the macOS system
   `/usr/bin/python3`, with no virtualenv, or dependencies.
-- **Hooks fail open and return fast.** Every hook handler catches all errors, logs them and exits 0; slow work is
-  spawned detached. A devkit bug must never block or break an agent session. Each hook run keeps to a time budget
+- **Hooks fail open and return fast.** Every hook handler catches all errors, logs them and exits 0, except the one that
+  guards the settings devkit manages (`hooks.config_change`): it refuses a change it cannot check. Slow work is spawned
+  detached. A devkit bug must never block or break an agent session. Each hook run keeps to a time budget
   (`budget.py`): what keeps devkit correct runs first and never asks `budget.allows()`, every lock wait ends by the
   deadline (`budget.wait()`), and only bookkeeping the next hook does again asks `allows()` before it starts.
 - **Start in a tenth of a second.** Every tool call runs a hook, so a session pays a command's start-up hundreds of

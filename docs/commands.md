@@ -1610,7 +1610,7 @@ that the branch map shows as not backed up, with the checks of `dev backup` and 
 private repository; a public one asks first, through `dev backup`), and it never asks. A push that is rejected because another machine pushed first is rebased and
 tried once more; a push that still fails is recorded in the audit trail and shown in "Needs attention" until a push succeeds.
 
-You rarely need to run it: devkit queues a background sync within seconds of every commit, push, merge, tag, PR,
+You rarely need to run it: devkit queues a background sync at every commit, push, merge, tag, PR,
 release, and handoff change (see [Teams and machines › Near-real-time sync](teams.md#near-real-time-sync)), and the
 `sync` job runs it every hour.
 

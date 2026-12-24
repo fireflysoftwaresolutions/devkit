@@ -618,10 +618,10 @@ yourself in Terminal, review the plan, and apply it.
 If a new release misbehaves, `dev install --version <previous version>` switches the hooks back to the copy pinned
 before it.
 
-Prefer to run `dev update` and `dev install` yourself, in Terminal. They change what every hook runs, and running
-sessions keep the old hooks until they restart. An agent can run them too; devkit does not stop it.
+Prefer to run `dev update` and `dev install` yourself, in Terminal. They change what every hook runs: a running
+session runs the new code from its next hook, with the hook list and instructions it loaded at its start until it restarts. An agent can run them too; devkit does not stop it.
 
-A Claude Code or Codex session reads its instructions and hooks when it starts, and keeps them until it ends. That
+A Claude Code or Codex session reads its instructions and its list of hooks when it starts, and keeps them until it ends. That
 is why `dev install` and `dev update`, before they change anything, list the sessions that use devkit and still run,
 and ask once in a terminal:
 

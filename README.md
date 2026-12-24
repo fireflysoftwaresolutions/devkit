@@ -47,7 +47,7 @@ Docker and the background automation, and keeps them that way.
 | `claude/vigilant-jang-ec71c0` branches and AI attribution | Trunk-based naming (`feat/PROJ-142-invoice-export`) and no attribution, checked by `dev branch new`, `dev commit`, and `dev push` for both agents |
 | Claude and Codex behave differently, and settings drift | One set of rules, skills, and hooks for both; drift is repaired; `dev config diff` previews everything |
 | Agents skip the skill that fits the job | Required skills follow the files, commands, and kind of work, in any language: added to subagent briefs, and checked before a turn ends |
-| Nobody knows what is in flight | A shared handoff repository with initiatives, projects, task boards, a team view, status reports, and a dashboard, synced within seconds of every commit, push, and PR |
+| Nobody knows what is in flight | A shared handoff repository with initiatives, projects, task boards, a team view, status reports, and a dashboard, synced within minutes of every commit, push, and PR |
 | The same mistake, made again next month | Blameless lessons, recalled before the work they apply to; devkit records exposure and observed repeats, and a lesson that keeps repeating becomes a test or a lesson rule |
 | Every agent rediscovers the same devkit bug | A public bug registry: a detour found once reaches every agent, and votes rank what the next hotfix fixes |
 | "What did the agent do last night?" | Scheduled jobs you can see and change, and an audit trail of every change and job run, for the whole team |
@@ -203,7 +203,7 @@ devkit is also a plugin for **Claude Code** and **Codex**, installed automatical
 
 - **Context in, record out.** Each session receives the project's handoff note, tasks, locks, initiatives, branch,
   PRs, commands, the last status, and the known pitfalls; its commits, status, and session line are recorded and the
-  handoff repository is pushed within seconds.
+  handoff repository is pushed within minutes.
 - **A welcome.** Each session opens with `dev status` in at most five lines: whether anything needs you, what is
   running, what is next, and where you are. It shows in Claude Code and Codex, in the terminal and in the desktop
   apps.

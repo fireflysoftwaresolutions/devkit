@@ -17,7 +17,7 @@ PAGE = ROOT / "docs" / "architecture.md"
 DIAGRAM = ROOT / "docs" / "diagrams" / "architecture-components.json"
 
 # Modules the page names before the branch that adds them is merged. Empty this list at that merge.
-COMING = ("flow", "flowdocs", "topics", "asfound", "redrun", "mutants")
+COMING = ()
 
 FILE_TYPES = {"py", "json", "jsonl", "md"}  # `config.json` is a file, not a function
 

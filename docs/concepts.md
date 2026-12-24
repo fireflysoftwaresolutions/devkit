@@ -543,7 +543,7 @@ waits on it.
 | --- | --- |
 | Session start (both agents) | Records the session's starting commit, refreshes the project's generated blocks, restores managed settings in the background, injects the context, and queues a sync that pulls the claims of other machines |
 | First prompt of a session that missed session start | Registers the session and injects the same context |
-| A commit, push, merge, tag, PR, or release, by an agent or a `dev` command | A background `dev sync --offline` within about 15 seconds; events in that window share one run (see [Teams and machines › Near-real-time sync](teams.md#near-real-time-sync)) |
+| A commit, push, merge, tag, PR, or release, by an agent or a `dev` command | A background `dev sync --offline` within about 15 seconds, which pushes at most once per `sync.push_interval` (5 minutes); events in that window share one run (see [Teams and machines › Near-real-time sync](teams.md#near-real-time-sync)) |
 | Stop, at most every 2 minutes per session | The same sync: session line, renewal of this machine's locks, presence, map, commit, and push |
 | Session end | The same sync, then the session record is closed |
 | `dev task start`, `release`, `done` | The lock change is committed and pushed at once |
@@ -555,7 +555,7 @@ because another machine pushed first is rebased and tried once more.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/session-lifecycle-dark.svg">
-  <img src="images/diagrams/session-lifecycle-light.svg" alt="A session with devkit: at session start the hooks read the handoff note, tasks, locks, and the lessons that apply and give the agent its context; on each prompt they start the turn clock and add progress records when you ask for status; the pre-tool hook records each tool call, routes crew calls, and adds advice, and the call runs; after a commit, push, merge, tag, PR, or release the hooks sync the handoff repository within seconds, and after slow work they remind the agent to update you; every final message starts with the status block, which the Stop hook records with the session line and the lock renewal, and after a fix it asks once for a lesson; at session end devkit syncs and pushes the private handoff repo to GitHub." width="100%">
+  <img src="images/diagrams/session-lifecycle-light.svg" alt="A session with devkit: at session start the hooks read the handoff note, tasks, locks, and the lessons that apply and give the agent its context; on each prompt they start the turn clock and add progress records when you ask for status; the pre-tool hook records each tool call, routes crew calls, and adds advice, and the call runs; after a commit, push, merge, tag, PR, or release the hooks queue a sync of the handoff repository, and after slow work they remind the agent to update you; every final message starts with the status block, which the Stop hook records with the session line and the lock renewal, and after a fix it asks once for a lesson; at session end devkit syncs and pushes the private handoff repo to GitHub." width="100%">
 </picture>
 
 See also [Commands](commands.md), [Agent setup](agent-setup.md), [Security policy](../SECURITY.md), [Teams and machines](teams.md), and

@@ -186,6 +186,7 @@ The [delivery diagram](delivery.md) shows the path. Behind it:
 | Every hook | Fails open: it logs its own error, and the session goes on. The settings hook is the exception, below | `hooks.run` |
 | Every hook | Ends before the agent's time limit: lock waits stop at a deadline, and work that can wait is skipped | `budget.Budget`, `hooks.HOOK_MARGIN` |
 | Settings hook (Claude Code) | Does refuse a change to a setting devkit manages, and restores it. When its own check fails, it refuses the change too | `hooks.config_change` |
+| A run of size product | Starts no step that builds product code before its architecture gate opens, whoever starts it, unless a reason is recorded | `flow.waits`, `coord.deps_open` |
 | Stop hooks | Send a turn or a report back for missing work, never for its presentation in the main session | `hooks.stop`, `gates.check` |
 | `dev` command | Refuses only its own work, and says what to run instead. A raw `git` or `gh` command skips its checks | `refusal.Refusal`, `cli.main` |
 | All Python code | Imports only the standard library, and runs on Python 3.9. External tools run as separate processes | `bin/dev` starts Python with `-I -S`, so no other package loads |
