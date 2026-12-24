@@ -11,3 +11,5 @@
   names the changed file that makes a step run again.
 - `dev diagram check` fails a straight edge between nodes that are not in line. It passed a line that touched neither
   node.
+- `dev docs check` no longer asks for a `<title>` in the icons of an interface: SVGs outside the documentation folders
+  that no page shows. Every other rule still applies to them.

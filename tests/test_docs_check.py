@@ -355,5 +355,44 @@ class SvgTests(unittest.TestCase):
             core.have = saved
 
 
+class InterfaceImages(unittest.TestCase):
+    """An icon of the interface is no picture of the documentation: it needs no <title>, and nothing else is waived."""
+    SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">%s<path d="M1 1h4"/></svg>'
+
+    def check(self, files, named=()):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            with redirect_stdout(io.StringIO()) as out:
+                rc = docs._diagram_checks(root, [Path(s) for s in docs.doc_files(root, None, ".svg")],
+                                          [str(root / n) for n in named])
+            return rc, out.getvalue()
+
+    def test_icons_no_page_shows_need_no_title(self):
+        failed, out = self.check({"ui/icons/door.svg": self.SVG % "", "ui/icons/key.svg": self.SVG % "",
+                                  "README.md": "# Lockers\n"})
+        self.assertFalse(failed, out)
+        self.assertIn("2 of them no page shows", out)
+
+    def test_a_picture_of_the_documentation_still_needs_its_title(self):
+        cases = {"in a docs folder": ({"docs/images/flow.svg": self.SVG % ""}, ()),
+                 "shown by a page": ({"art/flow.svg": self.SVG % "", "README.md": "![Flow](art/flow.svg)\n"}, ()),
+                 "drawn from a spec": ({"art/flow-dark.svg": self.SVG % "", "specs/flow.json": "{}"}, ()),
+                 "with text": ({"art/flow.svg": self.SVG % '<text font-size="14">Open</text>'}, ()),
+                 "named by the developer": ({"ui/icons/door.svg": self.SVG % ""}, ["ui/icons/door.svg"])}
+        for name, (files, named) in cases.items():
+            with self.subTest(name):
+                failed, out = self.check(files, named)
+                self.assertTrue(failed, out)
+                self.assertIn("no <title>", out)
+
+    def test_an_icon_with_a_script_still_fails(self):
+        failed, out = self.check({"ui/icons/door.svg": self.SVG % "<script>open()</script>"})
+        self.assertTrue(failed)
+        self.assertIn("contains <script>", out)
+
+
 if __name__ == "__main__":
     unittest.main()

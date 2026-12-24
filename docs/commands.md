@@ -959,6 +959,11 @@ A folder you name in `<paths>` is read by the same rule, its SVG files included;
 checkers of its kind as it is. A gitignored folder of generated Markdown is not read. The repository's own
 configuration files win over devkit's defaults.
 
+An SVG that is part of an interface, such as an icon, needs no `<title>`: the page that shows it names it or hides it.
+devkit takes an SVG for one when it is outside a `docs`, `doc`, or `documentation` folder, holds no text, has no diagram
+spec of its name, and no Markdown file names it. Every other rule (scripts, external references, `viewBox`) still
+applies to it, and an SVG you name in `<paths>` is held to every rule.
+
 | Option | Effect |
 | --- | --- |
 | `<paths>` | Files or folders to check (default: the whole repository) |
