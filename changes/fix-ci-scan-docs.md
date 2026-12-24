@@ -23,8 +23,7 @@
 - `dev sec scan` lists each scanner's findings worst first and says how many it leaves out. It cut the list without a
   word, and an error could be among the hidden ones.
 - `dev sec scan docs` scans the folder `docs`. Without `./` it was read as a project's name.
-- The registry's title of a `dev bug report --title` report names the `dev` command the text is about, not only "a dev
-  command".
+- The registry's title of a `dev bug report --title` report names the `dev` command the text is about.
 
 ### Added
 
