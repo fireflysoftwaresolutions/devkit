@@ -4835,9 +4835,9 @@ def _dep_folders(top, listed) -> list:
 
 
 def _copy_worktree(top, dest, listed=None) -> list:
-    """HEAD plus uncommitted changes (tracked and untracked, not ignored); dependency folders are linked.
-    `listed`: the files to copy (default _copy_files). -> the links made in `dest` to the checkout's dependency
-    folders."""
+    """HEAD plus uncommitted changes (tracked and untracked, not ignored); dependency folders are linked, and a virtual
+    environment is the copy's own (_copy_venv). `listed`: the files to copy (default _copy_files). -> the dependency
+    folders made in `dest`."""
     linked = []
     listed = _copy_files(top) if listed is None else listed
     for f in dict.fromkeys(listed):
@@ -4853,84 +4853,128 @@ def _copy_worktree(top, dest, listed=None) -> list:
         real, link = os.path.join(top, rel), os.path.join(dest, rel)
         if not os.path.lexists(link):
             os.makedirs(os.path.dirname(link), exist_ok=True)
-            os.symlink(real, link)
+            if not _copy_venv(top, dest, rel):
+                os.symlink(real, link)
             linked.append(link)
     return linked
 
 
-def _copy_source_paths(top, dest, linked) -> list:
-    """The copy's own folders for the checkout folders that the .pth files of a linked virtual environment name.
-    An editable install writes one: `<checkout>/src` for a src layout. The copy links the checkout's environment, so
-    without these its Python imports the checkout's code, where the change is never undone. On PYTHONPATH they come
-    before site-packages, where Python adds the .pth paths. A .pth line that runs code (`import …`) names no folder."""
-    real_top = os.path.realpath(top)
-    out = []
-    for link in linked:
-        if os.path.basename(link) not in (".venv", "venv"):
+def _is_venv(path) -> bool:
+    return os.path.isfile(os.path.join(path, "pyvenv.cfg")) and bool(glob.glob(glob.escape(str(path)) +
+                                                                               "/lib/python*/site-packages"))
+
+
+def _copy_venv(top, dest, rel) -> bool:
+    """Give the copy a virtual environment of its own for the checkout's at `rel` -> whether there is one there.
+    An editable install names the checkout's sources: in a .pth line (uv, hatchling, setuptools), or in the module of
+    an import hook (`__editable___<name>_finder.py`, `_editable_impl_<name>.py`). A linked environment would run them
+    in place of the copy's, where a package the change adds is gone and every child process starts from the
+    environment, whatever PYTHONPATH it was given. So its installed packages are links to the checkout's, and the
+    files that name a folder of the checkout name the copy's: the .pth files, the hooks and the scripts of bin/. A
+    folder the copy does not hold (git ignores it) stays the checkout's."""
+    src, out = os.path.join(top, rel), os.path.join(dest, rel)
+    if not _is_venv(src):
+        return False
+    real_src, real_top = os.path.realpath(src), os.path.realpath(top)
+
+    def link(entry, folder):
+        to = os.readlink(entry.path) if entry.is_symlink() else ""
+        inside = to and not os.path.isabs(to) and os.path.normpath(os.path.join(os.path.relpath(
+            os.path.dirname(entry.path), src), to)).split(os.sep)[0] != ".."
+        os.symlink(to if inside or os.path.isabs(to) else os.path.abspath(entry.path), os.path.join(folder, entry.name))
+
+    def rewrite(entry, folder, change):
+        with open(entry.path, "rb") as fh:
+            text = fh.read().decode("utf-8", "surrogateescape")
+        path = os.path.join(folder, entry.name)
+        with open(path, "wb") as fh:
+            fh.write(change(text).encode("utf-8", "surrogateescape"))
+        shutil.copymode(entry.path, path)
+
+    def script(text):
+        for old in {src, real_src}:
+            text = text.replace(old, out)
+        return text
+
+    def moved(text):  # each quoted path of the checkout the copy holds: a folder, or a module without its .py
+        for old in sorted({str(top), real_top}, key=len, reverse=True):
+            text = re.sub(re.escape(old) + r"(?=[/'\"\n]|$)([^'\"\n]*)", lambda m: dest + m.group(1) if any(
+                os.path.lexists(dest + m.group(1) + x) for x in ("", ".py")) else m.group(0), text)
+        return text
+
+    def path_file(folder):
+        def change(text):
+            lines = []
+            for ln in text.splitlines():
+                if ln.strip() and not ln.startswith("#") and not re.match(r"import[ \t]", ln):
+                    p = os.path.realpath(os.path.join(folder, ln.strip()))
+                    mine = os.path.join(dest, os.path.relpath(p, real_top)) if _under(p, real_top) else ""
+                    ln = os.path.normpath(mine) if mine and os.path.lexists(mine) else p
+                else:
+                    ln = moved(ln)
+                lines.append(ln + "\n")
+            return "".join(lines)
+        return change
+
+    os.makedirs(os.path.join(out, "lib"))
+    for entry in os.scandir(src):
+        if entry.name not in ("bin", "lib"):
+            link(entry, out)
+    if os.path.isdir(os.path.join(src, "bin")):
+        os.mkdir(os.path.join(out, "bin"))
+        for entry in os.scandir(os.path.join(src, "bin")):
+            if entry.is_symlink() or not entry.is_file() or entry.stat().st_size > 256 * 1024:
+                link(entry, os.path.join(out, "bin"))
+            else:
+                rewrite(entry, os.path.join(out, "bin"), script)
+    for entry in os.scandir(os.path.join(src, "lib")):
+        site = os.path.join(entry.path, "site-packages")
+        if not os.path.isdir(site) or entry.is_symlink():
+            link(entry, os.path.join(out, "lib"))
             continue
-        out += [p for p in _copy_mapped_packages(real_top, dest, link) if p not in out]
-        for pth in sorted(Path(link).glob("lib/python*/site-packages/*.pth")) + \
-                sorted(Path(link).glob("Lib/site-packages/*.pth")):
-            try:
-                lines = pth.read_text(errors="replace").splitlines()
-            except OSError:
+        folder = os.path.join(out, "lib", entry.name)
+        os.makedirs(os.path.join(folder, "site-packages"))
+        for x in os.scandir(entry.path):
+            if x.name != "site-packages":
+                link(x, folder)
+        for x in os.scandir(site):
+            if x.name == "__pycache__":  # it may hold the bytecode of a hook that is rewritten here
                 continue
-            for ln in (x.strip() for x in lines):
-                if not ln or ln.startswith("#") or re.match(r"import[ \t]", ln):
-                    continue
-                p = os.path.realpath(os.path.join(os.path.dirname(pth), ln))
-                if p != real_top and not p.startswith(real_top + os.sep):
-                    continue
-                mine = os.path.join(dest, os.path.relpath(p, real_top))
-                if os.path.isdir(mine) and mine not in out:
-                    out.append(mine)
-    return out
+            if x.name.endswith(".pth"):
+                rewrite(x, os.path.join(folder, "site-packages"), path_file(site))
+            elif re.fullmatch(r"_+editable_.*\.py", x.name):
+                rewrite(x, os.path.join(folder, "site-packages"), moved)
+            else:
+                link(x, os.path.join(folder, "site-packages"))
+    return True
 
 
-def _mapping(finder: Path) -> dict:
-    """The MAPPING (top-level name -> folder, or a module's path without .py) of a setuptools editable finder, read as
-    a literal; the finder's code never runs. {} when it holds none."""
-    try:
-        tree = ast.parse(finder.read_text(errors="replace"))
-    except (OSError, SyntaxError, ValueError):
-        return {}
-    for node in tree.body:
-        target = node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else \
-            node.target if isinstance(node, ast.AnnAssign) else None
-        if isinstance(target, ast.Name) and target.id == "MAPPING" and node.value is not None:
-            try:
-                value = ast.literal_eval(node.value)
-            except ValueError:
-                return {}
-            return {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, str)} \
-                if isinstance(value, dict) else {}
-    return {}
+def _venv_settings(top, dest, venvs) -> dict:
+    """The variables that lead a run in the copy to its own environments (`venvs`, their folders in `dest`): PATH and
+    VIRTUAL_ENV where they name the checkout's, and `uv run` without its sync, which would write the copy's project
+    (at the base, its old lock too) into packages the environment links from the checkout."""
+    env = {"UV_NO_SYNC": "1"} if venvs else {}
+    for mine in venvs:
+        old = os.path.realpath(os.path.join(top, os.path.relpath(mine, dest)))
+        for key in ("PATH", "VIRTUAL_ENV"):
+            value = env.get(key, os.environ.get(key, ""))
+            now = os.pathsep.join(mine + os.path.realpath(p)[len(old):] if p and _under(os.path.realpath(p), old) else p
+                                  for p in value.split(os.pathsep))
+            if now != value:
+                env[key] = now
+    return env
 
 
-def _copy_mapped_packages(real_top, dest, venv) -> list:
-    """setuptools installs a package whose folder has another name (package-dir) through an import hook, not a .pth
-    path: `__editable___<name>_finder.py`, whose MAPPING sends `pkg` to the checkout's `src/pkg_impl`, so the copy's
-    Python imports the checkout's code. For each mapped name inside the checkout, a folder beside the copy
-    (<copy>-paths, removed with it) gets a link of that name to the copy's own folder or module -> [that folder] to
-    put first on PYTHONPATH, where Python finds the name before the hook runs; [] when nothing is mapped."""
-    links = Path(str(dest) + "-paths")
-    made = False
-    for finder in sorted(Path(venv).glob("lib/python*/site-packages/__editable___*_finder.py")) + \
-            sorted(Path(venv).glob("Lib/site-packages/__editable___*_finder.py")):
-        for name, target in _mapping(finder).items():
-            p = os.path.realpath(target)
-            if "." in name or not p.startswith(real_top + os.sep):
-                continue
-            mine = os.path.join(str(dest), os.path.relpath(p, real_top))
-            src, at = (mine, links / name) if os.path.isdir(mine) else \
-                (mine + ".py", links / f"{name}.py") if os.path.isfile(mine + ".py") else \
-                (mine, links / os.path.basename(mine)) if mine.endswith(".py") and os.path.isfile(mine) else (None, None)
-            if src is None or os.path.lexists(at):
-                continue
-            links.mkdir(exist_ok=True)
-            os.symlink(src, at)
-            made = True
-    return [str(links)] if made else []
+def _in_copy(top, dest, venvs, runner) -> dict:
+    """`runner` with the copy's environment in place of the checkout's, which detect names by its full path."""
+    def mine(word):
+        for v in venvs:
+            old = os.path.join(str(top), os.path.relpath(v, dest))
+            if str(word).startswith(old + os.sep):
+                return v + str(word)[len(old):]
+        return word
+    return {**runner, "exec": [mine(x) for x in runner.get("exec") or ()],
+            **({"python": mine(runner["python"])} if runner.get("python") else {})}
 
 
 def _built_installs(top, dest, linked, listed) -> tuple:
@@ -5006,6 +5050,11 @@ def _restore_base(top, base, dest, files) -> None:
                 fh.write(p.stdout)
         elif os.path.lexists(dst):
             os.remove(dst)
+            # git keeps no empty folder: one left here would still import, as a namespace package
+            folder = os.path.dirname(dst)
+            while folder.startswith(str(dest) + os.sep) and not os.listdir(folder):
+                os.rmdir(folder)
+                folder = os.path.dirname(folder)
     _clear_caches(dest)
 
 
@@ -5119,6 +5168,7 @@ _IMPORT_RECORDER = """import _thread, json, os, shlex, sys
 _OUT = %(out)r
 _ROOTS = [r.lower() for r in %(roots)r]
 _HERE = %(here)r
+_BINS = %(bins)r  # the bin folders of the copy's own environments, whose Python starts this recorder without PYTHONPATH
 _seen, _read, _opened, _busy = set(), set(), set(), set()  # _read: the files read, resolved; _opened: their
 # spellings as opened; _busy: the threads inside the hook, so its own work raises no event
 _PY = ("python", "python3", "pythonw")
@@ -5137,8 +5187,18 @@ def _python(word):
     return base.rstrip("0123456789.") in _PY or os.path.realpath(word) == os.path.realpath(sys.executable)
 
 
+def _starts_recorder(word, env):
+    \"\"\"Whether the Python `word` names belongs to an environment that starts the recorder by itself.\"\"\"
+    if os.sep not in word:
+        path = (os.environ if env is None else env).get("PATH", "")
+        found = [os.path.join(d, word) for d in path.split(os.pathsep) if d]
+        word = next((p for p in found if os.access(p, os.X_OK)), "")
+    return bool(word) and os.path.realpath(os.path.dirname(os.path.abspath(word))) in _BINS
+
+
 def _skips(argv, env):
     \"\"\"Whether the Python command argv (with env, None: this process's) runs without the recorder.\"\"\"
+    own = _starts_recorder(argv[0], env)
     i = 1
     while i < len(argv):
         w = argv[i]
@@ -5150,9 +5210,11 @@ def _skips(argv, env):
         if w.startswith(("-W", "-X")):
             i += 2 if w in ("-W", "-X") else 1  # a separate value is the next word
             continue
-        if set(w[1:]) & set("IES"):
+        if set(w[1:]) & set("S" if own else "IES"):
             return True
         i += 1
+    if own:
+        return False
     path = (os.environ if env is None else env).get("PYTHONPATH", "")
     return _HERE not in [os.path.realpath(p) for p in os.fsdecode(path).split(os.pathsep) if p]
 
@@ -5352,7 +5414,8 @@ def _hook(event, args):
         _busy.discard(me)
 
 
-if _OUT:
+if _OUT and getattr(sys, "_devkit_recorder", "") != _OUT:  # once, however many ways it started
+    sys._devkit_recorder = _OUT
     _write(None)
     sys.addaudithook(_hook)
 
@@ -5368,19 +5431,27 @@ def _project_sitecustomize():
             break
 
 
-_project_sitecustomize()
+if __name__ == "sitecustomize":  # started from an environment's .pth, the project's own still runs by itself
+    _project_sitecustomize()
 """
 
 
-def _import_recorder(dest, top, name="imports") -> tuple:
+def _import_recorder(dest, top, name="imports", venvs=()) -> tuple:
     """A folder with the recorder (_IMPORT_RECORDER) beside the copy, <dest>-<name> -> (folder for PYTHONPATH, records
-    folder, environment for the run)."""
+    folder, environment for the run). The copy's own environments (`venvs`) start it too, from a .pth file, so a child
+    that runs their Python without PYTHONPATH (an environment of its own, -I or -E) leaves its record."""
     folder = Path(f"{dest}-{name}")
     records = folder / "records"
     records.mkdir(parents=True, exist_ok=True)
     roots = [os.path.realpath(top), os.path.realpath(dest)]
     (folder / "sitecustomize.py").write_text(_IMPORT_RECORDER % {"out": str(records), "roots": roots,
-                                                                 "here": os.path.realpath(folder)})
+                                                                 "here": os.path.realpath(folder),
+                                                                 "bins": [os.path.realpath(os.path.join(v, "bin"))
+                                                                          for v in venvs]})
+    start = f"import sys; exec(open({str(folder / 'sitecustomize.py')!r}).read(), {{'__name__': 'devkit_recorder'}})\n"
+    for v in venvs:
+        for site in glob.glob(glob.escape(str(v)) + "/lib/python*/site-packages"):
+            Path(site, "00_devkit_recorder.pth").write_text(start)
     return str(folder), str(records), {}
 
 
@@ -5445,13 +5516,14 @@ def _file_ids(paths) -> dict:
     return out
 
 
-def _import_evidence(records, top, dest, changed, linked) -> dict:
+def _import_evidence(records, top, dest, changed, linked, config=()) -> dict:
     """Where the run without the change imported the changed Python files from -> {from_copy, from_checkout,
     recorded, unrecorded}: from_copy, the files imported from the copy (the change undone), and the changed data files
     it read there; from_checkout, those
     imported from the checkout, where the change stays, or from a built copy of the checkout's package in its
     environment; recorded, how many processes left a record; unrecorded, the Python processes the run started that
-    skipped the recorder. Files are compared by identity, not by how their path is spelled."""
+    skipped the recorder. Files are compared by identity, not by how their path is spelled. `config`: the names of the
+    files the runner itself reads as its configuration, whose reading says nothing about the tests."""
     seen, read, recorded, unrecorded = set(), set(), 0, []
     for rec in sorted(Path(records).glob("*.jsonl")):
         recorded += 1
@@ -5486,7 +5558,7 @@ def _import_evidence(records, top, dest, changed, linked) -> dict:
             from_copy.append(f)
     # a changed data file the run read from the copy is evidence too: the run saw it without the change
     data = _file_ids(read)
-    for f in (x for x in changed if not x.endswith(".py")):
+    for f in (x for x in changed if not x.endswith(".py") and x.rpartition("/")[2] not in config):
         with contextlib.suppress(OSError):
             st = os.stat(os.path.join(real_dest, f))
             if (st.st_dev, st.st_ino) in data:
@@ -5511,6 +5583,13 @@ def _stopped_at_import(message: str) -> bool:
     failure whose message only mentions one ("RuntimeError: Failed to load the settings") reached the code it tests."""
     msg = ui.ANSI_RE.sub("", message or "").strip()
     return bool(msg) and not _ASSERTION_FAILED.match(msg) and bool(_IMPORT_STOP.match(msg))
+
+
+def _names_added(message, dest, added) -> bool:
+    """The test stopped at a Python file of the copy that the change adds and the run undid: an import hook of an
+    editable install opens the module it maps, and says that there is no such file."""
+    return "FileNotFoundError" in (message or "") and any(
+        os.path.join(d, f) in message for f in added if f.endswith(".py") for d in {str(dest), os.path.realpath(dest)})
 
 
 def _cover(res, f, id_):
@@ -5856,12 +5935,14 @@ def _prove(a, top, runners) -> int:
 
     try:
         linked = _copy_worktree(top, dest, listed)
-        own = _copy_source_paths(top, dest, linked)
-        built, built_stuck = _built_installs(top, dest, linked, listed)
-        own += [p for p in built if p not in own]
+        venvs = [x for x in linked if not os.path.islink(x)]  # the environments of the copy's own
+        if not isolated:
+            env.update(_venv_settings(top, dest, venvs))
+            groups = {k: (_in_copy(top, dest, venvs, r), sel, members) for k, (r, sel, members) in groups.items()}
+        own, built_stuck = _built_installs(top, dest, linked, listed)
         if _proof_snapshot(dest, listed) != proof_hashes:
             proof_hashes = {}  # concurrent edits cannot attest to a different snapshot
-        if own:  # the copy's src before the editable install's path to the checkout's src
+        if own:  # the copy's sources before the build of them the environment holds
             env["PYTHONPATH"] = os.pathsep.join(own + [p for p in [os.environ.get("PYTHONPATH")] if p])
         gitless = _carry_git(top, dest)
         answered, first = set(), {}  # selected names some case answered to; each runner's first result
@@ -5902,7 +5983,7 @@ def _prove(a, top, runners) -> int:
             for f, text in inner.items():  # before _restore_base, which clears the copy's bytecode caches
                 Path(dest, f).write_bytes(text.encode("utf-8", "surrogateescape"))
             _restore_base(top, base, dest, undo)
-            recorder, records, recorder_env = _import_recorder(dest, top)
+            recorder, records, recorder_env = _import_recorder(dest, top, venvs=venvs)
             bare = dict(env, **recorder_env, PYTHONPATH=os.pathsep.join(
                 [p for p in [env.get("PYTHONPATH") or os.environ.get("PYTHONPATH"), recorder] if p]))
             for r, sel, members in groups.values():
@@ -5919,7 +6000,9 @@ def _prove(a, top, runners) -> int:
                         cover = _cover(res, f, key[1])
                         without[key] = ("failed", _tail_line(cover[1]), cover[0], "") if cover else \
                             ("not run", "", "", "")
-            evidence = _import_evidence(records, top, dest, undo, linked)
+            by_pytest = any(r["name"] == "pytest" for r, _, _ in groups.values())
+            config = [n for n, _ in _PYTEST_CONFIGS] if by_pytest else []
+            evidence = _import_evidence(records, top, dest, undo, linked, config)
             seen = set(_import_evidence(records, top, dest, sorted(support), linked)["from_copy"]) if support else set()
             # a Python child that skipped the recorder leaves the run's record incomplete: run each test file again
             # with a record of its own, so only the files that start such a child lose their proof. Only a Python
@@ -5929,11 +6012,11 @@ def _prove(a, top, runners) -> int:
                 for n, (r, f, ids) in enumerate(each):
                     if _lang(f) != "py" or isolated:
                         continue
-                    recorder, records, recorder_env = _import_recorder(dest, top, f"imports-{n}")
+                    recorder, records, recorder_env = _import_recorder(dest, top, f"imports-{n}", venvs)
                     one = dict(bare, **recorder_env, PYTHONPATH=os.pathsep.join(
                         [p for p in [env.get("PYTHONPATH") or os.environ.get("PYTHONPATH"), recorder] if p]))
                     again = run_tests(dest, r, files=[] if ids else [f], ids=list(ids or []), env=one, own_temp=True)
-                    by_file[f] = _import_evidence(records, top, dest, undo, linked)
+                    by_file[f] = _import_evidence(records, top, dest, undo, linked, config)
                     if not any(not c.get("load_failed") for c in again["cases"]):
                         # the file did not load this time (the first run left state that stops it): its record says
                         # nothing about what its tests import
@@ -5944,7 +6027,7 @@ def _prove(a, top, runners) -> int:
                                                       _lang(key[0]) == "py" and seen - {key[0]})}
             # a fresh copy, as the first runs had: what a run left in this one (a folder its test stopped before
             # removing) would fail the rerun for a reason that is no part of the change. It sits where this one was,
-            # so the PYTHONPATH folders and the package links beside it lead into it as they did. A copy that cannot
+            # so the PYTHONPATH folders lead into it as they did. A copy that cannot
             # be removed gives no rerun: its tests stay unproven
             if rerun and _remove_tree(dest):
                 os.makedirs(dest)
@@ -5967,7 +6050,6 @@ def _prove(a, top, runners) -> int:
                                 not _stopped_at_import(c["message"])
     finally:
         _remove_tree(dest)
-        shutil.rmtree(dest + "-paths", ignore_errors=True)  # the links _copy_mapped_packages made, if any
         for folder in glob.glob(glob.escape(dest) + "-imports*"):  # the import recorders and their records
             shutil.rmtree(folder, ignore_errors=True)
     if problem:
@@ -5996,8 +6078,8 @@ def _prove(a, top, runners) -> int:
                    # the run without the change ran the checkout's changed code: its result says nothing
                    _CHECKOUT_IMPORT + ", ".join(stayed) if stayed else
                    _NO_IMPORT_RECORD if py and py_undo and (not mine["recorded"] or mine["unrecorded"]) else
-                   _IMPORTS_ADDED if st == "failed" and rec["file"] in needs_added and (
-                       stop == "load" or _IMPORT_FAILED.search(msg)) else
+                   _IMPORTS_ADDED if st == "failed" and (_names_added(msg, dest, added) or rec["file"] in needs_added and
+                                                         (stop == "load" or _IMPORT_FAILED.search(msg))) else
                    _IMPORT_STOPPED if st == "failed" and (stop == "load" or _stopped_at_import(msg)) else
                    _SETUP_STOPPED if st == "failed" and stop == "setup" else
                    # a failure proves the change only when the changed code it ran came from the copy

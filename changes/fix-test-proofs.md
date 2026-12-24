@@ -16,5 +16,11 @@
 - `dev test --all` passes in a repository whose root folder has no test outside its packages.
 - `dev test prove` lists a test file that gave no result, instead of leaving it out.
 - `dev test prove` says how to prove a later change to a module that the branch adds: `--since <ref>`.
+- `dev test prove` runs the copy's sources in a project installed in editable mode (uv, hatchling, setuptools), also in
+  the child processes and console scripts that a test starts, and a package that the change adds is gone from the run
+  without the change. Before, that run imported the new package from your checkout, and one such import, or one child
+  with an environment of its own, left every test unproven.
+- `dev test prove` no longer changes your `.venv` when the project's tests are declared as `uv run pytest`: `uv run`
+  synced the linked environment with the temporary copy.
 - A document that code names only in a comment no longer selects that code's tests.
 - `dev test` stops the processes its tests leave running, and its runner when it is interrupted or stopped.

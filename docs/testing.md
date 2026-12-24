@@ -325,9 +325,10 @@ in another letter case is still the checkout. `dev test prove` says "proves the 
 - A changed file imported from the checkout, where your change stays (a `.pth` file that puts the checkout's folder
   first, or a built copy of the checkout's package that the copy cannot replace), makes its tests "cannot be proven:
   imported the checkout's `<file>`."
-- A run that left no record, or that started a Python child that skips the record (`-I`, `-E` or `-S`, or an
-  environment whose `PYTHONPATH` leaves out devkit's recorder), is "cannot be proven: no record of what the run
-  imported," and the output names the child's command. The recorder finds such a child behind `/usr/bin/env` (with
+- A run that left no record, or that started a Python child that skips the record, is "cannot be proven: no record of
+  what the run imported," and the output names the child's command. The Python of a project's virtual environment skips
+  the record only with `-S`. Any other Python skips it with `-I`, `-E` or `-S` too, or in an environment whose
+  `PYTHONPATH` leaves out devkit's recorder. The recorder finds such a child behind `/usr/bin/env` (with
   its options, `-i` and `NAME=value` words), behind leading `NAME=value` words in a shell line, inside `sh -c`,
   `bash -lc`, `sh -ec` or `bash -c --` (also after `--rcfile` or `--init-file` and its file), behind a program that
   runs the rest of its words (`timeout 30 python`, `nice -n 5 python`, `xargs python`), also when that program starts
@@ -356,10 +357,15 @@ says so (`imports_checked: workspace links only` in the JSON, a note in the outp
 lists the evidence under `imports`: `from_copy` and `from_checkout`, and the unrecorded children under `unrecorded`.
 
 The copy carries a clone of the checkout's git repository that shares its objects, so a test that runs git on its
-checkout works there. The dependency folders (`node_modules`, `.venv`, `vendor`) are linked into the copy, not
-copied. A Python project installed in editable mode with a `src` layout would import the checkout's code, with your
-change, through the linked environment's `.pth` file, so devkit puts the copy's own source folders that those files
-name first on `PYTHONPATH`, and the run without the change really runs the old code.
+checkout works there. The dependency folders (`node_modules`, `vendor`) are linked into the copy, not copied.
+
+A Python virtual environment (`.venv`, `venv`) is the copy's own: its installed packages are links to the checkout's, and
+the files that name a folder of the checkout name the copy's instead. Those files are the `.pth` files and import hooks
+of editable installs (uv, hatchling, setuptools) and the console scripts in `bin/`. The run without the change really runs
+the old code, in the tests and in every process they start: `sys.executable`, a console script, a child with an
+environment of its own or with `-I`. A package that your change adds is gone there, as it is at the base. `uv run` starts
+in the copy without a sync, which would write into the packages that the copy links from your environment. A folder that git ignores is not in the copy,
+so a package installed from one still comes from the checkout.
 
 A project installed as a built copy instead (`uv sync --no-editable`, `pip install .`) leaves no such file:
 site-packages holds the build of your changed code. devkit finds the install by its `direct_url.json`, which names
