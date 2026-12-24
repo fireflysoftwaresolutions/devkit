@@ -407,12 +407,22 @@ run ends. A run that crashed or was killed leaves its copy behind: the next `dev
 than a day whose process is gone, and says how many. `dev du` names them, with their size, on its devkit scratch
 files row.
 
-Only a failure inside a test's body proves the change. When, without your change, what fails is around the body (a pytest
-fixture's setup or teardown, unittest's `setUp` or `tearDown`, a class or module setup), or the runner skips the test
-or expects its failure, the test "cannot be proven": its own assertions said nothing. When the body fails and its
-teardown fails too, the body's failure counts. devkit cannot tell a failing hook from a failing body for the other
-runners (a `beforeEach` in Jest, Vitest, or Node, JUnit's `@BeforeEach`) or in a unittest cleanup (`addCleanup`), so
-read the failure's message there.
+Only a failure inside a test's body proves the change. When, without your change, what fails is around the body, or the
+runner skips the test or expects its failure, the test "cannot be proven": its own assertions said nothing. When the
+body fails and its teardown fails too, the body's failure counts. What devkit reads to tell them apart:
+
+| Runner | A failure around the body | How devkit knows |
+| --- | --- | --- |
+| pytest | a fixture's setup or teardown; a `TestCase`'s `setUp`, `tearDown`, or cleanup | the report's error, or a traceback that never enters the test |
+| unittest | `setUp`, `tearDown`, `addCleanup`, a class or module setup | a traceback that never enters the test's method |
+| Node | `before`, `beforeEach`, `afterEach` | the failure's type in Node's report |
+| Jest, Vitest, Playwright, `ng test` | `beforeEach`, `beforeAll`, `afterEach`, `afterAll` | the last line of the stack in your files is in a hook's call, or in a function that a hook takes by its name |
+| JUnit with Maven or Gradle | `@BeforeEach`, `@AfterEach`, `@BeforeAll`, and JUnit 4's names | the last frame of the stack in your classes is an annotated method |
+
+The report does not allow it in these cases, so read the failure's message: a stack with no line of your project (cut by
+the runner's settings, or a source map that is missing), pytest with `--tb=line` or `--tb=no` for a `TestCase`, a
+unittest method that another file defines or that code generates, a JUnit extension or a rule, and hooks in Go, PHPUnit,
+and Pest.
 
 A test that its runner skips in every run with your change (a `skipif`, a missing dependency) ran neither way: it is
 listed as skipped, with a warning, as neither proven nor failing. A test that is skipped or cannot be proven leaves the
@@ -424,6 +434,27 @@ branch, before any assertion, so it is listed as "imports a file the change adds
 there is nothing else to prove. That is the honest answer: no run without the module can reach the assertion. To prove a
 later change on the same branch, name the commit before it, so that only that change is undone:
 `dev test prove --since <ref>`, or `--since HEAD` for your uncommitted changes. The output says so when it applies.
+
+**Undo only some files.** `--only` names the changed files to undo, or folders of them; every other change stays, a new
+module and the tests' own helpers too:
+
+```bash
+dev test prove tests/test_shop.py --only billing/fees.py                  # shop.py is new here, and it stays
+dev test prove tests/test_shop.py --since HEAD --only billing/shop.py     # one later change to the new module
+```
+
+Put the tests before `--only`. A pass proves that the test detects the change to those files, and says nothing about the
+rest of the branch.
+
+**Time limit.** Each run may take 10 minutes (`--timeout <minutes>`), and the run without your change at most ten times
+the longest run with it, or one minute when that is more. At the limit, devkit stops the runner and every process it
+started. A test that hangs with your change fails the command. A test that hangs without it "cannot be proven", as is
+each test that had no result by then. pytest, unittest, Go, and Maven say which test (Maven: which class) was running;
+for the other runners devkit names the files of the run.
+
+**Tests that start a process.** When, without your change, the process ends because it cannot import a module that the
+run undid, the test that started it "cannot be proven": what it checks never ran. The other tests keep their proof.
+devkit sees a process that ends on the import error, not one that catches it and prints a message of its own.
 
 - **Each case on its own.** A parametrized test is reported case by case, by its id (`test_label[None]`,
   `test_label[a]`), each with its own result with and without the change.

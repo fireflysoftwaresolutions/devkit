@@ -425,7 +425,7 @@ _dev_spec() {
     'test') c='run plan prove red mutants audit' o='-h --help --failed --affected --all --since --runner --json -v --verbose --listed -p --project' v='--since=l:branches:-:: --runner=n -p=l:projects:-:: --project=l:projects:-::' ;;
     'test run') o='-h --help --failed --affected --all --since --runner --json -v --verbose --listed' v='--since=l:branches:-:: --runner=n' p='*f' ;;
     'test plan') o='-h --help --all --since --runner --json --listed' v='--since=l:branches:-:: --runner=n' ;;
-    'test prove') o='-h --help --since --runs --isolated-imports --runner --json --listed' v='--since=l:branches:-:: --runs=n --runner=n' p='*f' ;;
+    'test prove') o='-h --help --since --runs --only --timeout --isolated-imports --runner --json --listed' v='--since=l:branches:-:: --runs=n --only=n --timeout=n --runner=n' p='*f' ;;
     'test red') o='-h --help --since --show --runner' v='--since=l:branches:-:: --runner=n' p='*f' ;;
     'test mutants') o='-h --help --tests --lines --max --accept --runner' v='--tests=f --lines=n --max=n --accept=n --runner=n' p='*n' ;;
     'test audit') o='-h --help --changed --since --json --min-severity --rule' v='--since=l:branches:-:: --min-severity=c:low,medium,high --rule=c:debug-output,duplicate-test,empty-test,mock-only,no-assertion,no-production-reference,skipped-without-reason,sleep-in-test,smoke-only,snapshot-only,swallowed-failure,trivial-assertion,vague-name' p='*f' ;;

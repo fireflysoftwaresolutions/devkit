@@ -62,6 +62,7 @@ from . import core, ui
 
 TMP_ROOT = None          # parent of `dev test prove` copies; None means core.TMP_ROOT (tests redirect it)
 AUDIT_MODULE = "testaudit"
+PROVE_MINUTES = 10       # `dev test prove`: how long each run may take (--timeout)
 RUNS = 5                 # `dev test prove`: green runs a new test needs with the change present
 WIDE_CHANGES = 100       # plain `dev test` does not start the blast radius of a branch with this many changed files…
 WIDE_TESTS = 50          # …when it reaches this many test files; it runs those of the uncommitted changes instead
@@ -2934,7 +2935,7 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
         cmd["argv"] = observe_unittest(cmd["argv"], work, completion)
     log = Path(log) if log else work / "output.log"
     log.parent.mkdir(parents=True, exist_ok=True)
-    out, t0 = [], time.time()
+    out, t0, late = [], time.time(), []  # late: the run was stopped at its limit
     try:
         # Each run gets a session of its own, so its end, its limit (dev ci --run --resume's partial rerun) or a signal
         # to dev stops every process it started, as the full step runner does (gitx._step_shell): stopping only the
@@ -2950,7 +2951,7 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
                                  start_new_session=True) as proc:
             timer = None
             if timeout:
-                timer = threading.Timer(timeout, _stop_group, (proc,))
+                timer = threading.Timer(timeout, lambda: (late.append(True), _stop_group(proc)))
                 timer.daemon = True
                 timer.start()
             # what the runner leaves running when it ends (a server a test started) stops with it
@@ -3039,7 +3040,35 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
             "unattributed_skips": unattributed, "failures": failures, "zero": zero,
             "expected_failure": sum(c["status"] == "expected_failure" for c in cases),
             "complete": complete, "crash": crash, "not_found": not_found,
+            "timed_out": bool(late), "hung": _hung(runner, text) if late else "",
             "log": str(log) if log.parent != work else ""}
+
+
+def _hung(runner, text) -> str:
+    """The test that was running when a run was stopped at its limit, as the runner's output names it, or '' when it
+    does not (Jest, Vitest, Node and Gradle name a test, or a file, only once it ends)."""
+    lines = ui.ANSI_RE.sub("", text or "").splitlines()
+    name = runner["name"]
+    if name == "unittest":
+        ended = {(n, p) for n, p, _ in _ut_results(lines)}
+        found = [(m.group(1), m.group(2)) for m in (_UT_START.match(ln) for ln in lines) if m]
+        return _ut_id(*found[-1]) if found and found[-1] not in ended else ""
+    if name == "pytest":  # -vv writes a test's name when it starts, and its result on the same line when it ends
+        m = re.fullmatch(r"(\S+\.py::.+?)\s*", next((ln for ln in reversed(lines) if ln.strip()), ""))
+        return m.group(1) if m and not re.search(r" (?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b", m.group(1)) else ""
+    if name == "maven":
+        ran = [m.group(1) for m in (re.search(r"\bRunning ([\w.$]+)$", ln.rstrip()) for ln in lines) if m]
+        return next((c for c in reversed(ran) if not any(re.search(r"Tests run:.* in " + re.escape(c) + r"$", ln.rstrip())
+                                                        for ln in lines)), "")
+    if name == "go":
+        on = {}
+        for ln in lines:
+            with contextlib.suppress(ValueError, AttributeError):
+                e = json.loads(ln)
+                if e.get("Test") and e.get("Action") in ("run", "pass", "fail", "skip"):
+                    on[e["Test"]] = e["Action"]
+        return next((t for t, act in reversed(list(on.items())) if act == "run"), "")
+    return ""
 
 
 def _merged_runs(parts, files, ids, log) -> dict:
@@ -3068,6 +3097,8 @@ def _merged_runs(parts, files, ids, log) -> dict:
             "expected_failure": sum(p.get("expected_failure", 0) for p in parts),
             "unattributed_skips": sum(p.get("unattributed_skips", 0) for p in parts),
             "complete": all(p.get("complete") is True for p in parts),
+            "timed_out": any(p.get("timed_out") for p in parts),
+            "hung": next((p.get("hung") or " ".join(p["files"] + p["ids"]) for p in parts if p.get("timed_out")), ""),
             "crash": any(p["crash"] for p in parts), "not_found": [n for p in parts for n in p["not_found"]],
             "log": str(log) if log else ""}
 
@@ -5225,6 +5256,9 @@ def _no_runner(a, f) -> str:
 _IMPORTS_ADDED = "cannot be proven: imports a file the change adds"
 _IMPORT_STOPPED = "cannot be proven: stops at an import without the change"
 _SETUP_STOPPED = "cannot be proven: fails in its setup or teardown without the change, not in its body"
+_CHILD_STOPPED = "cannot be proven: a process it starts stops at an import without the change"
+_HUNG_WITHOUT = "cannot be proven: it was still running when the run without the change reached its time limit"
+_CUT_SHORT = "cannot be proven: the run without the change reached its time limit before this test had a result"
 _SKIPPED_WITHOUT = "cannot be proven: its runner skips it, or expects its failure, without the change"
 # inconclusive outcomes, listed, never red
 _CHECKOUT_IMPORT = "cannot be proven: imported the checkout's "  # + the changed files it imported
@@ -5242,6 +5276,7 @@ _JS_KEPT = "cannot be proven: its module keeps its change: " + _JS_NOT_REBUILT
 _NOT_ASSERTION = "cannot be proven: without the change it fails on "
 
 _NOT_PROVEN = ("skipped", "expected failure", _IMPORTS_ADDED, _IMPORT_STOPPED, _SETUP_STOPPED, _SKIPPED_WITHOUT,
+               _CHILD_STOPPED, _HUNG_WITHOUT, _CUT_SHORT,
                _NO_IMPORT_RECORD, _NOT_FROM_COPY, _JS_KEPT)
 
 
@@ -5259,7 +5294,7 @@ def _not_proven(verdict: str) -> bool:
 # Each process appends to its own record (<pid>.jsonl) as it goes: a path per line, {"read": <path>}, or
 # {"unrecorded": <command>}. The records
 # folder and the roots are written into this file, so a suite that clears its environment loses neither.
-_IMPORT_RECORDER = """import _thread, json, os, shlex, sys
+_IMPORT_RECORDER = """import _thread, json, os, shlex, sys, time
 
 _OUT = %(out)r
 _ROOTS = [r.lower() for r in %(roots)r]
@@ -5457,12 +5492,37 @@ def _started(argv, found):
         _write({"unrecorded": " ".join(argv)[:300]})
 
 
+def _test_now():
+    \"\"\"The test this process runs now: pytest names it in its environment, unittest by the TestCase on the stack of
+    this thread, else of the main one.\"\"\"
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return os.environ["PYTEST_CURRENT_TEST"].rpartition(" (")[0]
+    frames = sys._current_frames()
+    for f in (frames.get(_thread.get_ident()), frames.get(_MAIN)):
+        while f is not None:
+            if f.f_code.co_name == "run" and f.f_code.co_filename.endswith(os.path.join("unittest", "case.py")):
+                return f.f_locals["self"].id()
+            f = f.f_back
+    return None
+
+
+_START, _MAIN = time.time(), _thread.get_ident()
+
+
 def _hook(event, args):
     me = _thread.get_ident()
     if me in _busy:
         return
     _busy.add(me)
     try:
+        if event in ("subprocess.Popen", "os.exec", "os.posix_spawn", "os.spawn", "os.system"):
+            now = _test_now()
+            if now:
+                _write({"spawn": now, "at": time.time()})
+        if event == "sys.excepthook" and isinstance(args[2], (ImportError, FileNotFoundError)):
+            # the process ends on it: the module it could not import, and the test that started the process
+            _write({"died": f"{type(args[2]).__name__}: {args[2]}", "module": getattr(args[2], "name", None) or "",
+                    "at": _START, "test": (os.environ.get("PYTEST_CURRENT_TEST") or "").rpartition(" (")[0]})
         if event == "exec":
             f = getattr(args[0], "co_filename", None)
             if isinstance(f, str) and f not in _seen and os.path.isabs(f):
@@ -5610,6 +5670,40 @@ def _file_ids(paths) -> dict:
             st = os.stat(x)
             out[(st.st_dev, st.st_ino)] = x
     return out
+
+
+def _dead_children(records, dest, undone) -> dict:
+    """The tests whose child process ended because it could not import a module the run undid -> {test: its error}. A
+    process that ends on an import error records it, with the time it started; the test is the one its environment
+    names (pytest), else the last one that had started a process by then."""
+    spawned, died = [], []
+    for rec in Path(records).glob("*.jsonl"):
+        for line in _read(rec).splitlines():
+            with contextlib.suppress(ValueError):
+                item = core.load_json(line)
+                if isinstance(item, dict) and isinstance(item.get("at"), (int, float)):
+                    (died if "died" in item else spawned).append(item)
+    spawned.sort(key=lambda x: x["at"])
+    out = {}
+    for x in died:
+        module = "/" + str(x.get("module") or "").replace(".", "/")
+        if not (_names_added(x["died"], dest, undone) or module != "/" and any(
+                (("/" + f[:-3]).removesuffix("/__init__") + "/").find(module + "/") >= 0 for f in undone if f.endswith(".py"))):
+            continue
+        test = x.get("test") or next((s["spawn"] for s in reversed(spawned) if s["at"] <= x["at"]), "")
+        if test:
+            out.setdefault(test, x["died"])
+    return out
+
+
+def _same_test(told, id_) -> bool:
+    """Whether a name a test process or its runner gave is the test `id_`. pytest's starts at its rootdir, the id at
+    the folder it ran in, so one path may hold more folders than the other."""
+    if told == id_:
+        return True
+    (a, sep, rest), (b, _, other) = told.partition("::"), id_.partition("::")
+    return bool(sep) and rest == other and ("/" + a).endswith("/" + b) or bool(sep) and rest == other and \
+        ("/" + b).endswith("/" + a)
 
 
 def _import_evidence(records, top, dest, changed, linked, config=()) -> dict:
@@ -5915,6 +6009,15 @@ def _prove(a, top, runners) -> int:
     changed = changed_files(top, a.since)
     repo = _Repo(top)
     prod = [f for f in changed if not repo.is_test(f)]
+    only = []  # --only: the changed files to undo, every other change stays
+    for x in a.only or ():
+        rel = os.path.relpath(os.path.abspath(x), top).replace("\\", "/")
+        hits = [f for f in changed if _under(f, rel) and not (repo.is_test(f) and repo.runnable(f))]
+        if not hits:
+            return _refuse(f"--only {x}: no changed file since {label} that a proof can undo",
+                           "name the production files, helpers or fixtures of the change (git diff --name-only); the "
+                           "tests to prove go before --only: dev test prove <tests> --only <files>")
+        only += [f for f in hits if f not in only]
     every = repo.runners()  # a script is a test by the runners found here, whatever --runner leaves out
     scripts = {f for f in changed if f in repo.ex and not repo.runnable(f) and _node_script(repo, every, f)}
     skipped = []  # (file, why): files named that are no test, and tests no runner here can run
@@ -5947,6 +6050,9 @@ def _prove(a, top, runners) -> int:
             kept[f] = restored["first"]
         else:
             inner[f] = restored["text"]
+    if only:  # the change under proof is these files: the rest stays, the tests' own helpers too
+        prod, helpers = [f for f in prod if f in only], [f for f in helpers if f in only]
+        inner, kept = {}, {}
     if not prod and not helpers and not inner and not kept:
         return _refuse(f"no production change to prove against: only test modules changed since {label}",
                        "prove checks that each new test fails without your change (code outside the tests, a test "
@@ -5999,11 +6105,12 @@ def _prove(a, top, runners) -> int:
     for r, f, units, ids in plan:
         # pytest stops the whole session at a module it cannot import (one that imports a file the change adds): the
         # other tests of the run still run
-        g = groups.setdefault(id(r), (dict(r, exec=list(r["exec"]) + ["--continue-on-collection-errors"])
+        g = groups.setdefault(id(r), (dict(r, exec=list(r["exec"]) + ["--continue-on-collection-errors", "-vvv"])
                                       if r["name"] == "pytest" else r, {"files": [], "ids": []}, []))
         (g[1]["ids"].extend(ids) if ids else g[1]["files"].append(f))
         g[2].append((f, units, ids))
     runs = max(1, int(a.runs))
+    limit, slowest = a.timeout * 60, 0.0  # seconds one run may take; the longest run with the change
     parent = _tmp_parent()
     parent.mkdir(parents=True, exist_ok=True)
     swept = sweep_prove_copies(parent)
@@ -6012,7 +6119,7 @@ def _prove(a, top, runners) -> int:
                      f"({', '.join(swept[:3])}{' …' if len(swept) > 3 else ''})"), file=sys.stderr)
     dest = tempfile.mkdtemp(prefix=f"{PROVE_COPY}{os.getpid()}-", dir=str(parent))
     env = {"PYTHONDONTWRITEBYTECODE": "1"}
-    found, problem, gitless, built_stuck = {}, None, "", []
+    found, problem, gitless, built_stuck, dead = {}, None, "", [], {}  # dead: _dead_children
     rerun, again_now = set(), {}  # tests run once more with the support as it is now, and whether they failed there
     evidence = {"from_copy": [], "from_checkout": [], "recorded": 0, "unrecorded": [], "py": [], "js": []}
     # Ordinary proof execution is unchanged, but its import environment is not attested for lesson suppression.
@@ -6044,12 +6151,13 @@ def _prove(a, top, runners) -> int:
         answered, first = set(), {}  # selected names some case answered to; each runner's first result
         for n in range(runs):
             for r, sel, members in groups.values():
-                res = run_tests(dest, r, files=sel["files"], ids=sel["ids"], env=env, own_temp=True,
+                res = run_tests(dest, r, files=sel["files"], ids=sel["ids"], env=env, own_temp=True, timeout=limit,
                                 **({"isolated_imports": True} if isolated else {}))
                 imports_attested = imports_attested and res.get("imports_attested") is True
-                if res["zero"]:
+                if res["zero"] or res["timed_out"]:
                     problem = res
                     break
+                slowest = max(slowest, res["secs"])
                 first.setdefault(id(r), res)
                 for key, c in place(res, members):
                     rec = found.setdefault(key, {"file": key[0], "id": key[1], "name": c.get("name", ""),
@@ -6082,8 +6190,10 @@ def _prove(a, top, runners) -> int:
             recorder, records, recorder_env = _import_recorder(dest, top, venvs=venvs)
             bare = dict(env, **recorder_env, PYTHONPATH=os.pathsep.join(
                 [p for p in [env.get("PYTHONPATH") or os.environ.get("PYTHONPATH"), recorder] if p]))
+            # a run that takes ten times as long without the change hangs: a loop that no longer ends, a wait for nothing
+            limit = min(limit, max(60, 10 * slowest))
             for r, sel, members in groups.values():
-                res = run_tests(dest, r, files=sel["files"], ids=sel["ids"], env=bare, own_temp=True,
+                res = run_tests(dest, r, files=sel["files"], ids=sel["ids"], env=bare, own_temp=True, timeout=limit,
                                 **({"isolated_imports": True} if isolated else {}))
                 imports_attested = imports_attested and res.get("imports_attested") is True
                 for key, c in place(res, members):
@@ -6093,12 +6203,19 @@ def _prove(a, top, runners) -> int:
                 # to it; else it did not run, as far as anyone can tell
                 for f, units, ids in members:
                     for key in [k for k in found if k[0] == f and k not in without]:
+                        if res["timed_out"]:
+                            hung = _same_test(res["hung"], key[1])
+                            without[key] = ("timed out" if hung else "stopped", f"stopped after {_fmt(limit)}"
+                                            + ("" if hung else f"; still running: {res['hung'] or 'its runner names no test'}"),
+                                            "", "")
+                            continue
                         cover = _cover(res, f, key[1])
                         without[key] = ("failed", _tail_line(cover[1]), cover[0], "") if cover else \
                             ("not run", "", "", "")
             by_pytest = any(r["name"] == "pytest" for r, _, _ in groups.values())
             config = [n for n, _ in _PYTEST_CONFIGS] if by_pytest else []
             evidence = _import_evidence(records, top, dest, undo, linked, config)
+            dead = _dead_children(records, dest, undo)
             seen = set(_import_evidence(records, top, dest, sorted(support), linked)["from_copy"]) if support else set()
             # a Python child that skipped the recorder leaves the run's record incomplete: run each test file again
             # with a record of its own, so only the files that start such a child lose their proof. Only a Python
@@ -6111,7 +6228,8 @@ def _prove(a, top, runners) -> int:
                     recorder, records, recorder_env = _import_recorder(dest, top, f"imports-{n}", venvs)
                     one = dict(bare, **recorder_env, PYTHONPATH=os.pathsep.join(
                         [p for p in [env.get("PYTHONPATH") or os.environ.get("PYTHONPATH"), recorder] if p]))
-                    again = run_tests(dest, r, files=[] if ids else [f], ids=list(ids or []), env=one, own_temp=True)
+                    again = run_tests(dest, r, files=[] if ids else [f], ids=list(ids or []), env=one, own_temp=True,
+                                      timeout=limit)
                     by_file[f] = _import_evidence(records, top, dest, undo, linked, config)
                     if not any(not c.get("load_failed") for c in again["cases"]):
                         # the file did not load this time (the first run left state that stops it): its record says
@@ -6135,7 +6253,7 @@ def _prove(a, top, runners) -> int:
                     if not mine:
                         continue
                     res = run_tests(dest, r, files=[f for f, _, ids in mine if not ids],
-                                    ids=[i for _, _, ids in mine for i in ids or ()], env=env, own_temp=True,
+                                    ids=[i for _, _, ids in mine for i in ids or ()], env=env, own_temp=True, timeout=limit,
                                     **({"isolated_imports": True} if isolated else {}))
                     # only an assertion failure proves, as in the run without the change: an error there may come from
                     # what an earlier run left outside the copy (a folder in the home folder or beside the copy)
@@ -6148,6 +6266,10 @@ def _prove(a, top, runners) -> int:
         _remove_tree(dest)
         for folder in glob.glob(glob.escape(dest) + "-imports*"):  # the import recorders and their records
             shutil.rmtree(folder, ignore_errors=True)
+    if problem and problem["timed_out"]:
+        return _refuse(f"the run with the change did not end within {_fmt(limit)} and was stopped · still running: "
+                       f"{problem['hung'] or 'one of ' + ', '.join(tests[:5])}",
+                       "fix the test that hangs, or give each run more time: --timeout <minutes>", code=1)
     if problem:
         return _zero_problem(problem, tests)
     rows = []
@@ -6166,6 +6288,7 @@ def _prove(a, top, runners) -> int:
         verdict = (("expected failure" if rec.get("expected_failures") else "skipped") if inconclusive else
                    "flaky" if 0 < p < runs else
                    "fails with the change" if p == 0 else
+                   _HUNG_WITHOUT if st == "timed out" else _CUT_SHORT if st == "stopped" else
                    # its module ran as it is now, its change outside the helpers' bodies (anywhere outside the tests of
                    # a JavaScript or TypeScript one) in place: a pass says nothing about the change, as only the
                    # production change was undone
@@ -6178,6 +6301,7 @@ def _prove(a, top, runners) -> int:
                                                          (stop == "load" or _IMPORT_FAILED.search(msg))) else
                    _IMPORT_STOPPED if st == "failed" and (stop == "load" or _stopped_at_import(msg)) else
                    _SETUP_STOPPED if st == "failed" and stop == "setup" else
+                   _CHILD_STOPPED if st == "failed" and any(_same_test(t, rec["id"]) for t in dead) else
                    # a failure proves the change only when the changed code it ran came from the copy
                    _NOT_FROM_COPY if st == "failed" and py and py_undo and not mine["from_copy"] else
                    # a test that reached the support the run undid proves the change by an assertion failure, or by
@@ -6188,7 +6312,8 @@ def _prove(a, top, runners) -> int:
                    "does not test the change" if st == "passed" else
                    _SKIPPED_WITHOUT if st in ("skipped", "expected_failure") else "did not run without the change")
         rows.append({"id": rec["id"], "file": rec["file"], "with_change": f"{p}/{runs}", "without_change": st,
-                     "verdict": verdict, "message": msg if st == "failed" else rec["message"],
+                     "verdict": verdict, "message": next(why for t, why in dead.items() if _same_test(t, rec["id"]))
+                     if verdict == _CHILD_STOPPED else msg if st in ("failed", "timed out", "stopped") else rec["message"],
                      # no record of a JavaScript run's imports: only the workspace links were checked
                      **({"imports_checked": "workspace links only"} if lang == "js" else {})})
     # 0: every test that ran proves the change; 1: one does not; 2: none could be proven (skipped, or it imports a
@@ -6199,7 +6324,7 @@ def _prove(a, top, runners) -> int:
                                                         imports_attested=imports_attested))
     if a.json:
         print(json.dumps({**({"prevention_eligible": prevention_eligible} if isolated else {}),
-                          "base": label, "production": prod, "helpers": helpers,
+                          "base": label, "production": prod, "helpers": helpers, **({"only": only} if only else {}),
                           **({"test_module_helpers": sorted(inner)} if inner else {}),
                           **({"test_module_helpers_kept": sorted(kept)} if kept else {}),
                           "git": f"none: {gitless}" if gitless else "carried", "runs": runs, "tests": rows,
@@ -6214,7 +6339,7 @@ def _prove(a, top, runners) -> int:
     print(ui.section(f"Prove · {len(rows)} new or changed test(s) · change: "
                      f"{', '.join(change[:3])}{' …' if len(change) > 3 else ''}"
                      f"{f' ({len(helpers) + len(inner)} in the tests)' if helpers or inner else ''} "
-                     f"(restored from {label} for the last run)"))
+                     f"(restored from {label} for the last run{', every other change kept' if only else ''})"))
     if gitless:
         print(f"  {ui.WARN} the copy has no git repository ({gitless}): a test that runs git on its checkout fails there")
     for b in built_stuck:
@@ -6250,6 +6375,12 @@ def _prove(a, top, runners) -> int:
                                            "error, before any assertion:"),
                 (_SETUP_STOPPED, ui.WARN, "cannot be proven: without the change their setup or teardown fails (a "
                                           "fixture, setUp, a class or module setup), not their body:"),
+                (_CHILD_STOPPED, ui.WARN, "cannot be proven: without the change a process they start cannot import a "
+                                          "changed module, so what they check never ran:"),
+                (_HUNG_WITHOUT, ui.WARN, f"cannot be proven: still running when the run without the change was stopped "
+                                         f"({_fmt(limit)}; --timeout changes the limit of each run):"),
+                (_CUT_SHORT, ui.WARN, "cannot be proven: the run without the change was stopped before they had a result "
+                                      "(prove their file without the test that hangs):"),
                 (_SKIPPED_WITHOUT, ui.WARN, "cannot be proven: without the change their runner skips them, or expects "
                                             "their failure:"),
                 (_NO_IMPORT_RECORD, ui.WARN, "cannot be proven: the run without the change left no record of the "
@@ -6296,7 +6427,7 @@ def _prove(a, top, runners) -> int:
     if not a.since and any(x["verdict"] in (_IMPORTS_ADDED, _IMPORT_STOPPED) for x in rows):
         print(f"  {ui.ARROW} the run without the change is {label}, which lacks everything this branch added. For a later "
               f"change on the branch, name the commit before it: dev test prove --since <ref> (HEAD: the uncommitted "
-              f"changes)")
+              f"changes), and with --only <file>… undo only the files you name")
     if rc == 2:
         print(f"{ui.WARN} nothing proven: no new or changed test here could be proven against the change")
     return rc
@@ -6362,6 +6493,13 @@ def _listed_option(p, keep):
                    "test.listing turns it on for every run", **keep)
 
 
+def _minutes(text) -> float:
+    n = float(text)
+    if not 0 < n < float("inf"):
+        raise argparse.ArgumentTypeError("a number of minutes above 0")
+    return n
+
+
 def register(add):
     """Add `dev test`. `add(name, fn, help)` returns an argparse subparser; handlers return exit codes."""
     p = add("test", cmd_test, "Tests: last failures first, then what your changes can affect · run · plan · prove · audit")
@@ -6384,6 +6522,11 @@ def register(add):
                    "with the release or integration branch this one was cut from)", **_KEEP)
     q.add_argument("--runs", type=int, default=RUNS, metavar="N", help=f"green runs required with the change "
                                                                      f"(default {RUNS})")
+    q.add_argument("--only", nargs="+", action="extend", metavar="FILE", help="undo only these changed files (or the "
+                   "ones in these folders) and keep every other change, a new module too")
+    q.add_argument("--timeout", type=_minutes, default=PROVE_MINUTES, metavar="MIN",
+                   help=f"minutes each run may take before it is stopped, with every process it started (default "
+                        f"{PROVE_MINUTES}; the run without the change: at most ten times the longest run with it)")
     q.add_argument("--isolated-imports", action="store_true",
                    help="unittest only: disable site and inherited Python paths; attest checkout/stdlib imports "
                         "for lesson prevention receipts (checkout root, src and test folders)")
