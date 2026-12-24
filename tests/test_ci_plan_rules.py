@@ -1,0 +1,108 @@
+# Copyright (c) 2026 Firefly Software Solutions Inc.
+# SPDX-License-Identifier: Apache-2.0
+"""What `dev ci --run` plans, by GitHub's own rules.
+
+- A value written over several lines (`>-`, `|`, a plain value that goes on) reaches the step as YAML reads it.
+- A job GitHub skips takes the jobs that wait for it with it, and a workflow that only runs on tags or on a closed
+  pull request is no check of a change.
+
+Offline: the gitx Sandbox (real repositories). Run: python3 -m unittest tests.test_ci_plan_rules -v
+"""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
+from devkit import gitx  # noqa: E402
+import test_gitx as G  # noqa: E402  (its Sandbox and dev() drive the commands)
+
+
+def plan(text: str) -> dict:
+    return {j["id"]: j for j in gitx.plan_workflow(text, "ci.yml", "/nowhere")}
+
+
+def job(jid: str, *lines: str) -> str:
+    return f"  {jid}:\n    runs-on: ubuntu-latest\n" + "".join(f"    {ln}\n" for ln in lines) + \
+        f"    steps:\n      - run: echo {jid}\n"
+
+
+ON_PR = "name: CI\non: [pull_request]\njobs:\n"
+
+
+class ValuesOnSeveralLines(unittest.TestCase):
+    def test_folded_literal_and_continued_values_reach_the_step_as_yaml_reads_them(self):
+        text = ("name: CI\non: [pull_request]\nenv:\n  FLAGS: >-\n    --strict\n    --color=no\n"
+                "  LINES: | # kept as lines\n    one\n    two\n  LONG: first\n    second\njobs:\n  parcels:\n"
+                "    runs-on: ubuntu-latest\n    if: >-\n      github.event_name == 'pull_request' &&\n"
+                "      !github.event.pull_request.draft\n    steps:\n      - name: >-\n          Check the\n"
+                "          lockers\n        run: >-\n          echo\n          done\n")
+        parcels = plan(text)["parcels"]
+        step = parcels["steps"][0]
+        self.assertIsNone(parcels["skip"])
+        self.assertEqual(step["env"], {"FLAGS": "--strict --color=no", "LINES": "one\ntwo\n", "LONG": "first second"})
+        self.assertEqual((step["name"], step["run"]), ("Check the lockers", "echo done"))
+
+
+class JobsGithubSkips(unittest.TestCase):
+    def run_ci(self, s, text, *args):
+        s.write(".github/workflows/ci.yml", text)
+        s.branch("feat/lockers")
+        s.commit("ci: jobs that wait for each other")
+        return G.dev("ci", "--run", *args)
+
+    # The skipped job is a deploy, or calls a reusable workflow: what kept it from running here hid that GitHub skips
+    # it too, so the job after it ran.
+    def test_a_job_that_waits_for_a_job_its_own_if_skips_does_not_run(self):
+        for kind in ("release", "shared"):
+            first = job("release", "if: github.ref == 'refs/heads/main'") if kind == "release" else \
+                "  shared:\n    if: github.event_name == 'push'\n    uses: ./.github/workflows/shared.yml\n"
+            with self.subTest(kind=kind), G.Sandbox() as s:
+                rc, out, err = self.run_ci(s, ON_PR + job("lint") + first + job("smoke", f"needs: {kind}"))
+                self.assertEqual(rc, 0, out + err)
+                self.assertEqual([x["job"] for x in gitx.evidence(s.ctx())["steps"]], ["lint"])
+                self.assertIn(f"needs {kind}, which is skipped", out)
+
+    def test_the_skip_goes_through_a_job_that_always_runs(self):
+        with G.Sandbox() as s:
+            text = ON_PR + job("release", "if: github.event_name == 'push'") + \
+                job("report", "needs: release", "if: always()") + job("smoke", "needs: report")
+            rc, out, err = self.run_ci(s, text)
+            self.assertEqual(rc, 0, out + err)
+            self.assertEqual([x["job"] for x in gitx.evidence(s.ctx())["steps"]], ["report"])
+
+    def test_the_dry_run_plans_no_step_of_a_job_that_waits_for_a_skipped_one(self):
+        with G.Sandbox() as s:
+            text = ON_PR + job("lint") + job("release", "if: github.event_name == 'push'") + \
+                job("smoke", "needs: release")
+            _, out, _ = self.run_ci(s, text, "--dry-run")
+            self.assertIn("$ lint", out)
+            self.assertNotIn("$ smoke", out)
+
+    # A word in the condition (release, github.ref) is no proof that the job never runs on a pull request.
+    def test_a_condition_that_can_be_true_on_a_pull_request_is_never_skipped_quietly(self):
+        jobs = plan(ON_PR + job("a", "if: github.ref != 'refs/heads/main'") +
+                    job("b", "if: startsWith(github.head_ref, 'release/')") + job("c", "if: ${{ !cancelled() }}") +
+                    job("d", "if: startsWith(github.ref, 'refs/tags/')"))
+        self.assertEqual({k: (bool(j["skip"]), j["blocking"], j["never"]) for k, j in jobs.items()},
+                         {"a": (False, False, False), "b": (True, True, False), "c": (False, False, False),
+                          "d": (True, False, True)})
+
+
+class WorkflowsThatCheckNoChange(unittest.TestCase):
+    def test_only_a_trigger_that_can_run_on_a_change_plans_its_steps(self):
+        cases = {"\n  push:\n    tags: ['v*']": False, " {push: {tags: ['v*']}}": False,
+                 "\n  pull_request:\n    types: [closed]": False, " workflow_dispatch": False,
+                 "\n  push:\n    branches: [main]\n    tags: ['v*']": True, "\n  push:\n    branches: [main]": True,
+                 "\n  pull_request:\n    types: [labeled, closed]": True, " push": True}
+        for on, planned in cases.items():
+            with self.subTest(on=on):
+                got = plan(f"name: CI\non:{on}\njobs:\n" + job("lockers"))["lockers"]
+                self.assertEqual((got["skip"] is None, got["blocking"]), (planned, False), got["skip"])
+
+
+if __name__ == "__main__":
+    unittest.main()

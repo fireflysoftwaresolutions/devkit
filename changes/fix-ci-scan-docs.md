@@ -1,0 +1,8 @@
+### Fixed
+
+- `dev ci --run` reads a workflow value written over several lines (`>-`, `|`) as YAML does. A folded variable reached
+  the step as the literal text `>-`, and a folded `if:` blocked the evidence.
+- `dev ci --run` no longer runs a job that waits for a job GitHub skips, through any number of jobs, and plans nothing
+  for a workflow that only a tag or a closed pull request starts.
+- `dev ci --run` no longer skips a job quietly because its `if:` holds a word such as `release` or `github.ref`. A
+  condition that can be true on a pull request runs, or blocks the evidence when devkit cannot tell.

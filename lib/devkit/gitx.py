@@ -1934,6 +1934,30 @@ def push_branch(c, lease=False, ci_passed=False, dry_run=False, allow_behind=Fal
 # `dev ci --mark-passed`.
 
 CI_TRIGGERS = {"push", "pull_request", "pull_request_target", "merge_group"}
+
+
+def _checks_changes(event: str, cfg) -> bool:
+    """Whether a workflow's trigger can run on a change: a push of a branch (a tag filter alone runs on tags only), a
+    pull request while it is open (`types: [closed]` alone runs after it). A push limited to some branches counts:
+    what it checks runs once the change lands there."""
+    if event not in CI_TRIGGERS:
+        return False
+    cfg = cfg if isinstance(cfg, dict) else {}
+    if event == "push":
+        return not ({"tags", "tags-ignore"} & set(cfg)) or bool({"branches", "branches-ignore"} & set(cfg))
+    if event in ("pull_request", "pull_request_target"):
+        from . import pipelines
+        return set(pipelines._pr_types(cfg)) != {"closed"}
+    return True
+
+
+def _event_words(events: dict) -> str:
+    """A workflow's events by name, with the filter that keeps a push or a pull request from being a change."""
+    limit = {"push": "push (tags only)", "pull_request": "pull_request (closed only)",
+             "pull_request_target": "pull_request_target (closed only)"}
+    return ", ".join(limit.get(e, e) for e in sorted(events)) or "?"
+
+
 _DEPLOY_JOB = re.compile(r"(?i)(deploy|release|publish|pages|upload|docker[-_ ]?push|promote)")
 _SIDE_EFFECT = re.compile(r"(?i)("
                           r"\b(npm|pnpm|yarn|bun)\s+publish\b|\bdocker\s+(push|login)\b|\b(twine|flit)\s+upload\b|"
@@ -2015,14 +2039,19 @@ def _sequence(lines, start, end) -> list:
     return out
 
 
-def _block(lines, val, start, end) -> str:
-    if val in ("|", "|-", "|+", ">", ">-", ">+"):
-        body = lines[start:end]
-        base = min((_ind(b) for b in body if b.strip()), default=0)
-        text = "\n".join(b[base:] for b in body).strip("\n")
-        if val.startswith(">"):
-            text = re.sub(r"(?<!\n)\n(?!\n)", " ", text)
-        return text
+def _value(lines, entry) -> str:
+    """The text of a _mapping entry's value as YAML reads it, on one line (_scalar) or on several: a block scalar
+    (`|`, `>-`, …), a quoted or a plain value that goes on below its key. A mapping, a list, or a value devkit's YAML
+    reader refuses keeps its first line."""
+    val, start, end = entry
+    if any(ln.strip() for ln in lines[start:end]) and val[:1] not in ("[", "{"):
+        from . import pipelines
+        try:
+            node, _ = pipelines._Parser(lines[:end]).value(start - 1, _ind(lines[start - 1]), val, False)
+        except (pipelines.YamlError, IndexError, RecursionError):
+            node = None
+        if isinstance(node, str):
+            return node
     return _scalar(val)
 
 
@@ -2032,7 +2061,7 @@ def _env(lines, entry) -> dict:
     val, s, e = entry
     if val and val.startswith("{"):
         return {}
-    return {k: _scalar(v[0]) for k, v in _mapping(lines, s, e).items()}
+    return {k: _value(lines, v) for k, v in _mapping(lines, s, e).items()}
 
 
 def _defaults_wd(lines, entry):
@@ -2040,7 +2069,7 @@ def _defaults_wd(lines, entry):
         return None
     run = _mapping(lines, entry[1], entry[2]).get("run")
     wd = _mapping(lines, run[1], run[2]).get("working-directory") if run else None
-    return _scalar(wd[0]) if wd else None
+    return _value(lines, wd).strip() if wd else None
 
 
 # Values the local run produces itself, which later jobs and steps read: needs.<job>.outputs.<name> and
@@ -2073,7 +2102,9 @@ def plan_workflow(text: str, fname: str, root: str) -> list:
         tree = None
     trees = tree.get("jobs") if isinstance(tree, dict) and isinstance(tree.get("jobs"), dict) else {}
     name = wf.get("name") or fname
-    triggers = set(wf.get("on") or [])
+    # the parsed events, with their filters; the line reader's names when devkit cannot parse the file
+    events = pipelines._gh_events(tree.get("on", tree.get(True))) if isinstance(tree, dict) else {}
+    events = events or {e: None for e in wf.get("on") or []}
     wf_env = _env(lines, top.get("env"))
     wf_wd = _defaults_wd(lines, top.get("defaults"))
     jobs_entry = top.get("jobs")
@@ -2083,13 +2114,13 @@ def plan_workflow(text: str, fname: str, root: str) -> list:
     for jid, (_, js, je) in _mapping(lines, jobs_entry[1], jobs_entry[2]).items():
         jm = _mapping(lines, js, je)
         jt = trees.get(jid) if isinstance(trees.get(jid), dict) else {}
-        title = _scalar(jm["name"][0]) if "name" in jm else ""
+        title = _value(lines, jm["name"]).strip() if "name" in jm else ""
         jname = re.sub(r"\$\{\{[^}]*\}\}", "", re.sub(r"\s*\([^()]*\$\{\{[^}]*\}\}[^()]*\)", "", title or jid)).strip()
         jname = jname or jid
         strategy = jt.get("strategy") if isinstance(jt.get("strategy"), dict) else {}
         matrix = strategy.get("matrix")
         outputs = jt.get("outputs") if isinstance(jt.get("outputs"), dict) else {}
-        cond = _scalar(jm["if"][0]) if "if" in jm else ""
+        cond = _value(lines, jm["if"]).strip() if "if" in jm else ""
         job = {"workflow": name, "file": fname, "job": jname, "steps": [], "skip": None, "blocking": False,
                "id": jid, "needs": [str(n) for n in pipelines._as_list(jt.get("needs"))], "cond": cond,
                "decide": False, "never": False, "outputs": {str(k): str(v) for k, v in outputs.items()},
@@ -2098,9 +2129,13 @@ def plan_workflow(text: str, fname: str, root: str) -> list:
                "timeout": _minutes(_scalar(jm["timeout-minutes"][0])) if "timeout-minutes" in jm else None}
         jobs.append(job)
         runs_on = _scalar(jm["runs-on"][0]) if "runs-on" in jm else ""
-        if not triggers & CI_TRIGGERS:
-            job["skip"] = f"workflow runs on {', '.join(sorted(triggers)) or '?'}, not on push or pull requests"
-        elif "uses" in jm:
+        verdict = _condition(cond) if cond and not _NEEDS_OR_STEPS.search(cond) else ""
+        # its own `if:` is false on a pull request: skipped on GitHub too, whatever else keeps it from running here,
+        # so the jobs that need it are skipped as well (_skip_dependents)
+        job["never"] = verdict == "never"
+        if not any(_checks_changes(e, cfg) for e, cfg in events.items()):
+            job["skip"] = f"workflow runs on {_event_words(events)}, not on push or pull requests"
+        elif "uses" in jm and not job["never"]:
             job.update(skip=f"calls the reusable workflow {_scalar(jm['uses'][0])}", blocking=True)
         elif _DEPLOY_JOB.search(jid + " " + jname):
             job["skip"] = "deploy/publish job"
@@ -2108,11 +2143,8 @@ def plan_workflow(text: str, fname: str, root: str) -> list:
             job["skip"] = "Windows runner (not reproducible on macOS)"
         elif cond and _NEEDS_OR_STEPS.search(cond):
             job["decide"] = True  # it reads what the jobs it needs produced: settled when the run gets there
-        elif cond:
-            verdict = _condition(cond)
-            if verdict != "run":
-                job.update(skip=f"conditional job (if: {cond[:50]})", blocking=verdict == "unknown",
-                           never=verdict == "never")
+        elif cond and verdict != "run":
+            job.update(skip=f"conditional job (if: {cond[:50]})", blocking=verdict == "unknown")
         if job["skip"]:
             continue
         job_env = dict(wf_env, **_env(lines, jm.get("env")))
@@ -2137,13 +2169,13 @@ def plan_workflow(text: str, fname: str, root: str) -> list:
                 continue
             if "run" not in sm:
                 continue
-            run = _block(item, *sm["run"])
+            run = _value(item, sm["run"]).strip("\n")
             st["run"] = run
-            st["name"] = _scalar(sm["name"][0]) if "name" in sm else run.splitlines()[0][:60] if run else "run"
+            st["name"] = _value(item, sm["name"]).strip() if "name" in sm else run.splitlines()[0][:60] if run else "run"
             st["env"] = dict(job_env, **_env(item, sm.get("env")))
             shell = _scalar(sm["shell"][0]) if "shell" in sm else ""
-            scond = _scalar(sm["if"][0]) if "if" in sm else ""
-            wd = _scalar(sm["working-directory"][0]) if "working-directory" in sm else job_wd
+            scond = _value(item, sm["if"]).strip() if "if" in sm else ""
+            wd = _value(item, sm["working-directory"]).strip() if "working-directory" in sm else job_wd
             if (scond and dynamic.search(scond)) or any(_reads(v, dynamic) for v in [run, wd, *st["env"].values()]):
                 st.update(dynamic=True, raw={"run": run, "shell": shell, "if": scond, "wd": wd})
                 job["steps"].append(st)
@@ -2162,8 +2194,21 @@ _DRAFT_GATE = re.compile(r"\s*(&&\s*)?(github\.event\.pull_request\.draft\s*==\s
                          r"\.draft)\b(\s*&&)?\s*")
 
 
+# What devkit knows of the run a ready pull request starts, for an `if:` that reads no job's or step's result. The
+# objects of other events are null there. The runner's OS and the pull request's number, branches and labels are not
+# known: an `if:` that depends on them stays unknown.
+_PR_CONTEXT = {"github.event_name": "pull_request", "github.event.pull_request.draft": False,
+               "github.ref": "refs/pull/0/merge", "github.ref_name": "0/merge", "github.ref_type": "branch",
+               "inputs.": None, "github.event.inputs.": None, "github.event.schedule": None,
+               "github.event.release.": None, "github.event.workflow_run.": None}
+
+
 def _condition(cond: str) -> str:
     """'run' | 'never' (only on other events, or only after a failure) | 'unknown'."""
+    from . import pipelines
+    known = pipelines.eval_if(cond, _PR_CONTEXT, _status_fns(False))
+    if known is not None:
+        return "run" if known else "never"
     c = cond.replace("${{", "").replace("}}", "").strip()
     # the draft gate (`dev ci init`) holds for a ready PR and a push: judge what is left
     c = re.sub(r"^\((.*)\)$", r"\1", _DRAFT_GATE.sub("", c).strip()).strip()
@@ -2173,9 +2218,7 @@ def _condition(cond: str) -> str:
         return "never"
     if "pull_request" in c and "!=" not in c:
         return "run"
-    if re.search(r"github\.ref|refs/tags|refs/heads|schedule|workflow_dispatch|release|'push'|\"push\"", c):
-        return "never"
-    return "unknown"
+    return "unknown"  # a word such as `release` or `github.ref` in it proves nothing: github.head_ref can hold it
 
 
 def _expand(run: str, root: str) -> str:
@@ -3488,11 +3531,37 @@ def _needs_ctx(j, done: dict):
     return ctx, why
 
 
-def _job_verdict(j, ctx: dict, why: dict, done: dict):
-    """Does job `j` run at this point of the run? -> None, or (reason, blocking, its result). As on GitHub, a job
-    whose `if:` calls no status function is skipped when a job it needs failed or was skipped."""
+def _chain(j, jobs) -> list:
+    """The ids of every job `j` waits for in its workflow: the ones it needs, then the ones those need."""
+    needs = {x["id"]: x["needs"] for x in jobs if x["file"] == j["file"]}
+    out, left = [], list(j["needs"])
+    while left:
+        n = left.pop(0)
+        if n in needs and n not in out and n != j["id"]:
+            out.append(n)
+            left += needs[n]
+    return out
+
+
+def _skip_dependents(jobs) -> None:
+    """Skip the jobs that wait for a job GitHub skips (its own `if:` is false on a pull request), through any number
+    of jobs in between, unless their `if:` calls a status function (`always()`): GitHub's rule for a chain of jobs."""
     from . import pipelines
-    got = {n: done[(j["file"], n)]["result"] for n in j["needs"] if (j["file"], n) in done}
+    never = {(j["file"], j["id"]) for j in jobs if j["never"]}
+    for j in jobs:
+        first = next((n for n in _chain(j, jobs) if (j["file"], n) in never), None)
+        if first and not pipelines._STATUS_FN.search(j["cond"] or ""):
+            j["never"] = True
+            if not j["skip"] or j["blocking"]:
+                j.update(skip=f"needs {first}, which is skipped", blocking=False)
+
+
+def _job_verdict(j, ctx: dict, why: dict, done: dict, chain=()):
+    """Does job `j` run at this point of the run? -> None, or (reason, blocking, its result). As on GitHub, a job
+    whose `if:` calls no status function is skipped when a job it waits for (`chain`, _chain) failed or was
+    skipped."""
+    from . import pipelines
+    got = {n: done[(j["file"], n)]["result"] for n in chain or j["needs"] if (j["file"], n) in done}
     failed = [n for n, r in got.items() if r == "failure"]
     skipped = [n for n, r in got.items() if r == "skipped"]
     if (failed or skipped) and not pipelines._STATUS_FN.search(j["cond"] or ""):
@@ -3750,6 +3819,7 @@ def step_limit(s, rec=None, given=None) -> tuple:
 def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=False) -> int:
     from . import identity, pipelines
     jobs = _job_order(plan(c.top))
+    _skip_dependents(jobs)
     if not jobs:
         return fail("no GitHub Actions workflows to run here",
                     'run your local suite, then: dev ci --mark-passed --note "<command>: <result>"')
@@ -3958,7 +4028,7 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
                           "outputs": {} if j["never"] else None, "why": j["skip"]}
             continue
         ctx, unknown = _needs_ctx(j, done)
-        verdict, legs = _job_verdict(j, ctx, unknown, done), [None]
+        verdict, legs = _job_verdict(j, ctx, unknown, done, _chain(j, jobs)), [None]
         if verdict is None and j["matrix"]:
             legs, reason = _job_legs(j, ctx, unknown)
             verdict = (reason, True, pipelines.UNKNOWN) if reason else None
