@@ -46,6 +46,14 @@ _MISSED = re.compile(r"[Nn]ame '(\w+)'|symbol:\s+(?:class|method|variable)\s+(\w
 _FRAMEWORK = re.compile(r"(describe|it|test|expect|jest|vi|Test|Assertions?|Assert\w*|assert\w+|(before|after)(Each|All)|"
                         r"(Before|After)(Each|All)|ParameterizedTest|Fact|Theory|testing|require)")
 _NO_FUNCTION = re.compile(r"\bis not a (?:function|constructor)\b")
+_CALLED = re.compile(r"([\w$]+)(?:\([^()]*\)|\.[\w$]+)* is not a (?:function|constructor)\b")  # expect(...).toCost is not a …
+
+
+def _names_framework(text: str) -> bool:
+    """Whether the name a message or a compiler misses is one the test framework gives: a missing import, or a matcher
+    nobody defined, is the test's own mistake and no code to come."""
+    m = _MISSED.search(text) or _CALLED.search(text)
+    return bool(m and _FRAMEWORK.fullmatch(next(g for g in m.groups() if g)))
 
 
 def _own_module(top, name: str) -> bool:
@@ -91,7 +99,8 @@ def judge(top, case: dict) -> tuple:
     if case.get("failure") == "assertion":
         return True, _first(message)
     absent = next((m.group(1) for m in (r.search(message) for r in _ABSENT) if m), "")
-    if absent and _own_name(top, absent) or _NO_FUNCTION.search(message) or _NOT_COMPILED.search(message):
+    if absent and _own_name(top, absent) or (_NO_FUNCTION.search(message) or _NOT_COMPILED.search(message)) and \
+            not _names_framework(message):
         return True, f"{_first(message)}; no assertion ran yet"
     return False, f"it stopped before its assertion: {_first(message)}"
 
@@ -104,10 +113,9 @@ def _not_compiled(res) -> str:
         return ""
     lines = ui.ANSI_RE.sub("", text).splitlines()
     for i, ln in enumerate(lines):
-        if _NOT_COMPILED.search(ln):  # javac names the symbol on one of the next lines
-            m = _MISSED.search("\n".join(lines[i:i + 5]))
-            if not (m and _FRAMEWORK.fullmatch(next(g for g in m.groups() if g))):
-                return _first(ln)
+        # javac names the symbol on one of the next lines
+        if _NOT_COMPILED.search(ln) and not _names_framework("\n".join(lines[i:i + 5])):
+            return _first(ln)
     return ""
 
 
