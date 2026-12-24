@@ -859,7 +859,8 @@ class DriftSessionStartTests(HookCase):
             outs = [self.hook("session-start", {"session_id": s, "hook_event_name": "SessionStart",
                                                 "source": "startup", "cwd": str(self.tmp.name)}) for s in ("a", "b")]
         self.assertIn("superpowers (claude plugin) 7.0.0 bb92a77 → 7.0.1 414603b", outs[0])
-        self.assertIn("superpowers", outs[1])  # every session sees it until the developer accepts it
+        self.assertNotIn("7.0.1", outs[1])  # told in full once; each later session counts it until it is accepted
+        self.assertRegex(outs[1], r"1 extension told in an earlier session.*`dev ext ls`")
         after = [r for r in audit.records(days=1, action="ext.drift") if "superpowers" in r["target"]]
         self.assertEqual(len(after) - before, 1)
 
@@ -2622,7 +2623,7 @@ class InstallAsksTests(unittest.TestCase):
             with self.subTest(typed=typed):
                 self.install(typed)
                 self.assertEqual((self.locked(), ext.pending_acceptances()), ("7.0.0", []))
-                self.assertIn("7.0.0 bb92a77 → 7.0.1", ext.session_line(str(self.tmp.name), self.h))
+                self.assertIn("7.0.0 bb92a77 → 7.0.1", ext.drift_text(ext.current_rows(str(self.tmp.name), self.h)))
 
     # an agent's install, in a terminal or not, is never asked and never acknowledges: the developer still sees it
     def test_an_agents_install_stays_listed_until_the_developer_acknowledges_it(self):
