@@ -9,7 +9,7 @@
     {
       "name": "devkit",
       "source": "./plugin",
-      "description": "Every repo in its place, every agent on the same page: project context and handoff notes, tasks, a portfolio overview, local-first delivery (one push, one CI run), backend methodology, managed worktrees and a guard.",
+      "description": "Every repo in its place, every agent on the same page: project context and handoff notes, tasks, a portfolio overview, local-first delivery (one push, one CI run), backend methodology, managed worktrees, and a crew of specialist agents.",
       "category": "development",
       "keywords": [
         "devkit",

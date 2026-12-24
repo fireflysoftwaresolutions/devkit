@@ -335,7 +335,10 @@ def _shell(m) -> bool:
 
 
 def description(m: dict, alias=None) -> str:
-    """What Claude Code and Codex route on: who, what, and when to send work (and when not)."""
+    """What Claude Code and Codex route on: who, what, and when to send work (and when not). An alias is an older name
+    briefs still use: its own description only points to the member, since every session reads both."""
+    if alias:
+        return f"{_display(m)}, under an older name. Use `{m['id']}` instead."
     d = f"{_display(m, alias)}, {_lc(m['role'])}. {_sentence(m['summary'])} Use when: {'; '.join(m['use_when'])}."
     if m.get("not_for"):
         d += f" Not for: {'; '.join(m['not_for'])}."

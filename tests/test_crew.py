@@ -727,7 +727,7 @@ class CrewSessionTests(unittest.TestCase):
             pg.start("Parser", plan=["parse"])
             rc, out, _ = run_cli("crew", "mode", "auto")
             self.assertEqual(rc, 0)
-            self.assertIn("Mode auto (run) · the crew goes on with the recommended option and records it", out)
+            self.assertIn("Mode auto (run) · the crew takes technical decisions and records them; taste and your own wait for you", out)
             rc, _, err = run_cli("crew", "mode", "guided", from_agent="a1")
             self.assertEqual(rc, 2)  # a crew member never changes the mode
             self.assertIn("only the tech lead", err)
