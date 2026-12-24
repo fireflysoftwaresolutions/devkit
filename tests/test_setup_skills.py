@@ -95,6 +95,24 @@ class UnreachableSourceTests(SkillsStepCase):
         self.assertIn("Could not resolve host", out)
         self.assertIn("s0, s1, s2 stay as installed before", out)
 
+    # with no network, every source waited for its own clone to give up: 45 of them, minutes each on a network that
+    # drops packets. The first one that cannot reach the host answers for the rest, in one line
+    def test_the_sources_after_an_unreachable_one_are_not_tried_and_share_its_line(self):
+        self.run_step()
+        tried = []
+
+        def source(src):
+            tried.append(src["repo"])
+            raise RuntimeError(f"clone {src['repo']}: fatal: Failed to connect to github.com port 443")
+        sources = [{"repo": repo, "ref": "1" * 40, "license": "MIT", "skills": {name: f"skills/{name}"}}
+                   for repo, name in (("example/skills", "s0"), ("example/other", "extra"))]
+        with mock.patch.object(setup, "_fetch_source", source), \
+                mock.patch.object(ext, "effective_skill_sources", lambda *a, **k: sources):
+            out = self.run_step()
+        self.assertEqual(tried, ["example/skills"])
+        self.assertEqual(out.count("✗"), 1, out)
+        self.assertIn("s0 stays as installed before; extra not installed", out)
+
     def test_a_first_install_without_network_says_which_skills_are_missing(self):
         self.fetch("1", fails=True)
         out = self.run_step()

@@ -21,6 +21,8 @@
 - An update without network no longer takes your skills away. When a skill's source cannot be reached, or one of its
   files cannot be copied, the skill stays as installed before, and `dev install` names it with the reason. It used to
   unlink every skill of that source and report `✓ 0 skills linked`.
+- Without network, `dev install` tries the skills' host once, not once for each of its 45 sources, and says so in one
+  line.
 - `dev install` and `dev update` end with the truth: whether devkit is installed, each thing that did not finish, with
   its reason, and the running sessions to restart. When something did not finish, the exit code is `3`, no longer `0`.
   A plugin that could not be installed is no longer counted as installed.

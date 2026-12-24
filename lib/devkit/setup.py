@@ -1091,9 +1091,14 @@ def write_agent_instructions(quiet=False):
             done(f"{tilde(target)}")
 
 
+def _source_folder(src: dict, *parts) -> Path:
+    """Where the source is checked out at its commit (its `.devkit-complete` says that it is whole)."""
+    return SKILLS_SRC.joinpath(f"{src['repo'].replace('/', '__')}@{src['ref'][:12]}", *parts)
+
+
 def _fetch_source(src: dict) -> Path:
     repo, ref = src["repo"], src["ref"]
-    dest = SKILLS_SRC / f"{repo.replace('/', '__')}@{ref[:12]}"
+    dest = _source_folder(src)
     wanted = [p.rstrip("/") + "/" for p in src["skills"].values()]
     if (dest / ".devkit-complete").exists():
         missing = [p for p in wanted if not (dest / p).exists()]
@@ -1764,6 +1769,14 @@ def _installed_before(src: dict, name: str):
     return out if came_from.startswith(f"{src['repo']}@") and (out / "SKILL.md").exists() else None
 
 
+_UNREACHABLE = re.compile(r"could not resolve host|couldn't connect|failed to connect|timed out|unreachable", re.I)
+
+
+def _kept_words(kept: list, gone: list) -> str:
+    return "; ".join(x for x in (f"{', '.join(kept)} stay{'s' if len(kept) == 1 else ''} as installed before"
+                                 if kept else "", f"{', '.join(gone)} not installed" if gone else "") if x)
+
+
 def _install_skills():
     step("Skills (shared by Claude Code and Codex)")
     shutil.rmtree(SKILLS_SHARE.parent / _SKILLS_STAGING, ignore_errors=True)  # what a stopped step left half-built
@@ -1771,6 +1784,7 @@ def _install_skills():
     manifest = {"sources": ext.effective_skill_sources()}  # skills.json, then the dev ext overlay
     wanted = local_skills(DEVKIT_HOME)  # name -> directory to link
     only = {}  # name -> the agents that get it (default: both)
+    offline = []  # once the sources' host cannot be reached: why, then (kept, not installed) of each source
     groups = set((core.CFG.get("skills") or {}).get("groups") or [])
     for src in manifest["sources"]:
         if src.get("group") and src["group"] not in groups and "all" not in groups:
@@ -1781,19 +1795,23 @@ def _install_skills():
             fail(f"{src['repo']}: {bad} in skills.json, so its skills are skipped")
             continue
 
-        def keep(names) -> str:  # what an earlier step installed stays linked: an update offline takes nothing away
+        def keep(names) -> tuple:  # what an earlier step installed stays linked: an update offline takes nothing away
             kept = [n for n in names if _installed_before(src, n)]
             for n in kept:
                 wanted[n] = SKILLS_SHARE / n
                 if src.get("agents"):
                     only[n] = set(src["agents"])
-            gone = [n for n in names if n not in kept]
-            return "; ".join(x for x in (f"{', '.join(kept)} stay{'s' if len(kept) == 1 else ''} as installed before"
-                                         if kept else "", f"{', '.join(gone)} not installed" if gone else "") if x)
+            return kept, [n for n in names if n not in kept]
+        if offline and not _source_folder(src, ".devkit-complete").exists():
+            offline.append(keep(list(src["skills"])))  # the host did not answer a moment ago: not one wait per source
+            continue
         try:
             root = _fetch_source(src)
         except (RuntimeError, OSError) as e:
-            fail(f"{e}: {keep(list(src['skills']))}")
+            if _UNREACHABLE.search(str(e)):
+                offline += [str(e), keep(list(src["skills"]))]
+            else:
+                fail(f"{e}: {_kept_words(*keep(list(src['skills'])))}")
             continue
         for name, rel in src["skills"].items():
             s = root / rel
@@ -1838,14 +1856,17 @@ def _install_skills():
                                                     f"{pinned}\n")
                 _place_skill(new, out)
             except OSError as e:  # shutil.Error included
-                fail(f"{name}: could not be copied to {tilde(out)} ({_copy_problem(e)}): {keep([name])}. Fix that, "
-                     f"then run dev install --only skills")
+                fail(f"{name}: could not be copied to {tilde(out)} ({_copy_problem(e)}): {_kept_words(*keep([name]))}. "
+                     f"Fix that, then run dev install --only skills")
                 continue
             if name == "impeccable":  # its launcher would download the engine at its first run, inside a session
                 install_impeccable_engine(out, src["repo"])
             wanted[name] = out
             if src.get("agents"):  # e.g. a Claude plugin's skill given to Codex only, so Claude has no duplicate
                 only[name] = set(src["agents"])
+    if offline:
+        fail(f"{offline[0]}: " + _kept_words([n for k, _ in offline[1:] for n in k],
+                                             [n for _, g in offline[1:] for n in g]))
     pw = SKILLS_SHARE / "playwright-cli"  # installed by the packages step from `playwright-cli install --skills`
     if (pw / "SKILL.md").exists():
         wanted["playwright-cli"] = pw
