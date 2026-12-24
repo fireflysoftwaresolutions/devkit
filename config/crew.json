@@ -1831,7 +1831,7 @@
         },
         {
           "phase": "Plant faults",
-          "do": "When the run touches money, permissions, personal data, legal acts or deletion, plant faults in that code with `dev test mutants <file>`. Kill each survivor with a case, or accept it with its reason. There is no percentage to reach.",
+          "do": "When the run touches money, permissions, personal data, legal acts or deletion, plant faults in that code with `dev test mutants <file>`. Kill each survivor with a case, or accept it with its reason. No percentage is the goal.",
           "skills": [
             "testing"
           ],

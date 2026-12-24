@@ -8,4 +8,4 @@ Read as the person who must build it. A question without an answer keeps the gat
 
 ## Verdict
 
-_approved, or changes requested with the list above_
+- _approved, or changes requested with the list above_
