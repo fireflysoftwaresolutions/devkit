@@ -185,15 +185,32 @@ def rules_for_commands(commands) -> list:
     """[(rule, [its command words the shell ran])] for shell commands. What a command runs is read the way the crew
     gates read it: quoted text and heredoc bodies are dropped, each simple command stands alone, a program is its
     base name (`bin/dev test` runs `dev test`), and an option written with its value after `=` is the option alone
-    (`goose -dir=db/migrations up` runs `goose -dir`). The words may follow a wrapper (`uv run pytest`)."""
+    (`goose -dir=db/migrations up` runs `goose -dir`). The words may follow a wrapper (`uv run pytest`). A `git tag`
+    that only lists tags runs no rule's `git tag` (_lists_tags)."""
     from .gates import _invocations
-    runs = [[_command_word(w) for w in words] for words in _invocations([str(c) for c in commands or []])]
+    texts = [_SUBSTITUTED.sub(" _ $(", _BACKTICKS.sub(r" $(\1)", str(c))) for c in commands or []]
+    runs = [[_command_word(w) for w in words] for words in _invocations(texts) if not _lists_tags(words)]
     out = []
     for r in rules():
         ran = [c for c in r.get("commands") or [] if any(_has(words, c.split()) for words in runs)]
         if ran:
             out.append((r, ran))
     return out
+
+
+# A substitution is split off as a command of its own: a word stands for its output, so `git tag $(dev calver)` is not
+# read as a plain `git tag`
+_SUBSTITUTED, _BACKTICKS = re.compile(r"(?<=\s)\$\("), re.compile(r"`([^`\n]*)`")
+
+
+def _lists_tags(words) -> bool:
+    """This simple command is a `git tag` that only reads tags (`git tag`, `-l`, `--contains X`), by the rule for
+    commands that only read (readonly). One behind another program (`xargs git tag`) may get a name: it is not."""
+    from .readonly import _ro_git
+    if words[:2] != ["git", "tag"]:
+        return False
+    end = next((i for i, w in enumerate(words) if re.match(r"\d*[<>]", w)), len(words))  # a redirection is no name
+    return _ro_git(words[1:end]) is None
 
 
 def _command_word(word: str) -> str:
