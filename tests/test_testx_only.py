@@ -24,7 +24,7 @@ BASE = {".gitignore": "__pycache__/\n*.pid\n", "fee.py": "def fee(n):\n    retur
 CASE = "import subprocess\nimport sys\nimport time\nimport unittest\n{head}\n\n\nclass T(unittest.TestCase):\n{body}"
 
 
-def test(name, *lines):
+def method(name, *lines):
     return f"    def {name}(self):\n" + "".join(f"        {x}\n" for x in lines) + "\n"
 
 
@@ -35,7 +35,7 @@ def prove(r, *args):
 
 
 class OnlyTests(unittest.TestCase):
-    TEST = CASE.format(head="import fee\nimport shop", body=test("test_fee", "self.assertEqual(shop.price(10), 12)"))
+    TEST = CASE.format(head="import fee\nimport shop", body=method("test_fee", "self.assertEqual(shop.price(10), 12)"))
 
     def repo(self, e):
         r = e.repo(BASE)
@@ -86,9 +86,9 @@ class TimeLimitTests(unittest.TestCase):
         with Env() as e:
             r = e.repo(base)
             edit(r, {"fee.py": "def fee(n):\n    return 2\n", "tests/test_fee.py": CASE.format(head="import fee", body=(
-                test("test_a_small_parcel", "self.assertEqual(fee.fee(1), 2)") +
-                test("test_b_large_parcel", "self.assertEqual(fee.fee(10), 2)") +
-                test("test_c_after_it", "self.assertEqual(fee.fee(2), 2)")))})
+                method("test_a_small_parcel", "self.assertEqual(fee.fee(1), 2)") +
+                method("test_b_large_parcel", "self.assertEqual(fee.fee(10), 2)") +
+                method("test_c_after_it", "self.assertEqual(fee.fee(2), 2)")))})
             began = time.monotonic()
             rc, found, text = prove(r, "--timeout", "0.1")
             self.assertLess(time.monotonic() - began, 60)
@@ -99,7 +99,7 @@ class TimeLimitTests(unittest.TestCase):
     def test_a_run_with_the_change_that_hangs_fails_names_the_test_and_leaves_no_process(self):
         with Env() as e:
             r = e.repo(BASE)
-            edit(r, {"fee.py": "def fee(n):\n    return 2\n", "tests/test_fee.py": CASE.format(head="import fee", body=test(
+            edit(r, {"fee.py": "def fee(n):\n    return 2\n", "tests/test_fee.py": CASE.format(head="import fee", body=method(
                 "test_waits", f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])",
                 f"open({str(e.root / 'child.pid')!r}, 'w').write(str(p.pid))", "p.wait()"))})
             rc, _, text = prove(r, "--timeout", "0.1")
@@ -112,7 +112,7 @@ class TimeLimitTests(unittest.TestCase):
         with Env() as e, mock.patch.object(testx, "run_tests", wraps=testx.run_tests) as runs:
             r = e.repo(BASE)
             edit(r, {"fee.py": "def fee(n):\n    return 2\n", "tests/test_fee.py": CASE.format(
-                head="import fee", body=test("test_fee", "self.assertEqual(fee.fee(1), 2)"))})
+                head="import fee", body=method("test_fee", "self.assertEqual(fee.fee(1), 2)"))})
             self.assertEqual(0, prove(r)[0])
             self.assertEqual([600, 60], [c.kwargs["timeout"] for c in runs.call_args_list])
 
@@ -138,13 +138,13 @@ class ChildImportTests(unittest.TestCase):
             path = f", env={{'PATH': os.environ['PATH'], 'PYTHONPATH': os.environ['PYTHONPATH']}}"
             edit(r, {"fee.py": "def fee(n):\n    return 2\n", "refund.py": "def fee(n):\n    return 2\n",
                      "tests/test_fee.py": CASE.format(head="import os\nimport threading\nimport fee", body=(
-                         test("test_a_changed_module_in_a_child", SAYS.format(reads.format("fee"), ""),
+                         method("test_a_changed_module_in_a_child", SAYS.format(reads.format("fee"), ""),
                               "self.assertEqual(p.stdout.strip(), '2')") +
-                         test("test_b_new_module_in_a_child", SAYS.format(reads.format("refund"), ""),
+                         method("test_b_new_module_in_a_child", SAYS.format(reads.format("refund"), ""),
                               "self.assertEqual(p.stdout.strip(), '2')") +
-                         test("test_c_new_module_in_a_child_of_its_own", SAYS.format(reads.format("refund"), path),
+                         method("test_c_new_module_in_a_child_of_its_own", SAYS.format(reads.format("refund"), path),
                               "self.assertEqual(p.stdout.strip(), '2')") +
-                         test("test_d_changed_module", "self.assertEqual(fee.fee(1), 2)")))})
+                         method("test_d_changed_module", "self.assertEqual(fee.fee(1), 2)")))})
             write(r, {"conftest.txt": ""})
             rc, found, text = prove(r)
             self.assertEqual(0, rc, text)
@@ -157,7 +157,7 @@ class ChildImportTests(unittest.TestCase):
     def test_a_child_that_misses_a_module_the_change_never_had_costs_no_proof(self):
         with Env() as e:
             r = e.repo(BASE)
-            edit(r, {"fee.py": "def fee(n):\n    return 2\n", "tests/test_fee.py": CASE.format(head="import fee", body=test(
+            edit(r, {"fee.py": "def fee(n):\n    return 2\n", "tests/test_fee.py": CASE.format(head="import fee", body=method(
                 "test_fee", SAYS.format("import a_plugin_nobody_has", ""), "self.assertEqual((p.returncode, fee.fee(1)), (1, 2))"))})
             rc, found, text = prove(r)
             self.assertEqual((0, "proves the change"), (rc, found["test_fee"][0]), text)
