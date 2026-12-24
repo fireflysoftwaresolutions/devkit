@@ -1,0 +1,17 @@
+{"about": "What dev dead leaves out, and the dead code this team keeps, each with its reason. See docs/dead-code.md of devkit.",
+ "version": 1,
+ "leave_out": [],
+ "accepted": {
+  "12f302ce": {"code": "f102735455fa", "file": "lib/devkit/approvals.py", "kind": "test-only", "name": "OTHER_WORK", "why": "the test holds every kind of work of the RACI to exactly one of CODE_AND_CONFIG and OTHER_WORK, so a new kind must be sorted"},
+  "9f6324df": {"code": "da8028396561", "file": "lib/devkit/audit.py", "kind": "test-only", "name": "ARG_CLASSES", "why": "the test holds every class ARG_TEXT declares to this list, so a misspelled class cannot keep a secret in the trail"},
+  "9fb18f9b": {"code": "1a26d4f8454a", "file": "lib/devkit/audit.py", "kind": "test-only", "name": "check_record", "why": "the tests hold the records devkit writes to schema v2 with it; it stands beside the schema it reads"},
+  "46696df3": {"code": "0c04dc64159e", "file": "lib/devkit/dispatch.py", "kind": "test-only", "name": "ready_context", "why": "four test modules read the tech lead's notice with it, through the two calls dev watch makes"},
+  "ddd37a16": {"code": "052c0cb9c2d1", "file": "lib/devkit/ext.py", "kind": "test-only", "name": "new_app_entries", "why": "the tests read which entries of an agent's app would be recorded first, without their versions and digests"},
+  "3c49fc71": {"code": "017fad25946b", "file": "lib/devkit/identity.py", "kind": "test-only", "name": "stale_pin_folders", "why": "the test run removes the pin folders its temporary homes leave with it"},
+  "4f3e38d7": {"code": "5fe469581874", "file": "lib/devkit/identity.py", "kind": "test-only", "name": "READS", "why": "the coverage test holds every coordination command to this set or to STATE_CHANGING"},
+  "4ff61ad1": {"code": "4f1d638b4f9a", "file": "lib/devkit/identity.py", "kind": "test-only", "name": "_forget", "why": "the tests run several dev commands in one process; each command is a process of its own otherwise"},
+  "8a1bbb5d": {"code": "bf466c54e487", "file": "lib/devkit/lessonevents.py", "kind": "test-only", "name": "shown_in", "why": "the tests read which shown lessons wait for their outcome, through the reader the outcome uses"},
+  "c7cd41fd": {"code": "a38442c07055", "file": "lib/devkit/tui.py", "kind": "test-only", "name": "run_keys", "why": "the wizard's tests drive its prompts with it, key by key"},
+  "ddedb200": {"code": "daf66bdb8f50", "file": "lib/devkit/visual/checks.js", "kind": "duplicate", "name": "10 lines", "why": "each runs inside the page and is sent there as source, so neither can call the other or share a function"},
+  "45787e04": {"code": "3da6ca785497", "file": "lib/devkit/visual/describe.js", "kind": "duplicate", "name": "12 lines", "why": "each runs inside the page and is sent there as source; only the capture's stops after four steps"}
+ }}

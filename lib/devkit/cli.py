@@ -38,6 +38,8 @@ COMMANDS = [
         ("initiative [new|add|ls|show]", "Cross-project initiatives: member projects, workstreams, progress"),
         ("task [add|start|done|ls]", "Tasks (Now / Next / Later / Done) of a project, or of an initiative with -i"),
         ("note set k=v …", "Project status, priority, milestone, due date, tags"),
+        ("flow [size|map|check|topic]", "Where the work is: its size, its stage, what the next one needs; closed "
+                                        "topics; an existing project's map"),
         ("plan new|revise|approve|ls", "Versioned plans and specs; every change records who and why"),
         ("team", "Who is working on what, on every machine; who holds which task"),
         ("progress [start|step|note|done]", "Live progress of agent work with ETA; note says what a running step "
@@ -82,6 +84,7 @@ COMMANDS = [
         ("issue ls|view|create", "Issues, compact"),
         ("git … · gh …", "Escape hatches to git and gh, with the same policy checks"),
         ("stubs [--staged|--all]", "Unfinished work: stubs, placeholders, TODOs without a task (also checked on commit)"),
+        ("dead [--all] [--duplicates]", "Dead code: unused, unreachable, or copied; accept with a reason; never deletes"),
         ("test [run|plan|prove|audit]", "Tests: last failures first, then what your changes can affect; prove and "
                                         "audit check that tests can fail"),
         ("crew [show|brief|route|delegate|next|owner|ask|mode|decide|graph|rules|raci]",
@@ -123,7 +126,7 @@ COMMANDS = [
         ("install [--only step]", "Pin the checkout read-only for the hooks, then apply the configuration"),
         ("update [--check]", "Move devkit to the newest release (or pull its branch), pin it and re-apply it; "
                              "--check only tells what is new"),
-        ("docker up|down|status|trim|prune", "Run Docker on a Colima VM; trim returns its free space to macOS"),
+        ("docker up|down|status|trim|volumes|prune", "Run Docker on a Colima VM; trim returns its free space to macOS"),
         ("version", "Show the devkit version"),
     ]),
 ]
@@ -206,7 +209,7 @@ def _state(co):
 # sync), or at once when the caller is urgent (an embargo, the sync that ends a session, the scheduled one, one a
 # person runs). A change that waits is never stranded: the first wait starts one detached `dev sync --flush-at
 # <epoch>` (flush_handoff), which pushes it on time. STATE/handoff-push.json keeps {repo, last_push, deferred_since,
-# flusher, flush_at, held}, read and written under work._repo_lock.
+# flusher, flush_at, held, nested}, read and written under work._repo_lock.
 
 FLUSH_GRACE = 900     # seconds past its time that a recorded flusher still counts as at work (its push runs then)
 FLUSH_ROUNDS = 12     # rounds a flusher pushes while changes keep coming (an hour at the default interval)
@@ -244,7 +247,8 @@ def push_interval() -> int:
 def _handoff_changes(root: Path) -> tuple:
     """The handoff repository's changes not committed yet -> (paths, held): `held` lists (path, bytes) of each file
     over the size a handoff file may have (audit.PUBLISH_LIMIT, 45 MB): GitHub refuses a file over 100 MB, and
-    then every later push of every Mac."""
+    then every later push of every Mac. A folder that is a git repository of its own is in neither
+    (_nested_repositories): git could only commit a link to it."""
     from . import audit
     paths, held = [], []
     parts = core.gitout(root, "status", "--porcelain", "-z", "--untracked-files=all").split("\0")
@@ -256,6 +260,8 @@ def _handoff_changes(root: Path) -> tuple:
         code, path = entry[:2], entry[3:]
         if "R" in code or "C" in code:  # a rename or copy names its source next
             i += 1
+        if _is_repository(root / path):
+            continue
         try:
             size = os.lstat(root / path).st_size
         except OSError:  # deleted
@@ -265,6 +271,35 @@ def _handoff_changes(root: Path) -> tuple:
         else:
             paths.append(path)
     return paths, held
+
+
+def _is_repository(folder: Path) -> bool:
+    return folder.is_dir() and not folder.is_symlink() and os.path.lexists(folder / ".git")
+
+
+def _nested_repositories(root: Path) -> list:
+    """The folders of the handoff repository that are git repositories of their own (a prototype copied with its .git)
+    -> [(path, whether a commit holds a link to it)], sorted. Git commits such a folder as a link (mode 160000) with
+    none of its files, and refuses the whole `git add` for one without a commit."""
+    found = {}
+    for entry in core.gitout(root, "ls-files", "-s", "-z").split("\0"):
+        if entry.startswith("160000 "):
+            path = entry.split("\t", 1)[1]
+            if (root / path).is_dir() and any((root / path).iterdir()):  # moved out, or another Mac's: nothing here
+                found[path] = core.gitout(root, "ls-tree", "HEAD", "--", path).startswith("160000")
+    for entry in core.gitout(root, "status", "--porcelain", "-z", "--untracked-files=all").split("\0"):
+        path = entry[3:].rstrip("/")
+        if entry[:2] == "??" and _is_repository(root / path):
+            found.setdefault(path, False)
+    return sorted(found.items())
+
+
+def _nested_words(root: Path, path: str, linked: bool) -> str:
+    """What to do about a nested repository. Nothing of it is changed: its history may be the only copy."""
+    link = f", run `git -C {tilde(root)} rm --cached {shlex.quote(path)}`" if linked else ""
+    return (f"{path} is a git repository of its own, so its files are not backed up. Move the folder out of "
+            f"{tilde(root)}, or, to keep its files there, move its .git folder elsewhere{link}; then run `dev sync` "
+            "again")
 
 
 def _ahead(root: Path) -> int:
@@ -298,6 +333,11 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: s
                 f"or move it out of {tilde(root)}.")
     skip = [p for p, _ in held] + [p for p, _ in stuck]
     skip += sorted(work.writing(root) - set(skip))
+    nested = _nested_repositories(root)
+    fresh = [p for p, linked in nested if not linked]
+    skip += fresh
+    if fresh:  # a link someone staged by hand
+        core.git(root, "reset", "-q", "--", *fresh)
     if skip:
         core.git(root, "add", "-A", "--", ".", *(f":(exclude,literal){p}" for p in skip))
         if held:
@@ -318,6 +358,13 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: s
         if not quiet:
             ui.warn(f"handoff repository: {path} {why}. Move it out of {tilde(root)} or make it smaller.")
     st["held"] = {p: s for p, s in held}
+    told = st.get("nested") if isinstance(st.get("nested"), list) else []
+    for path, linked in nested:
+        if path not in told:
+            audit.record("handoff.push", path, "a git repository of its own: its files are not backed up", "blocked")
+        if not quiet:
+            ui.warn(f"handoff repository: {_nested_words(root, path, linked)}.")
+    st["nested"] = [p for p, _ in nested]
     if core.git(root, "diff", "--cached", "--quiet")[0] == 0:
         return False
     n = len(core.gitout(root, "diff", "--cached", "--name-only").splitlines())
@@ -505,7 +552,7 @@ def flush_handoff(at: float, quiet: bool = True, clock=time.time, sleep=time.sle
             if wait > 0:
                 sleep(wait)
             if (root / ".git").exists() and _waiting(root):
-                with core.Lock("sync", wait=FLUSH_SYNC_WAIT) as free:
+                with _sync_lock(FLUSH_SYNC_WAIT, "the push of earlier handoff changes") as free:
                     if free and _waiting(root):
                         result = commit_push(push=CFG["sync"].get("push", True), quiet=quiet, urgent=True,
                                              reason="flush")
@@ -530,6 +577,38 @@ def flush_handoff(at: float, quiet: bool = True, clock=time.time, sleep=time.sle
     finally:
         flush.__exit__(None, None, None)
     return result
+
+
+_SYNC_WAIT = (10, 300)  # seconds a sync waits for another one to end: run by hand or queued; a session's or scheduled
+
+
+def _by_hand(a) -> bool:
+    """A person runs this `dev sync`: not a hook, the job, or a queued one."""
+    return not (a.session or a.scheduled or getattr(a, "delay", 0))
+
+
+@contextlib.contextmanager
+def _sync_lock(wait: float, what: str):
+    """The sync's lock (core.Lock), with a record of who holds it for the next one to name (_sync_holder)."""
+    record = core.STATE / "locks" / "sync.json"
+    with core.Lock("sync", wait=wait) as ok:
+        if ok:
+            with contextlib.suppress(OSError):
+                core.replace_text(record, json.dumps({"pid": os.getpid(), "what": what, "since": int(time.time())}))
+        try:
+            yield ok
+        finally:
+            if ok:
+                with contextlib.suppress(OSError):
+                    record.unlink()
+
+
+def _sync_holder() -> str:
+    """Who holds the sync's lock, in words. A record left by a sync that was killed names nobody."""
+    held = core.read_json(core.STATE / "locks" / "sync.json", {})
+    if not isinstance(held, dict) or not _running(held.get("pid")):
+        return "another devkit process holds the sync"
+    return f"{held.get('what')} (process {held['pid']}, started {ago(held.get('since'))}) is still running"
 
 
 def _sync_handoff(a) -> str:
@@ -1111,6 +1190,7 @@ def _decision_need(d: dict, roster, ref: str = "") -> dict:
     records). The command shows the recommended option, or a placeholder when there is none."""
     m, who = _asker(d.get("from_name"), roster)
     q = (d.get("question") or "").rstrip()
+    q = q if len(q) <= 300 else q[:299].rstrip() + "…"  # dev crew read D<n> has the whole text
     rec = str(d.get("recommend") or "").strip()
     said = f" {m['name'] if m else who} recommends {rec}." if rec else ""
     ref = ref or d.get("id")
@@ -1932,6 +2012,16 @@ def cmd_wt(a):
 
 # --------------------------------------------------------------------------- tracking & disk
 
+def _sync_map(a) -> dict:
+    """The project map a sync builds. The scheduled one refreshes the pull requests and measures the sizes older than
+    a day (registry.SIZE_MAX_AGE): measuring every project and worktree each hour took longer than the job's time
+    limit, with the sync's lock held. An offline one reads only the caches."""
+    if a.offline:
+        return registry.build(with_prs=True, refresh_prs=False, with_sizes=False, pr_max_age=10 ** 9)
+    return registry.build(with_prs=True, refresh_prs=a.scheduled, with_sizes=a.scheduled,
+                          size_max_age=registry.SIZE_MAX_AGE)
+
+
 def cmd_sync(a):
     from . import hooks
     STATE.mkdir(parents=True, exist_ok=True)
@@ -1950,14 +2040,14 @@ def cmd_sync(a):
     if a.session:
         with registry.notes_lock(wait=60):  # reentrant: the note writes inside take it again
             hooks.record_session(a.session)
-    with core.Lock("sync", wait=300 if (a.session or a.scheduled) else 10) as ok:
+    what = "the scheduled sync" if a.scheduled else "a session's sync" if a.session else \
+        "a queued sync" if getattr(a, "delay", 0) else "a `dev sync` run by hand"
+    with _sync_lock(_SYNC_WAIT[bool(a.session or a.scheduled)], what) as ok:
         if not ok:
             if not a.quiet:
-                ui.warn("another sync is running")
-            return 0
-        reg = registry.build(with_prs=True, refresh_prs=a.scheduled, with_sizes=a.scheduled,
-                             refresh_sizes=a.scheduled) if not a.offline else \
-            registry.build(with_prs=True, refresh_prs=False, with_sizes=False, pr_max_age=10 ** 9)
+                ui.warn(f"not synced: {_sync_holder()}, so this one did nothing. When it ends, run `dev sync` again")
+            return 1 if _by_hand(a) else 0  # a hook's or a queued one leaves its work to the sync that runs
+        reg = _sync_map(a)
         try:  # the calls a killed session left open end, with the audit its SessionEnd would have made
             from . import identity
             identity.sweep_gone()
@@ -2059,10 +2149,12 @@ def cmd_sync(a):
             except Exception as e:
                 if not a.quiet:
                     ui.warn(f"continuity: {e}")
+        left = _nested_repositories(work.HANDOFF) if (work.HANDOFF / ".git").exists() else []
         if not a.quiet:
-            print(f"{ui.OK} synced {len(reg['projects'])} projects · {len(changed)} file(s) changed"
-                  + (f" · gc: {len(results)} action(s)" if results else "") + f" · {tilde(HANDOFF / 'PROJECTS.md')}")
-    return 0
+            print(f"{ui.WARN if left else ui.OK} synced {len(reg['projects'])} projects · {len(changed)} file(s) changed"
+                  + (f" · gc: {len(results)} action(s)" if results else "") + f" · {tilde(HANDOFF / 'PROJECTS.md')}"
+                  + (f" · {len(left)} folder(s) not backed up" if left else ""))
+    return 1 if left and _by_hand(a) else 0
 
 
 def _with_fresh_prs(reg: dict) -> dict:
@@ -2113,7 +2205,8 @@ def cmd_gc(a):
 
 def _gc_unattended(a):
     print(ui.section("Scanning (PR states refreshed from GitHub)"))
-    reg = registry.build(with_prs=True, refresh_prs=True, with_sizes=True)
+    # the sizes the hourly sync measured that day: measuring every project again doubled the job's time
+    reg = registry.build(with_prs=True, refresh_prs=True, with_sizes=True, size_max_age=registry.SIZE_MAX_AGE)
     pl = gc.plan(reg, with_sizes=True)
     if pl["actions"]:
         print(ui.section(f"Reclaimable: {human_kb(pl['reclaimable_kb'])}"))
@@ -2154,19 +2247,6 @@ def _gc_unattended(a):
         print(f"  {ui.OK if ok else ui.WARN} {msg}")
     return cmd_sync(argparse.Namespace(session=None, finish=False, offline=True, scheduled=False, no_push=False,
                                        quiet=False, renew=None))
-
-
-def _du_rows(reg: dict) -> list:
-    """[alias, main size, worktrees size, worktrees] for the projects on this Mac, largest first."""
-    here, _ = registry.split_local(reg["projects"])
-    amap = registry.alias_map(reg["projects"])
-    rows = []
-    for p in sorted(here, key=lambda x: -(x.get("size_kb") or 0)):
-        wts = p.get("worktrees") or []
-        wt_kb = sum(w.get("size_kb") or 0 for w in wts)
-        rows.append([amap.get(p["id"], p["id"]), human_kb(p.get("size_kb")), human_kb(wt_kb) if wts else "-",
-                     str(len(wts))])
-    return rows
 
 
 def cmd_du(a):
@@ -2284,14 +2364,24 @@ def cmd_update(a):
     print(f"{ui.ARROW} updating {tilde(home)}")
     rc, message, install = update_checkout(home)
     print(f"  {ui.OK if rc == 0 else ui.FAIL} {message}")
-    if rc != 0 or not install:
+    if rc != 0:
         return rc
+    if not install:  # the checkout is at the newest release; the hooks may not be, after a rollback or a stopped install
+        from . import setup
+        due = setup.install_due(home)
+        if not due:
+            return 0
+        print(f"  {ui.WARN} {due}: installing it now")
     # pins the release; the developer already chose to go on above, so the install does not ask again
+    sys.stdout.flush()  # into a pipe, what was printed above is still in this process's buffer
     os.execv(sys.executable, [sys.executable, "-I", "-S", str(home / "bin" / "dev"), "install", "--yes"])
 
 
 def cmd_docker(a):
     d = CFG["docker"]
+    if getattr(a, "delete", False) and a.action != "volumes":
+        ui.err("--delete goes with dev docker volumes")
+        return 2
     if a.action == "up":
         if core.sh(["colima", "status"], timeout=20)[0] == 0:
             print(f"{ui.OK} Colima is already running")
@@ -2313,10 +2403,16 @@ def cmd_docker(a):
         run(["colima", "status"])
         if core.sh(["docker", "info"], timeout=10)[0] == 0:
             run(["docker", "system", "df"])
+            from . import disk
+            for line in disk.docker_status_notes():
+                print(line)
         return 0
     if a.action == "trim":
         from . import disk
         return disk.cmd_trim(a)
+    if a.action == "volumes":
+        from . import disk
+        return disk.cmd_volumes(a)
     if a.action == "prune":
         run(["docker", "system", "prune", "-f"])
         return run(["docker", "builder", "prune", "-f"])
@@ -2950,6 +3046,131 @@ def cmd_plan(a):
     return 0
 
 
+def _size_words(run) -> str:
+    """" · size product (feature, raised by money)", or '' for a run without a size."""
+    if not run.get("size"):
+        return ""
+    raised = f" ({run['size_asked']}, raised by {', '.join(run.get('risks') or [])})" \
+        if run["size"] != run.get("size_asked") else ""
+    return f" · size {run['size']}{raised}"
+
+
+def _size_hints(run) -> list:
+    from . import flow
+    if flow.missing(run):
+        return ["no product code before the architecture gate: dev flow shows what is missing"]
+    if not run.get("size") and sum(1 for s in run.get("plan") or [] if flow.declared(s) and flow.builds(s)) > 1:
+        return ["this run has no size: dev flow size feature|product --why \"…\" turns on the checks for its size"]
+    return []
+
+
+def _flow_topic(a, pg, topics) -> int:
+    project = pg._project()
+    if a.topic_cmd == "close":
+        t = topics.close(project, " ".join(a.topic), a.words, a.said)
+        print(f"{ui.OK} {t['id']} closed: a question with {', '.join(t['words'])} is refused in every session")
+    elif a.topic_cmd == "reopen":
+        print(f"{ui.OK} {topics.reopen(project, a.id, a.why)['id']} is open again")
+    else:
+        for t in topics.load(project):
+            print(f"  {t['id']} · {t['date']} · {t['topic']} · {', '.join(t['words'])} · “{t['said']}”"
+                  + (" · open again" if t["open"] else ""))
+    return 0
+
+
+def cmd_flow(a):
+    """`dev flow`: the run's size and stage, and what is missing before product code may start."""
+    from . import flow, progress as pg, topics
+    try:
+        if a.flow_cmd == "topic":
+            return _flow_topic(a, pg, topics)
+        if a.flow_cmd == "map":
+            from . import asfound, flowdocs
+            top = core.gitout(os.getcwd(), "rev-parse", "--show-toplevel")
+            if a.age:
+                n = asfound.age(top, pg._project())
+                print("no map of this project yet: dev flow map" if n < 0 else f"the map is {n} commit(s) old")
+                return 1 if n < 0 else 0
+            f, d = asfound.write(top, pg._project())
+            pg.set_map(str(f))
+            left = flowdocs.check(f)
+            print(f"{ui.OK} {len(d['modules'])} modules, {len(d['processes'])} processes, {len(d['contracts'])} contracts, "
+                  f"{len(d['cycles'])} cycles read from the code: {tilde(f)}")
+            for x in left:
+                print(f"  {ui.WARN} {x}")
+            return 0
+        if a.flow_cmd == "decisions":
+            run = pg.set_decisions_doc(a.file)
+            print(f"{ui.OK} the last word is {tilde(run['ground']['file'])}: later briefs name it")
+            return 0
+        if a.flow_cmd == "change":
+            told = pg.change_ground(" ".join(a.said), a.steps or "")
+            print(f"{ui.OK} told {', '.join(told)}" if told else f"{ui.OK} recorded; no lane works on it now")
+            return 0
+        if a.flow_cmd == "promise":
+            p = pg.promise(" ".join(a.what), a.step)
+            print(f"{ui.OK} {p['id']}: the developer hears it once, when “{p['step']}” ends with a ✓")
+            return 0
+        if a.flow_cmd == "check":
+            from . import flowdocs
+            run = pg.normalize(pg.load_run(*pg.current_session()) or {})
+            found = [(f, x) for f in a.files for x in flowdocs.check(f, run)]
+            for f, x in found:
+                print(f"  {ui.FAIL} {tilde(f)} · {x}")
+            print(f"{len(a.files)} document(s) · " + (f"{len(found)} to settle" if found else "nothing left to settle"))
+            return 1 if found else 0
+        if a.flow_cmd == "size":
+            run = pg.set_size(a.size, a.why or "", a.risk or "")
+            print(f"{ui.OK} size {run['size']}" + _size_words(run)[len(f" · size {run['size']}"):])
+        else:
+            run = pg.normalize(pg.load_run(*pg.current_session()) or {})
+            if not run.get("goal"):
+                ui.err("no progress run in this session: dev progress start \"<goal>\" --size fix|feature|product")
+                return 2
+    except ValueError as e:
+        ui.err(str(e))
+        return 2
+    if a.flow_cmd != "size":
+        print(f"{run['goal']}{_size_words(run) or ' · no size'}")
+    if flow.line(run):
+        print(flow.line(run))
+        for x in flow.missing(run):
+            print(f"  {ui.WARN} {x}")
+        for s in flow.early(run):
+            print(f"  {ui.WARN} “{s['name']}” is code and began before the gate"
+                  + (f": {s['gate_waived']['why']}" if s.get("gate_waived") else ""))
+    return 0
+
+
+def _progress_show(a, pg) -> int:
+    """`dev progress show`: the plan's steps with their state, owner and what they wait for, filtered."""
+    run = pg.normalize(pg.load_run(*pg.current_session()) or {})
+    if not run.get("goal"):
+        ui.err("no progress run in this session: dev progress start \"<goal>\"")
+        return 2
+    want = (a.step or "").lower()
+    picked = [s for s in run.get("plan") or [] if (not a.state or s.get("state") in a.state)
+              and (not want or want in s["name"].lower())]
+    if a.json:
+        print(json.dumps([{"n": run["plan"].index(s) + 1, "name": s["name"], "state": s.get("state"),
+                           "activity": s.get("activity") or "", "member": s.get("label") or "",
+                           "lane": s.get("owner") or "main", "after": s.get("after") or [],
+                           "waits_for": pg.deps_open(run, s) if s.get("state") in ("pending", "blocked") else [],
+                           "scope": s.get("scope") or [], "estimate_min": s.get("est")} for s in picked],
+                         indent=1, ensure_ascii=False))
+        return 0
+    print(f"{run['goal']} · {pg.headline(run)}")
+    print("\n".join(pg.plan_lines(run, time.time(), only={s["name"] for s in picked})) or "  no step matches")
+    return 0
+
+
+def _print_ready_together(run):
+    """After a plan is made or grows: the steps the tech lead can launch in parallel now (dispatch.parallel_hint)."""
+    from . import dispatch
+    for ln in dispatch.parallel_hint(run):
+        print(ln)
+
+
 def cmd_progress(a):
     from . import progress as pg
     act = a.progress_cmd
@@ -2968,7 +3189,8 @@ def cmd_progress(a):
         try:
             run = pg.start(" ".join(a.goal), a.steps or len(names), a.estimate or "", plan=names,
                            from_agent=from_agent, mode=getattr(a, "mode", "") or "",
-                           replace=getattr(a, "replace", False), why=getattr(a, "why", "") or "")
+                           replace=getattr(a, "replace", False), why=getattr(a, "why", "") or "",
+                           size=getattr(a, "size", "") or "", risks=getattr(a, "risk", "") or "")
         except ValueError as e:
             ui.err(str(e))
             return 2
@@ -2980,8 +3202,8 @@ def cmd_progress(a):
         mode = (f"{mode} mode" if mode != "invalid" else "mode unknown: the configuration is invalid, so decisions "
                 "wait for the developer as in guided mode (dev config validate)")
         print(f"{ui.OK} run started · {run['goal']} · {mode}" + (f" · {a.steps} steps" if a.steps else "")
-              + (f" · estimate {pg.fmt_min(run['estimate'])}" if run["estimate"] else ""))
-        hints = []
+              + (f" · estimate {pg.fmt_min(run['estimate'])}" if run["estimate"] else "") + _size_words(run))
+        hints = _size_hints(run)
         if cal["ratio"] and run["estimate"]:
             hints.append(f"runs here take {cal['ratio']}× their estimate → plan for ~{_about(run['estimate_cal'])}")
         if cal["turn_median"]:
@@ -2989,6 +3211,7 @@ def cmd_progress(a):
         if hints:
             print("  " + ui.dim(" · ".join(hints)))
         print(ui.dim("  update with: dev progress step \"<what finished>\" --check \"<evidence>\" --next \"<what is next>\""))
+        _print_ready_together(run)
         return 0
     if act == "note":
         try:
@@ -3063,7 +3286,7 @@ def cmd_progress(a):
                 run = pg.assign(a.which, " ".join(a.to), scope=getattr(a, "scope", "") or "", from_agent=from_agent,
                                 why=getattr(a, "why", "") or "", **extra)
             elif act == "begin":
-                run = pg.begin(a.which, from_agent=from_agent)
+                run = pg.begin(a.which, from_agent=from_agent, why=getattr(a, "why", "") or "")
             elif act == "add":
                 run = pg.add_step(pg.spec_args(a.spec), why=getattr(a, "why", "") or "", from_agent=from_agent)
                 if from_agent:
@@ -3077,10 +3300,17 @@ def cmd_progress(a):
             ui.err(str(e))
             return 2
         print(pg.render_update(run) if getattr(a, "verbose", False) else pg.changed_lines(run, marks))
+        if act == "add":
+            _print_ready_together(run)
         return 0
+    if act == "show":
+        return _progress_show(a, pg)
     if act == "history":
         run = pg.normalize(pg.load_run(*pg.current_session()) or {})
+        only = (a.step or "").lower()
         for h in run.get("history") or []:
+            if only and only not in str(h.get("step") or "").lower():
+                continue
             print(f"  {core.fmt_ts(h['ts'])}  {h['step']:<32} {h.get('from') or '-':>8} → {h['to']:<8} "
                   f"{ui.dim(h.get('by', ''))}  {h.get('why', '')[:80]}")
         return 0
@@ -3553,6 +3783,10 @@ def cmd_lesson(a):
             les = lessons.restore(" ".join(a.selector), a.why or "", scopes=_lesson_write_scopes(a))
             print(f"{ui.OK} {les['meta']['id']} restored to {les['meta']['scope']}")
             return 0
+        if act == "prevent" and len(a.selector) > 1 and all(s.lower().startswith("l-") for s in a.selector):
+            found = [lessons.find(s, _lesson_write_scopes(a)) for s in a.selector]  # each id, before any one changes
+            lessons.track([les["meta"]["id"] for les in found], "lookup")
+            return max([_lesson_prevent(a, les, lessons) for les in found])
         if act in ("show", "recur", "prevent", "retire"):
             # show reads any scope; the verbs that change a lesson reach only this command's scopes
             les = lessons.find(" ".join(a.selector), None if act == "show" else _lesson_write_scopes(a))
@@ -3819,7 +4053,8 @@ def _bug_queued(bugs, r: dict, what: str):
 
 def _bug_report(a, bugs):
     agent, session = _bug_session()
-    r = bugs.file_report(a.fingerprint, title=a.title, security=a.security, session=session, agent=agent)
+    r = bugs.file_report(a.fingerprint, title=a.title, body=a.body, security=a.security, session=session,
+                         agent=agent)
     if r.get("duplicate"):
         print(f"{ui.OK} {r['type']} {r['id']} with this title is already queued: this filing adds nothing "
               f"(devkit bug {r['fingerprint']})")
@@ -4103,8 +4338,12 @@ def cmd_team(a):
     if not t:
         print("  no presence yet (each machine publishes it on sync)")
     shown = _from_presence  # every field below is another machine's text
+    older = work.older_devkits(t)
     for m in t:
         print(f"\n  {ui.bold(_presence_name(m, t))}  {ui.dim('updated ' + shown(m.get('updated')))}")
+        if id(m) in older:
+            print(f"    {ui.WARN} {f'devkit {older[id(m)]}' if older[id(m)] else 'an older devkit'}, older than this "
+                  f"Mac's {work.installed_devkit()}: run dev update there")
         for s_ in m.get("sessions", []):
             print(f"    {ui.ACTIVE} {shown(s_.get('agent'))} · {shown(s_.get('project'))}@{shown(s_.get('branch'))}"
                   f"  {ui.dim(shown(s_.get('status'), 80))}")
@@ -4396,6 +4635,7 @@ KEY_INFO = {"permissions.defaultMode": "Who may run commands without asking",
             "user.name": "Your name on commits", "user.email": "Your email on commits",
             "core.excludesFile": "The files git ignores everywhere",
             "cleanupPeriodDays": "How many days Claude Code keeps chats",
+            "skillListingBudgetFraction": "The share of the context the skill list may take (yours wins)",
             "skipDangerousModePermissionPrompt": "Skip the warning for the mode that never asks",
             "fastModePerSessionOptIn": "Fast mode is chosen per session"}
 TARGETS = {"claude": "Claude Code  ~/.claude/settings.json", "codex": "Codex  ~/.codex/config.toml",
@@ -4439,7 +4679,9 @@ def write_install_record(create: bool = True):
     rec = {"ts": round(time.time()), "version": core.VERSION}
     try:
         flat, hooks = policy.claude_desired()
-        rec["claude"] = {"keys": {policy._key(k): v for k, v in flat.items()},
+        from .setup import load_conf
+        rec["claude"] = {"keys": {**{policy._key(k): v for k, v in flat.items()},
+                                  **load_conf("claude/defaults.json")["settings"]},
                          "hooks": {ev: [_norm_cmd(c) for c in cmds] for ev, cmds in hooks.items()}}
     except Exception:
         pass
@@ -4616,8 +4858,8 @@ def _config_validate() -> int:
     except core.ConfigError:
         raw = None
     errors = core.say_config_errors(errors, raw)  # an unknown key's removal command
-    for rel in ("claude/settings.json", "claude/plugins.json", "codex/config.json", "codex/hooks.json",
-                "codex/plugins.json", "skills.json"):
+    for rel in ("claude/settings.json", "claude/defaults.json", "claude/plugins.json", "codex/config.json",
+                "codex/hooks.json", "codex/plugins.json", "skills.json"):
         try:
             json.loads((core.DEVKIT_HOME / "config" / rel).read_text())
         except (OSError, ValueError) as e:
@@ -4843,9 +5085,9 @@ def cmd_docs(a):
 def cmd_sec(a):
     from . import security
     where, query = os.getcwd(), a.query
-    # a folder (".", "~/x", "/x"): scanned where it is, in its checkout when it has one; a project by name matching
-    # would read "." as a name that starts with "." (a portfolio project such as owner/.github)
-    if query and query.startswith(("/", "~", ".")) and os.path.isdir(os.path.expanduser(query)):
+    # a folder (".", "docs", "~/x", "/x"): scanned where it is, in its checkout when it has one; a project by name
+    # matching would read "." as a name that starts with "." (a portfolio project such as owner/.github)
+    if query and os.path.isdir(os.path.expanduser(query)):
         where, query = os.path.realpath(os.path.expanduser(query)), None
     top = core.gitout(where, "rev-parse", "--show-toplevel") or where
     if query:  # a project: only one on this Mac has files to scan
@@ -5090,7 +5332,8 @@ def build_parser(only: str = None):
     psp = p.add_subparsers(dest="plan_cmd")
     x = psp.add_parser("new", help="create a plan, spec, spike, bugfix or ADR from its template")
     x.add_argument("title", nargs="+")
-    x.add_argument("--kind", default="plan", choices=["plan", "spec", "spike", "bugfix", "adr"])
+    x.add_argument("--kind", default="plan", choices=["plan", "spec", "spike", "bugfix", "adr", "architecture", "decisions",
+                                                              "differences", "alignment", "gate"])
     for verb in ("revise", "approve", "supersede"):
         x = psp.add_parser(verb, help=f"{verb} a plan (records version, who and why)")
         x.add_argument("path")
@@ -5099,6 +5342,34 @@ def build_parser(only: str = None):
     for sub in psp.choices.values():
         sub.add_argument("-p", "--project", default=argparse.SUPPRESS)
         sub.add_argument("-i", "--initiative", default=argparse.SUPPRESS)
+    p = add("flow", cmd_flow, "The size and stage of this session's run, and what is missing before product code")
+    fsp = p.add_subparsers(dest="flow_cmd")
+    x = fsp.add_parser("size", help="change the run's size, with a reason")
+    x.add_argument("size", choices=["fix", "feature", "product"])
+    x.add_argument("--risk", help="what it touches, comma-separated: raises the size one step")
+    x.add_argument("--why", required=True, help="the reason (kept in the run's history)")
+    x = fsp.add_parser("map", help="the architecture of an existing project as its code shows it, and what to ask")
+    x.add_argument("--age", action="store_true", help="only say how many commits the map is behind")
+    x = fsp.add_parser("check", help="what a map, decisions, architecture, differences, alignment or gate document lacks")
+    x.add_argument("files", nargs="+")
+    x = fsp.add_parser("decisions", help="name the run's decisions document: the last word, named in later briefs")
+    x.add_argument("file")
+    x = fsp.add_parser("change", help="tell the working lanes once what the developer changed, after the decisions "
+                                      "document holds it")
+    x.add_argument("said", nargs="+", help="how you understood it, in one sentence")
+    x.add_argument("--steps", help="only the lanes of these steps, comma-separated")
+    x = fsp.add_parser("promise", help="tell the developer once when a step ends with a ✓")
+    x.add_argument("what", nargs="+", help="what is ready, in their words")
+    x.add_argument("--step", required=True, help="the step it depends on (its review, when one follows it)")
+    x = fsp.add_parser("topic", help="the topics the developer closed in this project: nobody asks about them again")
+    tpsp = x.add_subparsers(dest="topic_cmd")
+    y = tpsp.add_parser("close", help="close a topic")
+    y.add_argument("topic", nargs="+")
+    y.add_argument("--words", required=True, help="the words that name it, comma-separated, in each language")
+    y.add_argument("--said", required=True, help="what the developer said")
+    y = tpsp.add_parser("reopen", help="the developer brought it up again")
+    y.add_argument("id")
+    y.add_argument("--why", required=True, help="their words")
     p = add("progress", cmd_progress, "Live progress of agent work: start, step, block, done; ETA from real pace")
     gsp = p.add_subparsers(dest="progress_cmd")
     x = gsp.add_parser("start", help="start a run: goal, steps, estimate")
@@ -5110,6 +5381,10 @@ def build_parser(only: str = None):
                         "recommended option and records it (default: current work.mode, otherwise auto)")
     x.add_argument("--plan", help="the steps, separated by ';', each with an optional estimate: "
                                   "\"design=30m; build=2h; docs\"")
+    x.add_argument("--size", choices=["fix", "feature", "product"],
+                   help="how much process the work needs; product: no product code before the architecture gate")
+    x.add_argument("--risk", help="what it touches, comma-separated (money, permissions, personal-data, legal, deletion, "
+                                  "public-contract): raises the size one step")
     x.add_argument("--replace", action="store_true", help="replace this session's live run (needs --why)")
     x.add_argument("--why", help="why the live run is replaced (kept in the new run)")
     x = gsp.add_parser("note", help="an update while a step is still running: no step changes state")
@@ -5135,13 +5410,16 @@ def build_parser(only: str = None):
     x = gsp.add_parser("assign", help="hand a plan step to a subagent: the one launched with this description owns it")
     x.add_argument("which", help="step number or part of its name")
     x.add_argument("--to", nargs="+", required=True, help="the subagent's description or name, e.g. Neo")
-    x.add_argument("--scope", help="the files it owns, comma-separated globs; an edit outside them gets advice")
+    x.add_argument("--scope", help="the files it owns, comma-separated globs; an edit outside them gets advice. "
+                                      "\"!a/b.py\" leaves a file out; \"+a/**\" adds to the scope the step has, "
+                                      "\"-a/**\" takes from it")
     x.add_argument("--why", help="assign a member the crew's RACI does not make Responsible (recorded)")
     x.add_argument("--activity", help="the step's kind of work, an id from dev crew raci (backend, ux, …): it decides "
                                       "the RACI check and the approver, in any language")
     x.add_argument("-v", "--verbose", action="store_true", help="print the whole plan, not only the changed steps")
     x = gsp.add_parser("begin", help="mark a plan step as started (parallel work you do yourself)")
     x.add_argument("which", help="step number or part of its name")
+    x.add_argument("--why", help="start this step of product code before the architecture gate (recorded)")
     x.add_argument("-v", "--verbose", action="store_true", help="print the whole plan, not only the changed steps")
     x = gsp.add_parser("add", help="add a step found during the work: \"name=30m after other\"")
     x.add_argument("spec", nargs="+")
@@ -5154,7 +5432,13 @@ def build_parser(only: str = None):
         x.add_argument("which", help="step number or part of its name")
         x.add_argument("--why", required=True, help="the reason (kept in the run's history)")
         x.add_argument("-v", "--verbose", action="store_true", help="print the whole plan, not only the changed steps")
-    gsp.add_parser("history", help="every step change: when, from → to, by whom, why")
+    x = gsp.add_parser("show", help="the plan's steps: state, owner, what each waits for")
+    x.add_argument("--state", action="append", choices=["pending", "running", "blocked", "unverified", "done", "skipped"],
+                   help="only the steps in this state (repeats)")
+    x.add_argument("--step", help="only the steps whose name holds this text")
+    x.add_argument("--json", action="store_true", help="every field, for a script")
+    x = gsp.add_parser("history", help="every step change: when, from → to, by whom, why")
+    x.add_argument("--step", help="only the steps whose name holds this text")
     x = gsp.add_parser("time", help="how long things take: turns, slow commands, subagents, hooks, estimate accuracy")
     x.add_argument("--days", type=int, default=7)
     x.add_argument("-p", "--project")
@@ -5209,7 +5493,7 @@ def build_parser(only: str = None):
         x.add_argument("--why")
     x = lsp.add_parser("prevent", help="automation now prevents it (test, lint, skill, ci, rule), or a lesson rule "
                                        "that warns at each matching call (--by rule --match|--error)")
-    x.add_argument("selector", nargs="+")
+    x.add_argument("selector", nargs="+", help="the lesson's id or words of its title, or several ids")
     x.add_argument("--by", required=True, choices=["test", "lint", "type", "skill", "ci", "rule", "doc"])
     x.add_argument("--ref", help="the test, rule or file that prevents it")
     x.add_argument("--match", help="with --by rule: propose a lesson rule on these command words, e.g. \"python3 -c\"")
@@ -5253,6 +5537,8 @@ def build_parser(only: str = None):
     x.add_argument("--title", default="", help="a command that misbehaves without an error: free text, cleaned of "
                                                 "this Mac's private words and sent automatically once the developer "
                                                 "shares (dev bug share)")
+    x.add_argument("--body", default="", help="what you ran, what you expected and what happened: free text of at most "
+                                               "200 characters, cleaned and sent as the title is")
     x.add_argument("--security", action="store_true", help="for private vulnerability reporting only")
     x = bsp.add_parser("detour", help="record a detour, once the session ledger shows it worked")
     x.add_argument("fingerprint")
@@ -5317,6 +5603,9 @@ def build_parser(only: str = None):
     if wanted("stubs"):
         from . import stubs as _stubs
         _stubs.register(add)
+    if wanted("dead"):
+        from . import dead as _dead
+        _dead.register(add)
     add("team", cmd_team, "Who is working on what, across machines and developers").add_argument(
         "--hours", type=float, default=24)
     p = add("initiative", cmd_initiative, "Cross-project initiatives (integrations, platforms, programmes)")
@@ -5510,7 +5799,7 @@ def build_parser(only: str = None):
                    "repository reviewed and accepted stays recorded in that repository's own qualification gate "
                    "(devkit's: scripts/security_corpus.py).")
     p.add_argument("scan", choices=["scan"])
-    p.add_argument("query", nargs="?", help="a project on this Mac, or a folder (., ~/…, /…) to scan where it is "
+    p.add_argument("query", nargs="?", help="a folder (., docs, ~/…, /…) to scan where it is, or a project on this Mac "
                                             "(default: the project or folder you are in)")
     p.add_argument("--history", action="store_true", help="also scan the git history for secrets")
     p.add_argument("--config", default="p/default", help="Semgrep rule set (default p/default)")
@@ -5541,8 +5830,11 @@ def build_parser(only: str = None):
     p.add_argument("--yes", "-y", action="store_true",
                    help="go on without asking when Claude Code or Codex sessions that use devkit run (they are "
                         "listed; restart each to load the new hooks)")
-    add("docker", cmd_docker, "Docker on Colima").add_argument(
-        "action", choices=["up", "down", "status", "trim", "prune", "autostart-on", "autostart-off"])
+    p = add("docker", cmd_docker, "Docker on Colima")
+    p.add_argument("action", choices=["up", "down", "status", "trim", "volumes", "prune", "autostart-on",
+                                      "autostart-off"])
+    p.add_argument("--delete", action="store_true",
+                   help="volumes: delete the leftover anonymous ones after you typed the confirmation (you only)")
     add("version", cmd_version, "Show version")
     p = add("completion", cmd_completion, "Tab completion for dev, generated from its own parser: zsh or bash")
     p.add_argument("shell", choices=["zsh", "bash"], help="the shell to print the completion script for")
@@ -5675,6 +5967,11 @@ def main(argv=None) -> int:
     from .progress import CodexSessionError
     start = time.time()
     rc = 1
+    run = contextlib.nullcontext()
+    if os.environ.get("DEVKIT_CALL"):  # a proof's own result, for a call whose exit code is not its own
+        from . import proofrun
+        run = proofrun.recording(argv)
+    run.__enter__()
     try:
         rc = a.fn(a) or 0
         sys.stdout.flush()  # a reader that closed the pipe shows here, where it is handled, not in the flush at exit
@@ -5696,6 +5993,8 @@ def main(argv=None) -> int:
         rc = _crashed(argv, e)
         return rc
     finally:
+        run.rc = rc
+        run.__exit__(None, None, None)
         if track:
             try:
                 here = core.tilde(os.getcwd())

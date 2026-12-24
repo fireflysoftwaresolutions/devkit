@@ -358,6 +358,155 @@ class ColimaTests(Sandbox):
         self.assertIn("dev docker up", out + err)
         self.assertFalse([c for c in self.calls() if "fstrim" in c])
 
+    def fill_docker(self, free_kb, volumes=()):
+        # the default profile's Docker disk with `free_kb` left, and `docker system df -v`'s volumes
+        self.fake_colima()
+        self.tool("colima", COLIMA.format(log=self.log, dir=self.root).replace("75359216", str(free_kb)))
+        (self.root / "volumes.json").write_text(json.dumps(list(volumes)))
+        (self.root / "endpoint").write_text("unix:///Users/ada/.colima/default/docker.sock")
+        self.tool("docker", f"""#!/bin/sh
+echo "docker $*" >> "{self.log}"
+echo "$1 $2 $DOCKER_HOST" >> "{self.root}/hosts"
+case "$*" in
+  "system df -v "*) cat "{self.root}/volumes.json" ;;
+  "context inspect "*) cat "{self.root}/endpoint" ;;
+esac
+""")
+
+    # A full Docker disk fails every container write, and `docker system df` does not say how much is left.
+    def test_docker_status_warns_only_when_dockers_disk_is_nearly_full(self):
+        self.fill_docker(16 * 1024)
+        rc, out, _ = run(cli.cmd_docker, argparse.Namespace(action="status"))
+        self.assertEqual(rc, 0)
+        self.assertIn("16 MB free", out)
+        self.assertIn("dev docker prune", out)
+        self.fill_docker(6 * 1024 * 1024)
+        self.assertNotIn("free", run(cli.cmd_docker, argparse.Namespace(action="status"))[1])
+
+    def test_docker_status_says_when_the_virtual_machine_does_not_answer(self):
+        self.fill_docker(6 * 1024 * 1024)
+        self.tool("colima", f"""#!/bin/sh
+case "$*" in "list --json") cat "{self.root}/colima.jsonl" ;; status) exit 0 ;; *) exit 1 ;; esac
+""")
+        self.assertIn("colima restart", run(cli.cmd_docker, argparse.Namespace(action="status"))[1])
+
+    def test_docker_status_lists_leftover_volumes_and_deletes_none(self):
+        anonymous = {"Labels": "com.docker.volume.anonymous=", "Size": "340MB"}
+        self.fill_docker(6 * 1024 * 1024, [dict(anonymous, Name="a" * 64, Links="0"),
+                                           dict(anonymous, Name="b" * 64, Links="1"),
+                                           {"Name": "lockers_db", "Labels": "", "Links": "0", "Size": "2GB"}])
+        _, out, _ = run(cli.cmd_docker, argparse.Namespace(action="status"))
+        self.assertIn("a" * 64, out)
+        self.assertIn("dev docker volumes --delete", out)
+        self.assertNotIn("b" * 64, out)
+        self.assertNotIn("lockers_db", out)  # a volume someone named holds data on purpose
+        self.assertFalse([c for c in self.calls() if "rm" in c.split() or "prune" in c])
+
+    ANON = {"Labels": "com.docker.volume.anonymous=", "Links": "0", "Size": "340MB"}
+
+    def volumes(self, typed=None, developer=True, delete=True, terminal=True):
+        # `dev docker volumes [--delete]` with `typed` at its question
+        asked = []
+
+        def answer(prompt=""):
+            asked.append(prompt)
+            if typed is None:
+                raise EOFError
+            return typed
+        with mock.patch.object(core, "set_by_developer", return_value=developer), \
+                mock.patch.object(disk.sys.stdin, "isatty", lambda: terminal, create=True), \
+                mock.patch("builtins.input", answer):
+            rc, out, err = run(cli.cmd_docker, argparse.Namespace(action="volumes", delete=delete))
+        removed = [c.split()[3:] for c in self.calls() if c.startswith("docker volume rm")]
+        return rc, out + err, asked, [n for names in removed for n in names]
+
+    def leftovers(self):
+        self.fill_docker(6 * 1024 * 1024, [
+            dict(self.ANON, Name="a" * 64), dict(self.ANON, Name="c" * 64, Size="10MB"),
+            dict(self.ANON, Name="b" * 64, Links="1"),  # a container uses it
+            {"Name": "lockers_db", "Labels": "", "Links": "0", "Size": "2GB"},
+            dict(self.ANON, Name="parcels_db")])  # someone gave a named volume Docker's label
+
+    def test_the_developer_deletes_the_leftover_volumes_after_the_list_and_a_typed_confirmation(self):
+        self.leftovers()
+        rc, out, asked, removed = self.volumes("delete 2")
+        self.assertEqual((rc, removed), (0, ["a" * 64, "c" * 64]))
+        self.assertLess(out.index("a" * 64), out.index("deleted"))
+        self.assertIn("delete 2", asked[0])
+        self.assertFalse([c for c in self.calls() if "-f" in c.split() or "prune" in c])  # Docker keeps one in use
+        self.assertEqual([a[1] for a in self.audited if a[0] == "docker.volume-delete"], removed)
+
+    def test_anything_but_the_typed_words_deletes_nothing(self):
+        self.leftovers()
+        for typed in ("", "y", "yes", "delete", "delete 3", "delete 22", None):
+            with self.subTest(typed=typed):
+                rc, out, _, removed = self.volumes(typed)
+                self.assertEqual((rc, removed), (1, []))
+                self.assertIn("nothing deleted", out)
+
+    def test_an_agent_is_refused_and_told_to_pass_the_command_on(self):
+        self.leftovers()
+        for who in ({"developer": False}, {"terminal": False}):
+            with self.subTest(who):
+                rc, out, asked, removed = self.volumes("delete 2", **who)
+                self.assertEqual((rc, asked, removed), (2, [], []))
+                self.assertIn("dev docker volumes --delete", out)
+                self.assertIn("the developer", out)
+        self.assertEqual(self.volumes(developer=False, delete=False)[0], 0)  # anyone may read the list
+
+    # the docker command can talk to another machine (DOCKER_HOST, or its current context): nothing is deleted there,
+    # and the list names the machine it is about
+    def test_volumes_of_another_machine_are_listed_with_its_name_and_never_deleted(self):
+        self.leftovers()
+        for endpoint in ("ssh://ada@parcels.example.com", "tcp://10.0.0.7:2376", "tcp://127.0.0.1:2375", ""):
+            with self.subTest(endpoint):
+                (self.root / "endpoint").write_text(endpoint)
+                rc, out, asked, removed = self.volumes("delete 2")
+                self.assertEqual((rc, asked, removed), (1, [], []))
+                self.assertIn("nothing was deleted", out)
+                self.assertIn(endpoint or "did not say", out)
+                rc, out, _, _ = self.volumes(delete=False)
+                self.assertEqual(rc, 0)
+                self.assertIn(endpoint or "did not say", out)
+
+    # a terminal that switches the context while the question waits changes nothing: every call goes to the Docker the
+    # list named, and the question names it too
+    def test_what_is_deleted_is_on_the_local_docker_the_list_named(self):
+        for socket in ("unix:///Users/ada/.colima/default/docker.sock", "unix:///Users/ada/.docker/run/docker.sock"):
+            with self.subTest(socket):
+                self.log.write_text("")
+                self.leftovers()
+                (self.root / "endpoint").write_text(socket)
+                (self.root / "hosts").write_text("")
+                rc, out, asked, removed = self.volumes("delete 2")
+                self.assertEqual((rc, len(removed)), (0, 2), out)
+                self.assertIn(socket, out)
+                self.assertIn(socket, asked[0])
+                sent = {ln for ln in (self.root / "hosts").read_text().splitlines() if ln.startswith("volume rm")}
+                self.assertEqual(sent, {f"volume rm {socket}"})
+
+    def test_delete_goes_with_volumes_only(self):
+        self.leftovers()
+        rc, _, err = run(cli.cmd_docker, argparse.Namespace(action="prune", delete=True))
+        self.assertEqual((rc, self.calls()), (2, []))
+        self.assertIn("dev docker volumes", err)
+
+    # a container took one of them after the list: Docker refuses it, and the command says which one stayed
+    def test_a_volume_docker_refuses_stays_and_is_named(self):
+        self.leftovers()
+        self.tool("docker", f"""#!/bin/sh
+echo "docker $*" >> "{self.log}"
+case "$*" in
+  "system df -v "*) cat "{self.root}/volumes.json" ;;
+  "context inspect "*) cat "{self.root}/endpoint" ;;
+  "volume rm {'a' * 64}") echo "Error response from daemon: remove a: volume is in use - [f00]" >&2; exit 1 ;;
+esac
+""")
+        rc, out, _, _ = self.volumes("delete 2")
+        self.assertEqual(rc, 1)
+        self.assertIn("volume is in use", out)
+        self.assertIn("1 of 2 deleted", out)
+
     # Only a running profile has space to return: its own disk on the Mac minus what its virtual machine uses. The
     # stopped profiles' disks are their own data, not free space, so they are not measured inside and add nothing.
     def test_only_running_profiles_have_space_to_return(self):
@@ -631,11 +780,6 @@ class CacheTests(Sandbox):
 
 
 # --------------------------------------------------------------------------- dev free and dev gc (Hamann (b))
-
-
-def free_ns(*items, safe=False, yes=False):
-    return argparse.Namespace(items=[str(i) for i in items], safe=safe, yes=yes, apply=False, verbose=False,
-                              auto_only=False)
 
 
 class FreeTests(Sandbox):

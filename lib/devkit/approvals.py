@@ -343,8 +343,11 @@ def is_review(s: dict, roster=None) -> bool:
     """The one rule for a review step, which every caller uses: its kind of work is review, or the member it is
     assigned to works review-only (crew.json `tools`). Such a step starts on the unverified work it
     follows (progress.deps_open), and its Check is its member's verdict on that work (from_review,
-    progress._verified_by_review). A RACI or roster that cannot be read makes no step a review step."""
+    progress._verified_by_review). The architecture gate is one whatever it declares. A RACI or roster that cannot be
+    read makes no step a review step."""
     from . import crew, raci
+    if s.get("stage") == "gate":
+        return True
     try:
         act = raci.step_activity(s, roster)
         if act and act.get("id") == "review":

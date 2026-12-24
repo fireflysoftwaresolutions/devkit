@@ -187,8 +187,22 @@ def cmd_screen(a):
 
 @_refusing
 def cmd_capture(a):
-    """dev visual capture: captures in the session's audit, or the same recipe again."""
+    """dev visual capture: captures in the session's audit, or the same recipe again; or a capture taken into the wrong
+    audit removed from it, or moved to another."""
     pid = _project(a)
+    if a.remove or a.move:
+        if not a.source or a.again or a.remove and a.move:
+            raise store.VisualError("Name the capture to take out or to move: dev visual capture VC-… --remove --why "
+                                    '"…", or VC-… --move --audit VA-… --why "…".')
+        if a.remove:
+            audit = store.remove_capture(pid, a.source, a.why)
+            print(f"{ui.OK} {a.source} removed from {audit['id']}: {audit['history'][-1]['why']}")
+            return
+        moved = store.move_capture(pid, a.source, a.audit, a.why)
+        print(f"{ui.OK} {a.source} moved to {a.audit}" + (f" with {_count(len(moved), 'finding')}" if moved else ""))
+        return
+    if a.why:
+        raise store.VisualError("--why goes with --remove or --move.")
     if a.again:
         if a.source:
             raise store.VisualError("--again takes the recipe of the capture it names: give no URL or file with it.")
@@ -254,9 +268,11 @@ def cmd_product(a):
 
 
 def _crawl(a, pid, url, within, why) -> int:
+    file, held = store.sign_in_file(a.storage_state) if a.storage_state else (None, None)
     out = vmap.crawl(pid, url, within=within, depth=a.depth, max_pages=a.max_pages,
                      avoid=[*store.crawl_avoid(), *(a.avoid or ())], exclude=a.exclude or (),
-                     storage_state=a.storage_state, steps=a.do or (), remote=a.remote, by=store.who(), why=why)
+                     storage_state=file, sign_in=held, steps=a.do or (), remote=a.remote, by=store.who(),
+                     why=why)
     # the crawl's terminal copy: its first line is the map's head (✓ map v4 · 23 screens …), the others go under it
     for i, line in enumerate((out.get("summary") or {}).get("lines") or ()):
         print(line if i == 0 else ui.dim(f"  {line}"))
@@ -276,8 +292,13 @@ def cmd_journey_walk(a):
 @_refusing
 def cmd_check(a):
     """dev visual check: the checks again on a capture's recipe, or on the recipe of each capture of an audit, with
-    the signals kept on the capture: found again with their number and triage, new ones numbered after them."""
-    from . import capture_checks
+    the signals kept on the capture: found again with their number and triage, new ones numbered after them. Or, for
+    an SVG or an HTML file, the checks of a file about to be handed over, which keep no record and fail on a problem."""
+    from . import capture_checks, file_check
+    if not store.ID.fullmatch(a.record):
+        return file_check.cmd(a)
+    if a.viewport or a.theme or a.do or a.next:
+        raise store.VisualError("--viewport, --theme, --do, and --next are for a file: a capture has its own recipe.")
     a.project_id = _project(a)
     return capture_checks.cmd(a)
 
@@ -517,7 +538,7 @@ def _share(value) -> str:
 def cmd_verify(a):
     """dev visual verify: the recipe again after a fix, compared with the capture before (R34, R35)."""
     pid = _project(a)
-    outcomes = store.verify(pid, a.record, accept=a.accept, why=a.why, remote=a.remote)
+    outcomes = store.verify(pid, a.record, accept=a.accept, why=a.why, on=a.on, route=a.route, remote=a.remote)
     if not outcomes:
         print(f"No finding of {a.record} is fixed or verified, so there is nothing to verify. Mark a fix with dev "
               "visual finding set VF-… --status fixed --why \"…\".")
@@ -779,13 +800,6 @@ def cmd_map_attach(a):
         print("Nothing to attach: every capture is on its screen, or matches none.")
 
 
-def _where(s: dict) -> str:
-    an = s.get("anchor") or {}
-    if an.get("journey"):
-        return f"{an['journey']}" + (f" step {an['step']}" if an.get("step") else "")
-    return an.get("edge") or an.get("node") or ""
-
-
 @_refusing
 def cmd_map_check(a):
     """dev visual map check: the structure signals of the map and the audit's walks, kept on the audit."""
@@ -1010,14 +1024,28 @@ def register(add):
     p.add_argument("--section", help="only the section under this route prefix")
 
     p = cmd(sub, "capture", cmd_capture, "Capture a URL, a PDF, or a picture into the audit, or a recipe again")
-    p.add_argument("source", nargs="?", help="a URL, a PDF, or a picture file")
+    p.add_argument("source", nargs="?", help="a URL, a PDF, or a picture file; or, with --remove or --move, VC-…")
     p.add_argument("--again", metavar="VC", help="the same recipe as this capture, now, on the working tree")
+    p.add_argument("--remove", action="store_true", help="take a stray capture out of its audit (with --why); refused "
+                                                         "when a finding, a walk, or a later capture rests on it")
+    p.add_argument("--move", action="store_true", help="put a capture and its findings into the audit --audit names "
+                                                       "(with --why)")
+    p.add_argument("--why", help="with --remove or --move: the reason, which the audit's history keeps")
     _capture_args(p)
 
-    p = cmd(sub, "check", cmd_check, "Run the checks again on a capture's recipe, or on each of an audit's")
-    p.add_argument("record", help="VC-…, or VA-… for each capture of the audit")
+    p = cmd(sub, "check", cmd_check, "Check an SVG or HTML file before you hand it over, or run the checks again on a "
+                                     "capture's recipe, or on each of an audit's")
+    p.add_argument("record", help="an SVG or HTML file, or a folder of them; VC-…, or VA-… for each capture of "
+                                  "the audit")
     p.add_argument("--only", help="the checks to run, comma-separated (overlap,axe,…)")
-    p.add_argument("--remote", action="store_true", help="run again a recipe whose host is not this Mac")
+    p.add_argument("--viewport", nargs="+", action="extend", metavar="WxH", help="for a file: the sizes it is used at "
+                   "(default 1440x900, and an SVG's own size)")
+    p.add_argument("--theme", choices=store.THEMES, help="for a file: light (default) or dark")
+    p.add_argument("--do", action="append", metavar="STEP", help="for a file: a step before the check, as capture's")
+    p.add_argument("--next", metavar="STEP", help="for a deck that shows one slide at a time: the step that shows the "
+                                                  "next one (\"press ArrowRight\"); every slide is checked")
+    p.add_argument("--remote", action="store_true", help="run again a recipe whose host is not this Mac; for a "
+                                                           "file: let it load what it asks of other hosts")
 
     s = cmd(sub, "signal", None, "The signals of the automated checks: list and triage them")
     s.set_defaults(fn=lambda a: (s.print_help(), 0)[1])
@@ -1098,7 +1126,8 @@ def register(add):
     p.add_argument("--json", action="store_true", help="the record as JSON")
     p = cmd(fsub, "set", cmd_finding_set, "Fixing or fixed, a new severity, or a root")
     p.add_argument("finding", help="VF-…")
-    p.add_argument("--status", help="fixing, fixed, or open (reopens a closed finding)")
+    p.add_argument("--status", help="fixing, fixed, or open (reopens a closed finding, or sends a fixed or "
+                                      "verified one back)")
     p.add_argument("--why", help="why it changes")
     p.add_argument("--commit", help="the commit that fixes it")
     p.add_argument("--severity", help="the new severity")
@@ -1115,6 +1144,10 @@ def register(add):
     p = cmd(sub, "verify", cmd_verify, "The recipe again after a fix, compared with the capture before")
     p.add_argument("record", help="VF-… or VA-… (every fixed or verified finding of the audit)")
     p.add_argument("--accept", action="store_true", help="accept a judgment finding's fix (with --why)")
+    p.add_argument("--route", help="with --on: the route the fix moved the finding's screen to, when the capture shows "
+                                   "another one; the history and the report show it")
+    p.add_argument("--on", metavar="VC", help="with --accept: a capture taken after the fix, for a finding whose own "
+                                              "recipe can no longer run")
     p.add_argument("--why", help="why the fix is accepted")
     p.add_argument("--remote", action="store_true", help="capture again a recipe whose host is not this Mac")
     p = cmd(sub, "compare", cmd_compare, "Two captures of one recipe compared: changed pixels, changed regions, and "

@@ -1,6 +1,6 @@
 ---
 name: research
-description: "Research a technology from current, version-matched sources and record what you found. Use when a decision depends on how a library, framework, API, service, or tool behaves: choosing, adding, or upgrading a technology; using an API this repository has not used at its pinned version; behavior that the docs, the code, and your memory disagree on; an architecture decision; or a spike. Also use before relying on a spike note, to check whether it is still current."
+description: "Research a technology from current, version-matched sources and record what you found. Use when a decision depends on how a library, API or tool behaves: choosing, adding or upgrading one, an API new to this repository, sources that disagree, an architecture decision, a spike, or relying on an old spike note."
 ---
 
 # Research from current, version-matched sources

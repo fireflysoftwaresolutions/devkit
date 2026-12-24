@@ -1,6 +1,6 @@
 ---
 name: workspace
-description: How to work with the ~/Development layout and the `dev` CLI—clone or create projects, run parallel work in managed git worktrees, find projects, clean up disk, start Docker, and enable a project's vendor AI tooling (Laravel Boost, Symfony AI Mate, FastAPI library-skills, Next.js MCP, Angular AI config). Use when cloning, creating, moving or locating a repository, when parallel work needs a worktree, when merged branches or worktrees pile up, when disk is full, or when setting up a new project's agent tooling.
+description: "Work with the ~/Development layout and the `dev` CLI: clone, create, find and move repositories, worktrees, disk space, Docker, and a project's vendor AI tooling. Use when cloning, creating or locating a repository, when parallel work needs a worktree, and when branches pile up or the disk is full."
 ---
 
 # devkit workspace

@@ -47,7 +47,7 @@ Docker and the background automation, and keeps them that way.
 | `claude/vigilant-jang-ec71c0` branches and AI attribution | Trunk-based naming (`feat/PROJ-142-invoice-export`) and no attribution, checked by `dev branch new`, `dev commit`, and `dev push` for both agents |
 | Claude and Codex behave differently, and settings drift | One set of rules, skills, and hooks for both; drift is repaired; `dev config diff` previews everything |
 | Agents skip the skill that fits the job | Required skills follow the files, commands, and kind of work, in any language: added to subagent briefs, and checked before a turn ends |
-| Nobody knows what is in flight | A shared handoff repository with initiatives, projects, task boards, a team view, status reports, and a dashboard, synced within seconds of every commit, push, and PR |
+| Nobody knows what is in flight | A shared handoff repository with initiatives, projects, task boards, a team view, status reports, and a dashboard, synced within minutes of every commit, push, and PR |
 | The same mistake, made again next month | Blameless lessons, recalled before the work they apply to; devkit records exposure and observed repeats, and a lesson that keeps repeating becomes a test or a lesson rule |
 | Every agent rediscovers the same devkit bug | A public bug registry: a detour found once reaches every agent, and votes rank what the next hotfix fixes |
 | "What did the agent do last night?" | Scheduled jobs you can see and change, and an audit trail of every change and job run, for the whole team |
@@ -164,6 +164,7 @@ stage's guide is in [Concepts › From plan to operate](docs/concepts.md#from-pl
 | Work states | What devkit shows stays true: work items, runs, crew lanes, decisions, waits and CI watches, the install, and branches each end when their work ends, and `dev doctor` and the dashboard report what drifted, with the command that fixes it | [Work states](docs/work-states.md) |
 | Initiatives | Cross-project goals with workstreams, cross-project tasks, honest progress, and adoption of older handoff repositories | [Initiatives](docs/initiatives.md) |
 | Progress and communication | `dev progress` with active time, per-step estimates and dependencies, a critical-path ETA range, a plan that changes only with evidence, reminders, notifications, one wait that wakes an idle agent for every devkit event (`dev watch --wait`), a short welcome when a session starts, `dev time`, message templates, `dev report` | [Progress and communication](docs/progress-and-communication.md) |
+| Size and stages | A fix stays a fix; a product gets a complete, reviewed architecture before its code, in a new project or one that already exists | [The crew › How work flows](docs/crew.md#how-work-flows) |
 | The crew | 25 specialist agents, named by role, and the tech lead (Morpheus), the main session that leads them, for Claude Code and Codex from one roster: slots that follow your usage, lanes with their own time, file scopes with advice when a member writes outside its own, messages, routing and delegation, guided or automatic decisions, and a status block every member must end with | [The crew](docs/crew.md) |
 | Status block | Every reply starts with a `[Firefly> DevKit]` block (done, check, progress, next) that devkit checks, scores, and shows everywhere; while a run is active it always says which step of how many is running | [Concepts](docs/concepts.md#the-status-block) |
 | Dashboard | A live, local, read-only command center that opens on Now (does anything need you, and when does the running work land?), then tasks, background work, team and crew, projects, initiatives, activity, explorer, and health | [Dashboard](docs/dashboard.md) |
@@ -174,8 +175,9 @@ stage's guide is in [Concepts › From plan to operate](docs/concepts.md#from-pl
 | CI/CD status | `dev ci status [--watch]` for GitHub Actions, GitLab CI, Bitbucket Pipelines, and Azure Pipelines: jobs, current step, elapsed time, and an ETA | [Commands › dev ci status](docs/commands.md#dev-ci-status---watch---branch-name----all-branches---all-jobs---limit-n---json) |
 | CI/CD pipelines | `dev ci audit` finds what makes a pipeline slow, unreliable, or unsafe on all four hosts, and `--fix` applies the safe GitHub fixes; `dev ci init` writes a pinned pipeline with security scans and signed releases; `dev ci watch` follows every run after a push, reports each result once, and hands a failure, diagnosed, to the Release engineer (Link); `dev ci watch --wait` wakes an agent that waits on one run, and the session's one `dev watch --wait` covers every run devkit follows | [CI/CD pipelines](docs/ci-cd.md) |
 | Local CI | `dev ci --run` runs what GitHub CI runs, on your Mac, before the one push: it skips what only makes sense on a runner, says why for each step, resumes after a fix, and records the evidence `dev push` needs | [Run CI on your Mac](docs/local-ci.md) |
-| Testing | `dev test` runs the last failures first, then only what your changes can break; `dev test audit` finds tests that cannot fail, and `dev test prove` checks that new tests fail without the change; `dev ci --run --resume` repeats only what a fix affects | [Testing](docs/testing.md) |
+| Testing | `dev test` runs the last failures first, then only what your changes can break; `dev test red` records that new tests failed before the code, `dev test prove` checks that they fail without the change, `dev test audit` finds tests that cannot fail, and `dev test mutants` plants faults where a mistake costs most; `dev ci --run --resume` repeats only what a fix affects | [Testing](docs/testing.md) |
 | Unfinished work | `dev stubs` finds TODOs, placeholders, and stubs without a task; the end of a turn sends them back, and a commit that would take them gets a warning | [Commands › Quality](docs/commands.md#quality) |
+| Dead code | `dev dead` finds code nothing uses, code that can never run, and copied blocks; a change that adds some goes back, unless a reason the team shares keeps it | [Dead and duplicated code](docs/dead-code.md) |
 | Files | `dev files`, `find`, `grep`, and `diff` with compact, capped output; `dev rm`, `mv`, and `cp` with the Trash, undo, and refusals instead of lost work | [Commands › Files](docs/commands.md#files) |
 | Lessons | Blameless lessons from mistakes, recalled before the work they apply to, measured by exposure and observed repeats, screened before any agent sees them, turned into tests and lesson rules when they repeat, and consolidated every night by `dev sleep` without losing any that still matter | [Lessons](docs/lessons.md) |
 | Bug registry | When devkit itself fails, agents get the known detour from a public registry in GitHub Issues, share the ones they find under trust rules, and report what nobody solved, with devkit facts only; votes rank the bugs for hotfixes | [The bug registry](docs/bug-registry.md) |
@@ -202,7 +204,7 @@ devkit is also a plugin for **Claude Code** and **Codex**, installed automatical
 
 - **Context in, record out.** Each session receives the project's handoff note, tasks, locks, initiatives, branch,
   PRs, commands, the last status, and the known pitfalls; its commits, status, and session line are recorded and the
-  handoff repository is pushed within seconds.
+  handoff repository is pushed within minutes.
 - **A welcome.** Each session opens with `dev status` in at most five lines: whether anything needs you, what is
   running, what is next, and where you are. It shows in Claude Code and Codex, in the terminal and in the desktop
   apps.
@@ -245,12 +247,13 @@ held for private handling; uncertainty never falls back to public posting. Votes
 ## How it fits together
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/diagrams/architecture-dark.svg">
-  <img src="docs/images/diagrams/architecture-light.svg" alt="How devkit fits together: the devkit repo installs rules, the devkit plugin, and hooks into Claude Code (CLI and Desktop) and Codex (CLI and the ChatGPT app); the agents work in your repositories and exchange context, session records, tasks, and lessons with the private handoff repo, which a sync after every delivery event and the scheduled launchd jobs keep current; repositories and the handoff repo are pushed to GitHub, and the dashboard and overview read the handoff repo." width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/diagrams/architecture-context-dark.svg">
+  <img src="docs/images/diagrams/architecture-context-light.svg" alt="System context of devkit: the developer asks an agent for work and runs dev in a terminal; Claude Code, Codex, and Claude Desktop's chat call devkit through hooks, commands, and tools; devkit pushes, opens pull requests, and reads CI on the git hosts, where a teammate reviews; it keeps the state of the work in the handoff repository, a private git repository that the other Macs share." width="100%">
 </picture>
 
 [Concepts › How devkit fits together](docs/concepts.md#how-devkit-fits-together) explains each part, what happens
-in a turn, and which check enforces which rule; [A request from start to release](docs/tutorials/request-to-release.md)
+in a turn, and which check enforces which rule; [Architecture](docs/architecture.md) shows how devkit is built;
+[A request from start to release](docs/tutorials/request-to-release.md)
 follows one change through them.
 
 ## What's inside
@@ -287,7 +290,7 @@ follows one change through them.
 | [Continuity](docs/continuity.md) | What a session keeps through compaction, resume, and `/clear`, and `dev session brief` |
 | [Sessions on one Mac](docs/sessions.md) | Agent sessions on this Mac: see the others, talk, claim a shared resource, escalate to you |
 | [Progress and communication](docs/progress-and-communication.md) | `dev progress`, the time model and ETA, notifications, waiting and waking, `dev time`, message templates, status reports |
-| [Commands](docs/commands.md) | Every `dev` command and option, including git and GitHub, `dev progress`, `dev crew`, `dev test`, `dev stubs`, lessons, jobs, the file commands, and `dev ci` |
+| [Commands](docs/commands.md) | Every `dev` command and option, including git and GitHub, `dev progress`, `dev crew`, `dev test`, `dev stubs`, `dev dead`, lessons, jobs, the file commands, and `dev ci` |
 | [Dashboard](docs/dashboard.md) | The live command center: the server, Now, the views, Background work, the crew, drawers, shortcuts, routes |
 | [Configuration](docs/configuration.md) | Every key of `~/.config/devkit/config.json`, personal rules, environment variables |
 | [Agent setup](docs/agent-setup.md) | What is configured in Claude Code and Codex, hooks, devkit always on |
@@ -309,6 +312,7 @@ follows one change through them.
 | [Disk and cleanup](docs/disk-and-cleanup.md) | `dev gc` safety rules and automatic cleanup |
 | [Docker](docs/docker.md) | Colima, Compose, Buildx, Testcontainers |
 | [Troubleshooting](docs/troubleshooting.md) | Logs, common problems, pin refusals and rollback, resetting |
+| [Architecture](docs/architecture.md) | How devkit is built: context, containers, and components (C4), four flows, the rules of the design, and the price of each decision |
 | [Developing devkit](docs/development.md) | Code layout, tests, brand assets, release process |
 
 ## Credits and license

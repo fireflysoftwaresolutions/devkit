@@ -22,8 +22,8 @@ It applies equally to one developer with a laptop and a desktop, and to a team t
 - **Name an item by its id.** `<id>` on this page is the item's id, such as `T-fy3k2m9q1ab`, or a unique prefix of
   it. At a terminal, the number `dev task` shows in front of an item works too, while that list is unchanged and for
   30 minutes ([Work states › Numbers and ids](work-states.md#numbers-and-ids)).
-- **Changes travel in seconds.** Every commit, push, PR, release, and handoff change queues a sync that reaches
-  GitHub within about 15 seconds; other machines get it at their next pull (see
+- **Changes travel in minutes.** Every commit, push, PR, release, and handoff change queues a sync. It reaches GitHub
+  within seconds, or once five minutes have passed since this Mac's last push (`sync.push_interval`); other machines get it at their next pull (see
   [Near-real-time sync](#near-real-time-sync)).
 
 ## Set up a shared handoff repository
@@ -293,6 +293,11 @@ publishes presence, and a session marked not active is left out wherever presenc
 of each run, not its plan. The summary holds the goal and state, how many steps are done of the steps that count, up
 to three steps that run or are blocked now, how many crew lanes work, and the ETA. A session of a 60-step run with six
 lanes takes about 1 KB.
+
+The file also names the devkit version that Mac runs. When it is older than this Mac's, `dev team` says so under that
+Mac, and `dev doctor` warns in its **other Macs' devkit** row about each one active in the last 7 days. Nothing is
+refused, and both Macs go on sharing the repository; run `dev update` on the older one. A file that names no version
+was written by a devkit from before the files named one.
 
 Another machine's presence file is that person's text, so devkit never shows it as written. `dev team` and
 `dev progress` show its fields as plain text, without control characters. The session context the

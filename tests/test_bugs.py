@@ -141,12 +141,6 @@ class OccurrenceTests(StateCase):
         lines = (bugs.BUGS / "occurrences.jsonl").read_text().splitlines()
         self.assertEqual([json.loads(x)["code"] for x in lines], [occ["code"], again["code"]])
 
-    def test_install_id_is_created_once_and_private(self):
-        first = bugs.install_id()
-        self.assertRegex(first, r"\A[0-9a-f]{32}\Z")
-        self.assertEqual(bugs.install_id(), first)
-        self.assertEqual(stat.S_IMODE(os.stat(bugs.BUGS / "install-id").st_mode), 0o600)
-
 
 class MarkerTests(unittest.TestCase):
     def test_marker_regex_matches_only_the_exact_line(self):

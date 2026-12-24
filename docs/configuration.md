@@ -76,10 +76,11 @@ intended limit before saving. Validation preserves the original file until the w
 
 ### Automatic and guided operation
 
-`work.mode` decides who answers the crew's decisions. `auto` (the default) records the recommended option and goes
-on; `guided` waits for your answer. A decision that approves steps waits for your answer in either mode, because
+`work.mode` decides who answers the crew's decisions. `auto` (the default) takes the technical ones with their
+recommended option, and leaves taste and what only you may decide to you ([The crew](crew.md#guided-or-automatic));
+`guided` waits for your answer. A decision that approves steps waits for your answer in either mode, because
 only your answer approves a step. The status block's **You** line holds only what you alone can do: an action on
-your Mac or account; in guided mode, each open decision; and in both modes, each decision that approves a step.
+your Mac or account; each decision that waits for you; and in both modes, each decision that approves a step.
 Neither mode holds a command for your approval: agents act
 with the permissions of their own settings (see
 [Concepts › Agents act with your permissions](concepts.md#agents-act-with-your-permissions)), and any caller, you or
@@ -292,7 +293,7 @@ configuration proves devkit owns it; sharing a catalog name is not enough. Your 
 | `progress.stale_agent_hours` | `6` | A crew member with no report for this long is closed as lost, and its step goes back to the main session |
 | `progress.stale_agent_minutes` | `90` | A working crew member that has been silent this long (no tool call, no step, no note) is marked lost in the run; from 5 to 1440 |
 | `progress.stale_agent_minutes` | `90` | The reconciler's limit: a working crew member silent this long (no hook, no update) is lost and frees its slot, and its step waits for a new owner. It works again, with its step, at its next hook. A member stopped with TaskStop frees its slot at once, and its step waits unverified |
-| `work.mode` | `auto` | `auto` records the recommended option of each crew decision and goes on; `guided` waits for your decisions. An explicit run mode overrides this setting; `dev crew mode inherit` restores inheritance |
+| `work.mode` | `auto` | `auto` takes each technical crew decision with its recommended option and leaves taste and your own decisions to you; `guided` waits for all of them. An explicit run mode overrides this setting; `dev crew mode inherit` restores inheritance |
 | `crew.gates.enforce` | `true` | At SubagentStop, the crew gates send a member back once for each proof, skill, unfinished line, test that cannot fail, or lesson it still owes; `false` only records them in the audit trail (see [The crew › Every report is checked](crew.md#every-report-is-checked)) |
 | `crew.route_hint` | `true` | The prompt hook reminds the tech lead to declare each request's kinds of work by their ids from the catalog and route each by the RACI, in any language; `false` leaves it out |
 | `ui.powerline` | `false` | Draw Nerd Font arrows between the status pills in `dev status` and `dev overview` (needs a Nerd Font in your terminal) |
@@ -513,7 +514,7 @@ sources).
 | Trivy | Usage data and a version check | `TRIVY_DISABLE_TELEMETRY=true`, `TRIVY_SKIP_VERSION_CHECK=true` | Claude Code, Codex, shell; `dev sec scan` also passes `--disable-telemetry --skip-version-check` |
 | Semgrep | Usage metrics | `SEMGREP_SEND_METRICS=off` | Claude Code, Codex, shell; `dev sec scan` also passes `--metrics off` |
 | Syft and Grype | Update checks | `SYFT_CHECK_FOR_APP_UPDATE=false`, `GRYPE_CHECK_FOR_APP_UPDATE=false` | Claude Code, Codex, shell |
-| impeccable | Usage data and an update check | `IMPECCABLE_NO_TELEMETRY=1`, `IMPECCABLE_NO_UPDATE_CHECK=1` | Claude Code, and every `dev impeccable` run |
+| impeccable | Usage data, an update check, and an offer to sign in to its service | `IMPECCABLE_NO_TELEMETRY=1`, `IMPECCABLE_NO_UPDATE_CHECK=1`, `IMPECCABLE_NO_SIGN_IN_OFFER=1` | Claude Code, Codex, and every `dev impeccable` run |
 | Chrome DevTools MCP server | Usage statistics, update checks, and the URLs of the pages you trace (to the Chrome UX Report) | `--no-usage-statistics` and `--no-performance-crux` in its arguments; `CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1` and `CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1` in its `env` | Both agents' `chrome-devtools` server |
 | Codex | OpenAI's usage analytics | `analytics.enabled = false` | `~/.codex/config.toml` |
 
@@ -565,6 +566,7 @@ These files apply to everyone who installs devkit. Change them in a branch of th
 | --- | --- |
 | `agents/AGENTS.md` | The global instructions for both agents |
 | `config/claude/settings.json` | The settings merged into `~/.claude/settings.json`: permission mode, attribution, `env`, hooks, `fastModePerSessionOptIn` |
+| `config/claude/defaults.json` | The settings written there only while you have no value of your own: `skillListingBudgetFraction` |
 | `config/claude/plugins.json` | Claude Code marketplaces, plugins (`plugins`, `disabled`) and user-scope MCP servers |
 | `config/codex/config.json` | Codex settings written through Codex's config API (`settings` replaced, `upsert` merged), the `profiles`, the agent roles (`agents`), and `model_fallbacks`: for each model devkit prefers, the models to write instead, in order, when an account does not list it |
 | `config/codex/hooks.json` | Codex hooks |

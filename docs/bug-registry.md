@@ -332,7 +332,7 @@ destination cannot override private or uncertain classification. See
 | `dev bug` or `dev bug ls [--open\|--fixed\|--kind KIND\|--mine\|--local]` | The bugs in the cache, ranked, with votes, impact, detour status, and fix version | Anyone |
 | `dev bug show <number\|fingerprint>` | One bug: versions, votes, detours with their trust, related lessons | Anyone |
 | `dev bug search <words\|fingerprint>` | Finds bugs by generated title or fingerprint | Anyone |
-| `dev bug report [fingerprint] [--title "…"] [--security]` | Files a bug, or votes on a known one, and starts the send at once when it goes without review. A report that duplicates a queued one (same title and sending, and the same bug unless it has only a title) adds nothing | Anyone |
+| `dev bug report [fingerprint] [--title "…"] [--body "…"] [--security]` | Files a bug, or votes on a known one, and starts the send at once when it goes without review. `--body` is the description, in at most 200 characters, cleaned and reviewed as the title is; a vote holds none. A report that duplicates a queued one (same title and sending, and the same bug unless it has only a title) adds nothing | Anyone |
 | `dev bug detour <fingerprint> --hint "…"\|--dev "…"\|--text "…"` | Records a detour of one to five steps, after the evidence check. A `--dev` step may start with `dev` | Anyone |
 | `dev bug top [--task]` | Hotfix recommendations | Anyone |
 | `dev bug sync` | Refreshes the cache and sends what waits in the outbox | Anyone |
@@ -419,7 +419,9 @@ no backticks, quotes, or fingerprints:
 | `command` | `dev <command> does not work as expected` |
 
 Only allowlisted report fields fill a title: the public command word, the `dev` command, the hook event, and the
-exception class. Free text never does. The `[bug]` prefix of earlier titles is gone; the `devkit-bug` and `kind:*`
+exception class. Free text never does. When a report's title or description names a `dev` command that devkit has
+(`dev lesson prevent finds no lesson`), that command fills the title, so `command` reports can be told apart; the rest of the
+text shows only as the reporter's description. The `[bug]` prefix of earlier titles is gone; the `devkit-bug` and `kind:*`
 labels say it.
 
 **The body** opens with a sentence from the title table and five facts, then sections in a fixed order. For a crash
@@ -694,7 +696,7 @@ ledgers, and the crash files every night; the other files keep themselves small.
 | `crashes/<timestamp>-<fingerprint>.txt` | The full traceback of a crash; never sent | 30 days |
 | `bugs/occurrences.jsonl` | Every recorded failure, with its one-time code | 90 days |
 | `bugs/ledger/<session>.jsonl` | The session ledger; never sent | 7 days |
-| `bugs/hooks-running/` | One start mark per hook run, removed when the run ends. The mark names the session once the hook has read it from its payload, so a mark older than its event's time limit is a run the agent stopped, recorded once as a `hook` failure of that session | Until its run ends, or a later hook run records it |
+| `bugs/hooks-running/` | One start mark per hook run, removed when the run ends. The mark names the session once the hook has read it from its payload, so a mark older than its event's time limit is a run the agent stopped, recorded once as a `hook` failure of that session. A run stopped with SIGTERM also leaves how long it ran and which devkit functions it was in, so the report says where the time went | Until its run ends, or a later hook run records it |
 | `bugs/swallowed.json` | Fingerprints of swallowed errors, so distinct failures remain distinct | Bounded local deduplication state |
 | `bugs/release-functions.json` | The function names of each devkit file at the latest release tag, read once per tag, which decide the frames a source checkout sends as `<local>` | Until the next release tag |
 | `bugs/cache.json` | The local copy of the registry | Until the next sync |
@@ -707,7 +709,6 @@ ledgers, and the crash files every night; the other files keep themselves small.
 | `bugs/votes-sent.json` | The bugs this Mac voted on today, so each gets at most one vote a day | 2 days |
 | `bugs/consent.json` | Your sharing setting, the consented login, when you gave it, and the version of the consent text you agreed to | Until you change it |
 | `bugs/consent-asked.json` | The consent text version `dev update` or `dev setup` last asked you about, so they ask once | Until a newer text is asked about |
-| `bugs/install-id` | A random id for this Mac, created once; no report or vote carries it | Always |
 
 The registry's settings are in [Configuration](configuration.md). `bugs.share: off` stops public posts and
 `bugs.sync: false` stops every send, while capture on this Mac goes on (see [Turn reporting off](#turn-reporting-off)).

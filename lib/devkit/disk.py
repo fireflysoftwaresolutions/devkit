@@ -254,6 +254,153 @@ def _vm_used_kb(name: str):
     return used
 
 
+LOW_DOCKER_KB = 5 * 1024 * 1024  # less free space than this on Docker's own disk, and containers soon fail to write
+
+
+def docker_free_kb(name: str):
+    """KB free on Docker's disk inside a running profile's virtual machine, or None when it does not answer."""
+    rc, out, _ = core.sh(["colima", "ssh", "-p", name, "--", "df", "-k", "/var/lib/docker", "/"], timeout=15)
+    for ln in out.splitlines()[1:] if rc == 0 else []:
+        parts = ln.split()
+        if len(parts) >= 6 and parts[5] == "/var/lib/docker" and parts[3].isdigit():
+            return int(parts[3])
+    return None
+
+
+def running_profiles() -> list:
+    return [str(p.get("name") or "default") for p in colima_profiles()
+            if str(p.get("status", "")).lower() == "running"]
+
+
+def docker_space_warning(name: str) -> str:
+    """Why containers in a running profile are about to fail, and what to do, or "" while its disk has room."""
+    flag = "" if name == "default" else f" -p {name}"
+    free = docker_free_kb(name)
+    if free is None:
+        return (f"Colima's virtual machine ({name}) says it runs but does not answer: `colima restart{flag}` when "
+                "nothing you need runs in it")
+    if free >= LOW_DOCKER_KB:
+        return ""
+    return (f"Docker's disk ({name}) has {ui.size_text(free)} free: containers and Testcontainers fail with \"No space "
+            "left on device\". See what to delete with `dev du`; `dev docker prune` removes stopped containers and the "
+            "build cache")
+
+
+_ANONYMOUS = re.compile(r"[0-9a-f]{64}")  # the name Docker gives a volume nobody named
+
+
+def docker_endpoint() -> str:
+    """Where the `docker` command sends its calls, as it resolves it itself: DOCKER_HOST, else DOCKER_CONTEXT, else the
+    current context's endpoint. "" when it does not say."""
+    rc, out, _ = core.sh(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], timeout=15)
+    return out.strip() if rc == 0 else ""
+
+
+def _on(endpoint: str) -> dict:
+    """The environment that sends a `docker` call to this local socket, whatever the current context becomes."""
+    return {**{k: v for k, v in core.GIT_ENV.items() if k != "DOCKER_CONTEXT"}, "DOCKER_HOST": endpoint}
+
+
+def leftover_volumes(env=None) -> list:
+    """The anonymous volumes no container uses: what a container that was removed without its volumes leaves, such as
+    a crashed test run's -> [(name, KB)], the largest first. Docker does not record which project made one, nor what
+    is in it. A volume with a name of its own is never one of them, whatever its labels say."""
+    rc, out, _ = core.sh(["docker", "system", "df", "-v", "--format", "{{json .Volumes}}"], timeout=60, env=env)
+    try:
+        rows = core.load_json(out) if rc == 0 else []
+    except ValueError:
+        rows = []
+    found = [(str(v.get("Name")), docker_kb(v.get("Size"))) for v in rows if isinstance(v, dict) and
+             str(v.get("Links")) == "0" and "com.docker.volume.anonymous" in str(v.get("Labels") or "") and
+             _ANONYMOUS.fullmatch(str(v.get("Name")))] \
+        if isinstance(rows, list) else []
+    return sorted(found, key=lambda x: -x[1])
+
+
+def docker_status_notes() -> list:
+    """What `dev docker status` adds: each running profile that is short of space, then the leftover volumes, which it
+    only lists."""
+    notes = [f"  {ui.WARN} {w}" for w in map(docker_space_warning, running_profiles()) if w]
+    left = leftover_volumes()
+    if left:
+        notes.append(f"  {len(left)} anonymous volume{'s' if len(left) != 1 else ''} no container uses on "
+                     f"{docker_endpoint() or 'a Docker that did not say where it is'}, "
+                     f"{ui.size_text(sum(kb for _, kb in left))}: often what a stopped test run left. Docker does not "
+                     "say whose each one is. `dev docker volumes` lists them all; to delete them, run "
+                     "`dev docker volumes --delete` in your terminal:")
+        notes += [f"    {name}  {ui.dim(ui.size_text(kb))}" for name, kb in left[:10]]
+        if len(left) > 10:
+            notes.append(f"    and {len(left) - 10} more")
+    return notes
+
+
+def _made(names: list, env=None) -> dict:
+    """{name: when Docker made the volume, "2026-11-07 09:12"} for the names Docker answers for."""
+    _, out, _ = core.sh(["docker", "volume", "inspect", *names], timeout=60, env=env)
+    try:
+        rows = core.load_json(out or "[]")
+    except ValueError:
+        rows = []
+    return {str(v.get("Name")): str(v.get("CreatedAt") or "")[:16].replace("T", " ")
+            for v in (rows if isinstance(rows, list) else []) if isinstance(v, dict)}
+
+
+def cmd_volumes(a) -> int:
+    """`dev docker volumes [--delete]`: the anonymous volumes no container uses (leftover_volumes), and with --delete,
+    after the list, their deletion. Only the developer deletes them, in their own terminal, by typing what the
+    question names: they can hold another project's data, and nothing brings one back. Only on this Mac: a Docker
+    reached any other way than through a local socket (Colima's, Docker Desktop's) can be another machine, so nothing
+    is deleted there, and every call goes to the socket the list named. Each volume goes by its name, without force,
+    so Docker itself keeps one that a container took meanwhile."""
+    if a.delete and not (core.set_by_developer() and sys.stdin.isatty()):
+        ui.err("deleting Docker volumes is for the developer alone, in their own terminal: nothing was deleted. Give "
+               "the developer this command: dev docker volumes --delete")
+        return 2
+    endpoint = docker_endpoint()
+    where, local = endpoint or "a Docker that did not say where it is", endpoint.startswith("unix:///")
+    if a.delete and not local:
+        ui.err(f"docker talks to {where}, not to a local socket, so it can be another machine: nothing was deleted. "
+               "Unset DOCKER_HOST or choose a local context (docker context use <name>), then run this again")
+        return 1
+    env = _on(endpoint) if local else None
+    if core.sh(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=15, env=env)[0] != 0:
+        ui.err(f"Docker does not answer on {where}. Start it first: dev docker up")
+        return 1
+    left = leftover_volumes(env)
+    if not left:
+        print(f"{ui.OK} no anonymous volume without a container on {where}")
+        return 0
+    n, made = len(left), _made([name for name, _ in left], env)
+    what = _plural(n, "anonymous volume")
+    print(f"{what} no container uses on {where}, {ui.size_text(sum(kb for _, kb in left))}. "
+          "Often what a stopped test run left; Docker does not say which project made one.")
+    for name, kb in left:
+        print(f"  {name}  {ui.size_text(kb)}" + (f" · made {made[name]}" if made.get(name) else ""))
+    if not a.delete:
+        print("To delete them, the developer runs, in their own terminal: dev docker volumes --delete")
+        return 0
+    try:
+        typed = input(f"Their data is gone for good. Type `delete {n}` to delete {'it' if n == 1 else 'them'} "
+                      f"on {endpoint}: ")
+    except EOFError:
+        typed = ""
+        print()
+    if typed.strip() != f"delete {n}":
+        print(f"{ui.WARN} nothing deleted")
+        return 1
+    from . import audit
+    gone = 0
+    for name, kb in left:
+        rc, out, err = core.sh(["docker", "volume", "rm", name], timeout=60, env=env)
+        gone += rc == 0
+        audit.record("docker.volume-delete", name, ui.size_text(kb) if rc == 0 else f"kept: {(err or out)[-200:]}",
+                     "ok" if rc == 0 else "failed")
+        if rc != 0:
+            print(f"  {ui.WARN} {name[:12]} stays: {(err or out)[-200:]}")
+    print(f"{ui.OK if gone == n else ui.WARN} {gone} of {n} deleted; `dev docker trim` returns the space to macOS")
+    return 0 if gone == n else 1
+
+
 def docker_profile(running: list):
     """The running Colima profile the docker command talks to: the only one running, else the one DOCKER_HOST
     points at, else the one of Docker's current context; None when none of them says."""
@@ -1227,8 +1374,7 @@ def trim(home=None):
     -> (ok, KB macOS got back, message)."""
     if not core.have("colima"):
         return False, 0, "Colima is not installed, so there is nothing to return."
-    running = [str(p.get("name") or "default") for p in colima_profiles()
-               if str(p.get("status", "")).lower() == "running"]
+    running = running_profiles()
     if not running:
         return False, 0, "Colima is not running. Start it first: dev docker up"
     ch = colima_home(home)

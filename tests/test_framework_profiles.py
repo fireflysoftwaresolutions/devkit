@@ -178,6 +178,7 @@ class FrameworkConsumerTests(unittest.TestCase):
             config.write_text(json.dumps({"legacy_root": "~/old"}))
             with mock.patch.object(core, "CONFIG_FILE", config), \
                     mock.patch.object(hooks, "confirm_restart", return_value=True), \
+                    mock.patch.object(setup, "install_due", return_value=""), \
                     mock.patch.object(cli, "update_checkout", return_value=(0, "already at the newest release", False)) \
                     as checkout, contextlib.redirect_stdout(io.StringIO()), \
                     contextlib.redirect_stderr(io.StringIO()) as err:

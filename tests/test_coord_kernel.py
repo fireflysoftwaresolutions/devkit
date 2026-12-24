@@ -130,8 +130,11 @@ class ClaimTests(unittest.TestCase):
         run = run_of([work, rv, fix], {"L": lane("Tank"), "L2": lane("Tank"), "S": lane("Seraph")})
         self.assertEqual((coord.independent(run, rv, "Tank"), coord.independent(run, rv, "tank"),
                           coord.independent(run, rv, "Seraph")), (False, False, True))
-        self.assertEqual(coord.claimable(run, "L", review=review)["name"], "fix-api")  # more work: its own lane's
-        self.assertEqual(coord.claimable(run, "L2", review=review)["name"], "fix-api")  # the same member's work too
+        for lane_id in ("L", "L2"):  # more work, but two lanes of its member work: only the one that names it
+            self.assertIsNone(coord.claimable(run, lane_id, review=review))
+            self.assertEqual(coord.claimable(run, lane_id, launch_named="fix-api", review=review)["name"], "fix-api")
+        run["agents"]["L2"]["state"] = "done"
+        self.assertEqual(coord.claimable(run, "L", review=review)["name"], "fix-api")  # its one lane: its own
         run = run_of([work, rv], {"L": lane("Tank"), "L2": lane("Tank")})
         self.assertIsNone(coord.claimable(run, "L", review=review))
         self.assertIsNone(coord.claimable(run, "L2", review=review))

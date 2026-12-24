@@ -24,7 +24,6 @@ import statistics
 import time
 import urllib.parse
 import urllib.request
-from pathlib import Path
 
 from . import core
 from .core import STATE

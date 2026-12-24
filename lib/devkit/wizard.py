@@ -1023,11 +1023,6 @@ def _valid_repo(login: str):
     return check
 
 
-def _code(text: str) -> str:
-    """`commands` in bold, the rest as is."""
-    return re.sub(r"`([^`]+)`", lambda m: tui.bold(m.group(1)), text)
-
-
 class _Q:
     """One question of a section: its answer key, a short label for the answered list, and a prompt factory."""
 
@@ -1170,32 +1165,6 @@ def _stop(p):
     except subprocess.TimeoutExpired:
         p.kill()
         p.wait()
-
-
-def _ended(rc) -> str:
-    """How a child ended, in words."""
-    if getattr(rc, "timed_out", False):
-        return "stopped at its time limit"
-    if getattr(rc, "signal", ""):
-        return f"stopped by {rc.signal}"
-    if rc < 0:
-        try:
-            return f"stopped by {signal.Signals(-rc).name}"
-        except ValueError:
-            return f"stopped by signal {-rc}"
-    if rc == CRASH_EXIT and getattr(rc, "crash", None):
-        return f"devkit crashed (exit code {int(rc)})"
-    return f"exit code {int(rc)}"
-
-
-def _reasons(rc, tail=(), part="", n=4) -> list:
-    """Why a child failed, for a step's detail: the part it was in, then devkit's crash notice and crash file, or the
-    last lines it wrote on stderr, or else its last output lines."""
-    out = [f"in {part}"] if part else []
-    crash = getattr(rc, "crash", [])
-    if crash:
-        return out + [crash[0]] + ([f"Details: {rc.crash_file}"] if rc.crash_file else [])
-    return out + ((getattr(rc, "err", []) or [x for x in tail if x])[-n:])
 
 
 @contextmanager
@@ -2868,7 +2837,6 @@ class _Wizard:
 
 # --------------------------------------------------------------------------- the summary (W-16), shared by both ends
 
-CLAUDE_SHORT = {"bypassPermissions": "no prompts", "acceptEdits": "asks before commands", "default": "asks for everything"}
 CODEX_SHORT = {"full": "no prompts", "workspace": "sandboxed"}
 WAY_DESC = {("claude", "browser"): "Your browser opens claude.ai. Sign in there, then come back here.",
             ("claude", "sso"): "For Claude Team or Enterprise accounts that sign in through your company.",

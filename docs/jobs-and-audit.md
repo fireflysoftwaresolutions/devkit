@@ -45,8 +45,8 @@ Inside a job, `DEVKIT_AGENT` is `job` and `DEVKIT_JOB` is the job's name, so the
 them.
 
 These jobs replace the single `com.devkit.sync` agent of earlier versions: `dev install` unloads it and deletes its
-file. Sessions do not wait for the hourly job: they sync the handoff repository within seconds of every delivery
-event (see [Teams and machines › Near-real-time sync](teams.md#near-real-time-sync)).
+file. Sessions do not wait for the hourly job: each delivery event queues a sync, which
+pushes at most once per `sync.push_interval` (see [Teams and machines › Near-real-time sync](teams.md#near-real-time-sync)).
 
 ## See and run them
 

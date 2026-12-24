@@ -3,8 +3,8 @@
 """`dev test`: the tests that failed last time, then the tests a change can affect, and proof that new tests test it.
 
   dev test                       1) the last failures (stop if one still fails)  2) the blast radius of the changes;
-                                 a branch WIDE_CHANGES files from its base that reaches WIDE_TESTS test files is not
-                                 started: it names the tests of the files touched now (--affected runs them all)
+                                 on a branch WIDE_CHANGES files from its base that reaches WIDE_TESTS test files, only
+                                 the tests of the uncommitted changes, and it says so (--affected runs them all)
   dev test run [paths…]          --failed · --affected · --all · --since REF · --runner NAME · --json; with none of
                                  them, what plain `dev test` runs, started on a wide branch too
   dev test plan [--all]          what would run, why (changed file → tests), the estimate; runs nothing
@@ -57,14 +57,16 @@ import urllib.parse
 import warnings
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import core, ui
 
 TMP_ROOT = None          # parent of `dev test prove` copies; None means core.TMP_ROOT (tests redirect it)
 AUDIT_MODULE = "testaudit"
+PROVE_MINUTES = 10       # `dev test prove`: how long each run may take (--timeout)
 RUNS = 5                 # `dev test prove`: green runs a new test needs with the change present
 WIDE_CHANGES = 100       # plain `dev test` does not start the blast radius of a branch with this many changed files…
-WIDE_TESTS = 50          # …when it reaches this many test files; it names the tests of the files touched now instead
+WIDE_TESTS = 50          # …when it reaches this many test files; it runs those of the uncommitted changes instead
 
 PY_EXT = {".py"}
 JS_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte"}
@@ -226,8 +228,10 @@ def _git(top, *args, timeout=60) -> str:
 
 
 def _ls(top, *flags) -> list:
+    """The files git lists. An untracked folder that is a git repository of its own is listed as one name that ends
+    with "/", never its files: they are not this repository's, so it is left out."""
     out = _git(top, "ls-files", "-z", *flags)
-    return [f for f in out.split("\0") if f and not (SKIP_SEGMENTS & set(f.split("/")[:-1]))]
+    return [f for f in out.split("\0") if f and not f.endswith("/") and not (SKIP_SEGMENTS & set(f.split("/")[:-1]))]
 
 
 _NAME_TOKEN = re.compile(r"(?<![\w.-])([\w-]+(?:\.[\w-]+)+)(?![\w-])")
@@ -405,8 +409,11 @@ def _list_command(top, runner) -> tuple:
             return None
         return found
     if name == "pytest":
-        return ex + ["--collect-only", "-q", "-p", "no:cacheprovider"], root, \
-            lambda out, d: [os.path.join(d, x) for x in dict.fromkeys(lines(out, r"(?m)^([^\s:]+\.py)::"))]
+        # a listing names its files from pytest's rootdir, wherever the command ran
+        return _pytest_exec(top, runner) + ["--collect-only", "-q", "-p", "no:cacheprovider"] + \
+            _pytest_suite(top, runner), root, \
+            lambda out, d: [os.path.join(_pytest_rootdir(top, d), x)
+                            for x in dict.fromkeys(lines(out, r"(?m)^([^\s:]+\.py)::"))]
     if name == "unittest":
         start = runner.get("start") or "."
         level = "." if runner.get("package") else start
@@ -765,21 +772,27 @@ def detect(top, repo=None) -> list:
         conftest = any(f.endswith("conftest.py") and (d == "" or f.startswith(d + "/")) for f in repo.existing)
         pytest = has(d, "pytest.ini") or "[tool.pytest" in texts or "[tool:pytest]" in texts or "[pytest]" in texts \
             or conftest or re.search(r"(?m)^\s*[\"']?pytest\b", texts) is not None
+        above = _pytest_above(repo, d, mine)
         if not (pytest or mine):
             continue
         venv, uv = _py_env(top, d)
         py = venv or sys.executable
-        if pytest:
+        start = next((s for s in ("tests", "test") if any(f.startswith((d + "/" if d else "") + s + "/")
+                                                         for f in mine)), ".")
+        unit = {"name": "unittest", "root": rel(d), "lang": "py", "exec": [py, "-m", "unittest"], "python": py,
+                "start": start,
+                "package": start != "." and os.path.isfile(os.path.join(absd(d), start, "__init__.py"))}
+        if pytest or above is not None:
             ex = [py, "-m", "pytest"]
             if uv and shutil.which("uv"):
                 ex = ["uv", "run", "pytest"]
             found.append({"name": "pytest", "root": rel(d), "lang": "py", "exec": ex, "python": py})
+            if above is not None:
+                found[-1]["run_from"] = rel(above)
+                if not pytest:  # nothing in the package itself says pytest: a declared unittest call wins (_declare)
+                    found[-1]["or_unittest"] = unit
         else:
-            start = next((s for s in ("tests", "test") if any(f.startswith((d + "/" if d else "") + s + "/")
-                                                             for f in mine)), ".")
-            found.append({"name": "unittest", "root": rel(d), "lang": "py", "exec": [py, "-m", "unittest"],
-                          "python": py, "start": start,
-                          "package": start != "." and os.path.isfile(os.path.join(absd(d), start, "__init__.py"))})
+            found.append(unit)
 
     # A Python project nested in a pytest runner's folder has a runner of its own: pytest run there for the whole suite
     # (no file arguments) would walk into it and collect its tests in the outer process
@@ -875,6 +888,25 @@ def detect(top, repo=None) -> list:
     return _declare(top, found, by_dir)
 
 
+def _pytest_above(repo, d, mine):
+    """The folder above package `d` whose pytest runs the package's test files `mine`, or None when `d` runs its own.
+    A package with no pytest configuration of its own takes the nearest one above it, as pytest does. That folder runs
+    the package's tests when its testpaths hold them, or when it is a uv workspace that has the package as a member:
+    their imports and ids then start there (`packages.a.tests.helpers`). Any other package runs in its own folder."""
+    rules = repo._pytest_rules(d) if d else None
+    if not rules or rules[0] == d or not any(repo._pytest_rules(f.rpartition("/")[0]) == rules for f in mine):
+        return None
+    base, testpaths, _ = rules
+    if testpaths:  # the files of `mine` are inside them: a file outside is no test here (_pytest_collects)
+        return base
+    text = _read(os.path.join(repo.top, base, "pyproject.toml"))
+    rel = d[len(base) + 1:] if base else d
+
+    def named(key):
+        return any(_glob_re(g.strip("/")).fullmatch(rel) for g in _toml_strings(text, ("tool.uv.workspace",), key) or ())
+    return base if named("members") and not named("exclude") else None
+
+
 def declared(top, by_dir=None) -> list:
     """The test commands the project declares, in the order they decide: [{command, cwd, source}] from the test_gate
     of its delivery policy (dev delivery), then the run steps of its CI workflows (as dev ci reads them), then each
@@ -923,6 +955,10 @@ def _declare(top, found, by_dir=None) -> list:
         if r:
             decls.append((r, decl))
     for x in found:
+        unit = x.pop("or_unittest", None)
+        if unit and any((r["name"], r["root"]) == ("unittest", x["root"]) for r, _ in decls):
+            x.clear()
+            x.update(unit)
         x["source"], x["declared_by"] = "inferred", ""
         for r, decl in decls:
             if r["name"] != x["name"] or r["root"] != x["root"]:
@@ -943,6 +979,7 @@ def _declare(top, found, by_dir=None) -> list:
                 if r.get(k) not in (None, [], {}):
                     x[k] = r[k]
             x.update(source="declared", declared_by=decl["source"], declared=decl["command"])
+            x.pop("run_from", None)  # the project says where this package's tests run: in its own folder
             break
     return found
 
@@ -1426,12 +1463,31 @@ def _named_in(repo, name, among) -> set:
     return {f for f in among if name in repo.text(f) and rx.search(repo.text(f))}
 
 
+def _uncommented(text, lang) -> str:
+    """Source without its comments; Python that does not tokenize keeps them."""
+    if lang != "py":
+        return _js_code(text)  # the comments of JavaScript, Java, Kotlin, Go and PHP read alike
+    try:
+        gone = [(t.start, t.end) for t in tokenize.generate_tokens(io.StringIO(text).readline)
+                if t.type == tokenize.COMMENT]
+    except (tokenize.TokenError, SyntaxError, ValueError):
+        return text
+    lines = io.StringIO(text).readlines()  # the lines the tokenizer counted
+    for (row, a), (_, b) in gone:
+        lines[row - 1] = lines[row - 1][:a] + lines[row - 1][b:]
+    return "".join(lines)
+
+
 def _referencing(repo, p) -> list:
-    """Code files that name `p` (its basename) as a string: loaders, templates, fixtures."""
+    """Code files that name `p` (its basename) as a string: loaders, templates, fixtures. A document's name in a
+    comment points a reader to it, and no code reads it there."""
     name = p.rpartition("/")[2]
     if not _distinctive(name):
         return []
     out = _named_in(repo, name, [f for f in repo.existing if _lang(f)]) - {p}
+    if _is_doc(p):
+        rx = re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-])")
+        out = {f for f in out if rx.search(_uncommented(repo.text(f), _lang(f)))}
     if (_lang(p) is None or _lang(p) == "js") and repo.by_lang("js"):
         out |= set(repo.graph("js").get(p, ()))
     return sorted(out)
@@ -1710,7 +1766,50 @@ def _pytest_collects(rules, f) -> bool:
 
 
 def _rootdir(top, runner) -> str:
-    return top if runner["root"] in (".", "") else os.path.join(top, runner["root"])
+    """The folder the runner's command runs in, which its file arguments and ids start from: its own (`root`), or the
+    one above it whose pytest runs its tests (`run_from`, _pytest_above)."""
+    root = runner.get("run_from") or runner["root"]
+    return top if root in (".", "") else os.path.join(top, root)
+
+
+def _pytest_rootdir(top, folder) -> str:
+    """The folder pytest names its tests from (its rootdir) when it runs in `folder`: the nearest one up to the top
+    that configures pytest, else `folder`. A JUnit report names a test from there, wherever the command ran."""
+    top, d = os.path.normpath(str(top)), os.path.normpath(str(folder))
+    while d == top or d.startswith(top + os.sep):
+        if _pytest_config(d, ""):
+            return d
+        if d == top:
+            break
+        d = os.path.dirname(d)
+    return str(folder)
+
+
+def _pytest_exec(top, runner) -> list:
+    """The runner's pytest command as it runs in _rootdir: `uv run` there still takes the package's environment."""
+    ex = list(runner.get("exec") or [])
+    if runner.get("run_from") and ex[:2] == ["uv", "run"]:
+        ex[2:2] = ["--project", os.path.relpath(os.path.join(top, runner["root"]), _rootdir(top, runner))]
+    return ex
+
+
+def _pytest_suite(top, runner) -> list:
+    """The arguments of the runner's whole pytest suite: none in its own folder; run from a folder above, the package's
+    folder, or the testpaths inside it."""
+    if not runner.get("run_from"):
+        return []
+    here = _rootdir(top, runner)
+    mine = os.path.relpath(os.path.join(top, runner["root"]), here).replace("\\", "/")
+    paths = [os.path.relpath(p, here).replace("\\", "/") for t in (_pytest_config(here, "") or ("", None, None))[1] or ()
+             for p in sorted(glob.glob(os.path.join(here, t)))]
+    inside = [p for p in dict.fromkeys(paths) if _under(p, mine)]
+    return [mine] if not inside or any(_under(mine, p) for p in paths) else inside
+
+
+def _pytest_arg(top, runner, i) -> str:
+    """A test id as an argument of the runner's pytest. A module that did not load is recorded by its file, relative to
+    the top, and the command may run in another folder."""
+    return _rel(top, runner, _id(i)) if isinstance(i, dict) and i.get("file") == _id(i) else _id(i)
 
 
 def _rel(top, runner, f) -> str:
@@ -1749,8 +1848,11 @@ def build_command(top, runner, files=(), ids=(), report=None, related=(), all_=F
     rel = [_rel(top, runner, f) for f in files]
     env, names, only = {}, [], ""
     if name == "pytest":  # the whole suite leaves out the nested Python projects, which their own runners run
-        argv = ex + ["-q"] + ([f"--junitxml={report}"] if report else []) + \
-            ([f"--ignore={n}" for n in runner.get("nested", ())] if all_ else rel + [_id(i) for i in ids])
+        mine = os.path.join(top, runner["root"])
+        argv = _pytest_exec(top, runner) + ["-q"] + ([f"--junitxml={report}"] if report else []) + \
+            ([f"--ignore={os.path.relpath(os.path.join(mine, n), _rootdir(top, runner))}"
+              for n in runner.get("nested", ())] + _pytest_suite(top, runner) if all_ else
+             rel + [_pytest_arg(top, runner, i) for i in ids])
     elif name == "unittest":
         start = runner.get("start") or "."
         sdir = os.path.join(_rootdir(top, runner), start)
@@ -1889,11 +1991,11 @@ _PYTEST_CONFIGS = (("pytest.ini", ""), (".pytest.ini", ""), ("pyproject.toml", "
 def _pytest_importlib(top, runner, env=None) -> bool:
     """Does pytest import this runner's tests in importlib mode: on its command, in PYTEST_ADDOPTS, or in the addopts
     of the configuration file pytest reads (the first of pytest.ini, .pytest.ini, pyproject.toml, tox.ini and
-    setup.cfg that configures pytest, in the runner's folder)?"""
+    setup.cfg that configures pytest, in the runner's folder or the nearest one above it that has one)?"""
     if _IMPORTLIB.search(" ".join(str(x) for x in runner.get("exec") or ())) or \
             _IMPORTLIB.search((env or {}).get("PYTEST_ADDOPTS") or os.environ.get("PYTEST_ADDOPTS") or ""):
         return True
-    root = _rootdir(top, runner)
+    root = _pytest_rootdir(top, _rootdir(top, runner))
     for name, section in _PYTEST_CONFIGS:
         text = _read(os.path.join(root, name))
         if text and (not section or section in text):
@@ -1907,7 +2009,7 @@ def _pytest_buckets(top, runner, files, ids) -> list:
     rootdir = _rootdir(top, runner)
     buckets = []  # [({module name: its file}, files, ids)]
     for kind, item, rel in [("f", f, _rel(top, runner, f)) for f in files] + \
-                           [("i", i, _id(i).split("::")[0]) for i in ids]:
+                           [("i", i, _pytest_arg(top, runner, i).split("::")[0]) for i in ids]:
         mod = _pytest_module(rootdir, rel)
         b = next((b for b in buckets if b[0].get(mod, rel) == rel), None)
         if b is None:
@@ -1966,12 +2068,90 @@ def _first_line(text: str, skip=()) -> str:
     return ""
 
 
-def _pytest_id(cls: str, name: str, base: str, top: str):
+def _defined(path, name) -> bool:
+    """Whether Python file `path` defines a function or method `name` in its own text."""
+    return bool(name.isidentifier() and re.search(rf"(?m)^[ \t]*(?:async[ \t]+)?def {name}[ \t]*\(", _read(path)))
+
+
+def _pytest_around(body, name, path) -> bool:
+    """A failure pytest reports for the test itself though none of its frames is the test's: pytest runs a TestCase's
+    setUp, tearDown and cleanups inside the call. The traceback names each frame's function (its `def` line, or `in
+    name`); without one (--tb=line), or when the file does not define the test, nothing is known."""
+    names = {next(g for g in m if g) for m in re.findall(
+        r"(?m)^\s*(?:async )?def (\w+)\(|^\S+:\d+: in (\w+)$|^[\s|]*File \".+\", line \d+, in (\w+)$", body or "")}
+    bare = name.split("[")[0]
+    return bool(names) and bare not in names and _defined(path, bare)
+
+
+_JS_FRAME = re.compile(r"\s*at (?:async )?(?:([^\n()]*?) \()?(?:async )?(?:file://)?(/[^\n()]+?):(\d+):(\d+)\)?\s*$")
+_JS_HOOK_CALL = re.compile(r"(?<![\w$])(?:before|after)(?:Each|All)\s*\(")
+
+
+def _js_in_hook(said, top) -> bool:
+    """Whether every error in a JavaScript or TypeScript failure's text happened in a hook (beforeEach, afterAll, …):
+    the outermost frame of its stack in the project's own files is inside a hook's call, or is a function that a hook
+    takes by its name. A stack with no such frame says nothing, and counts as the test's."""
+    real_top, stacks, last = os.path.realpath(str(top)), [], None
+    for ln in ui.ANSI_RE.sub("", said or "").splitlines():
+        m = _JS_FRAME.match(ln)
+        if not m:
+            last = None if ln.strip() else last
+            continue
+        if last is None:
+            last = []
+            stacks.append(last)
+        path = os.path.realpath(m.group(2))
+        if path.startswith(real_top + os.sep) and "/node_modules/" not in path and os.path.isfile(path):
+            last.append((path, int(m.group(3)), int(m.group(4)), m.group(1) or ""))
+    ends = [x[-1] for x in stacks if x]
+
+    def hooked(path, line, col, name):
+        text = _read(path)
+        masked, starts = _js_mask(text), _line_starts(text)
+        at = starts[line - 1] + col - 1 if 0 < line <= len(starts) else -1
+        if any(m.start() <= at <= _js_close(masked, m.end() - 1) for m in _JS_HOOK_CALL.finditer(masked)):
+            return True
+        name = re.split(r"[.\s]", name.strip())[-1]
+        return bool(name) and any(re.match(rf"\s*{re.escape(name)}\s*[,)]", masked[m.end():m.end() + 200])
+                                  for m in _JS_HOOK_CALL.finditer(masked))
+    return bool(ends) and all(hooked(*x) for x in ends)
+
+
+_JVM_HOOK = r"@(?:Before|After)(?:Each|All|Class|Method)?\b(?!\w)[^;{}]*?"
+
+
+def _jvm_in_hook(body, test, base, top) -> bool:
+    """Whether a JUnit failure happened in a method the framework calls around the test: the outermost frame of its
+    stack in the project's classes is no frame of the test method, and its source marks that method @BeforeEach,
+    @AfterEach, @BeforeAll, @AfterAll (JUnit 4: @Before, @After, @BeforeClass, @AfterClass)."""
+    stack = re.split(r"(?m)^\s*(?:Caused by|Suppressed): ", body or "")[0]
+    found = None
+    for cls, method, src in re.findall(r"(?m)^\s*at (?:\S*/)?(\S+)\.([^.()\n]+)\(([^():\n]+):\d+\)", stack):
+        path = os.path.join(top, _jvm_file(cls, base, top, os.path.splitext(src)[1]))
+        if os.path.isfile(path):
+            found = re.sub(r"^lambda\$(.+)\$\d+$", r"\1", method), path
+    if not found or found[0] == test:
+        return False
+    return bool(re.search(_JVM_HOOK + r"[\s`]" + re.escape(found[0]) + r"`?\s*\(", _read(found[1])))
+
+
+def _pytest_file(parts, base, top, home) -> tuple:
+    """The test file a dotted name of pytest's JUnit report starts with -> (its path relative to `base`, the folder
+    the command ran in, how many of `parts` name it), or None. The name starts at pytest's rootdir (`home`), which is
+    a folder above `base` when the configuration is there: read from `base`, `packages/a/tests/…` would double."""
+    for root in dict.fromkeys((home, str(base), str(top))):
+        for i in range(len(parts), 0, -1):
+            path = os.path.join(root, *parts[:i]) + ".py"
+            if os.path.isfile(path):
+                return os.path.relpath(path, base).replace("\\", "/"), i
+    return None
+
+
+def _pytest_id(cls: str, name: str, base: str, top: str, home: str):
     parts = cls.split(".") if cls else []
-    for i in range(len(parts), 0, -1):
-        cand = "/".join(parts[:i]) + ".py"
-        if os.path.exists(os.path.join(base, cand)):
-            return "::".join([cand] + parts[i:] + [name]), _relto(top, os.path.join(base, cand))
+    hit = _pytest_file(parts, base, top, home)
+    if hit:
+        return "::".join([hit[0]] + parts[hit[1]:] + [name]), _relto(top, os.path.join(base, hit[0]))
     guess = "/".join(parts) + ".py" if parts else ""
     return "::".join([x for x in [guess, name] if x]), _relto(top, os.path.join(base, guess)) if guess else ""
 
@@ -2013,6 +2193,7 @@ def parse_junit(text, top, base, runner) -> list:
     if root is None:
         return []
     out = []
+    home = _pytest_rootdir(top, base) if runner == "pytest" else ""  # the folder its names start from
     for tc in root.iter("testcase"):
         name = tc.get("name") or ""
         cls = tc.get("classname") or tc.get("class") or ""
@@ -2022,10 +2203,11 @@ def parse_junit(text, top, base, runner) -> list:
         body = (bad.text or "") if bad is not None else ""
         msg = _first_line(bad.get("message") or "") if bad is not None else ""
         line = None
-        if runner == "pytest" and not cls and bad is not None and name and \
-                os.path.isfile(os.path.join(base, name.replace(".", "/") + ".py")):
+        module = _pytest_file(name.split("."), base, top, home) if runner == "pytest" and not cls and bad is not None \
+            and name else None
+        if module and module[1] == len(name.split(".")):
             # a module pytest could not collect: no class, named by its dotted module; the error is in the body
-            file = _relto(top, os.path.join(base, name.replace(".", "/") + ".py"))
+            file = _relto(top, os.path.join(base, module[0]))
             id_ = file
             hits = re.findall(r"(?m)^(\S+?\.py):(\d+):", body)
             pick = [h for h in hits if file.endswith(re.sub(r"^(?:\./)+", "", h[0]))]
@@ -2033,15 +2215,17 @@ def parse_junit(text, top, base, runner) -> list:
             errs = re.findall(r"(?m)^E\s+(\S.*)$", body)
             msg = errs[-1].strip() if errs else msg
         elif runner == "pytest":
-            id_, file = _pytest_id(cls, name, base, top)
+            id_, file = _pytest_id(cls, name, base, top, home)
             if tc.get("file"):
-                file = _relto(top, os.path.join(base, tc.get("file")))
+                file = _relto(top, os.path.join(home, tc.get("file")))
             hits = re.findall(r"(?m)^(\S+?\.py):(\d+):", body)
             pick = [h for h in hits if file.endswith(re.sub(r"^(?:\./)+", "", h[0]))] or hits
             line = int(pick[-1][1]) if pick else (int(tc.get("line")) + 1 if tc.get("line", "").isdigit() else None)
         elif runner in ("maven", "gradle"):
             meth = re.sub(r"\(.*$", "", name)
-            id_ = f"{cls}#{meth}" if runner == "maven" else f"{cls}.{meth}"
+            if bad is not None and meth in ("", "initializationError", "executionError"):
+                meth = ""  # the class itself: its @BeforeAll failed, and no test of it ran
+            id_ = cls if not meth and bad is not None else f"{cls}#{meth}" if runner == "maven" else f"{cls}.{meth}"
             simple = cls.split(".")[-1].split("$")[0]
             m = re.search(r"\(" + re.escape(simple) + r"(\.(?:java|kt|groovy|scala)):(\d+)\)", body)
             file = _jvm_file(cls, base, top, m.group(1) if m else "")
@@ -2060,6 +2244,13 @@ def parse_junit(text, top, base, runner) -> list:
         out.append(_case(id_, file, line, status, msg, tc.get("time") or 0, name))
         if bad is not None:
             out[-1]["failure"] = _failure_of(msg, error=bad.tag == "error")
+            if runner in ("maven", "gradle") and re.search(r"(?:Assertion\w*Error|MultipleFailuresError|ComparisonFailure)$",
+                                                           bad.get("type") or ""):
+                out[-1]["failure"] = "assertion"  # its message is the assertion's own words, the class is beside it
+            if runner == "pytest" and not module and (
+                    bad.tag == "error" or _pytest_around(body, name, os.path.join(top, file))) or \
+                    runner in ("maven", "gradle") and _jvm_in_hook(body, meth, base, top):
+                out[-1]["stopped"] = "setup"  # pytest's error is a fixture's, in setup or teardown: never the body's
     return out
 
 
@@ -2095,6 +2286,8 @@ def parse_playwright_junit(text, top, base, runner) -> list:
             out[-1]["failure"] = ("assertion" if re.match(r"expect\.|(?:[\w.]+\.)?AssertionError$", kind) else
                                   kind if kind not in ("", "FAILURE", "Error") else
                                   _failure_of(msg, error=bad.tag == "error"))
+            if _js_in_hook(body, top):
+                out[-1]["stopped"] = "setup"
     return out
 
 
@@ -2135,6 +2328,9 @@ def parse_node_junit(text, top, base, only="") -> list:
                          file if whole else full))
         if bad is not None:
             out[-1]["failure"] = failure
+            # node names what stopped a test: its hook, or its suite, which ended before it (a `before` that failed)
+            if bad.get("type") in ("hookFailed", "cancelledByParent"):
+                out[-1]["stopped"] = "setup"
 
     def walk(el, path):
         for ch in el:
@@ -2232,6 +2428,8 @@ def parse_jest_json(text, top) -> list:
                              _first_line(msgs), (ar.get("duration") or 0) / 1000.0, full))
             if out[-1]["status"] == "failed":
                 out[-1]["failure"] = _failure_of(out[-1]["message"])
+                if ar.get("failureMessages") and all(_js_in_hook(x, top) for x in ar["failureMessages"]):
+                    out[-1]["stopped"] = "setup"
     return out
 
 
@@ -2245,6 +2443,7 @@ _UT_NEXT = re.compile(r"^([A-Za-z_]\w*) \(([\w.]+)\) \.\.\. (.*)$")
 _UT_STATUS = re.compile(r"(ok|FAIL|ERROR|expected failure|unexpected success|skipped(?: '.*'| \".*\")?)\s*$")
 _UT_STOP = re.compile(r"^(?:[=-]{20,}\s*$|Ran \d+ tests? in )")
 _UT_FRAME = re.compile(r'^\s*File "(.+?)", line (\d+), in ')
+_UT_AROUND = re.compile(r", in (?:async)?(?:setUp|SetUp|tearDown|TearDown)\s*$")
 _UT_LOADER = ("unittest.loader._FailedTest", "unittest.loader.ModuleImportFailure")
 
 
@@ -2340,6 +2539,11 @@ def parse_unittest(text, top, runner, names=()) -> list:
         while j < len(lines) and not re.fullmatch(r"[=-]{20,}", lines[j]):
             body.append(lines[j])
             j += 1
+        # an exception group (asyncio.TaskGroup) is printed as a tree: `  | ` before the group's own traceback, and
+        # deeper before its members'. Without that first margin the group reads as any other error; its members do not
+        grouped = any(b.startswith("  + Exception Group Traceback") for b in body)
+        if grouped:
+            body = [re.sub(r"^  [|+] ?", "", b) for b in body]
         frames = [(k, fm) for k, fm in ((k, _UT_FRAME.match(b)) for k, b in enumerate(body)) if fm]
         mine = [(k, fm) for k, fm in frames if not _relto(top, fm.group(1)).startswith(("/", ".."))]
         file, line = _ut_file(top, runner, id_), None
@@ -2349,10 +2553,27 @@ def parse_unittest(text, top, runner, names=()) -> list:
         msg = next((b.strip() for b in body[after:] if b.strip() and not b.startswith((" ", "\t"))), "") or \
             _first_line("\n".join(b for b in body if not b.startswith("Traceback")))
         prev = cases.get(id_)
+        # where the last traceback starts: a method unittest calls around the test is no failure of the test's body
+        last = max([k for k, b in enumerate(body) if b.startswith(("Traceback (most recent call last)",
+                                                                       "Exception Group Traceback"))], default=0)
+        mine_ = [body[k] for k, _ in frames if k > last]
+        around = _UT_AROUND.search(mine_[0]) if mine_ else None
+        # a test whose method its file defines has a frame of its own in any failure of its body; a cleanup's has none
+        # (unittest prints no traceback at all when the cleanup is its own method, such as self.assertEqual)
+        if not around and m.group(1) != "UNEXPECTED SUCCESS" and not m.group(3).startswith(_UT_LOADER) and _defined(
+                os.path.join(top, _ut_file(top, runner, id_)), m.group(2)):
+            around = not any(b.rstrip().endswith(f", in {m.group(2)}") for b in mine_)
+        if around and prev and prev["status"] == "failed" and prev["message"] and not prev.get("stopped"):
+            i = j  # the test's own failure is already here: its tearDown's comes on top
+            continue
         cases[id_] = _case(id_, file or (prev or {}).get("file", ""), line, "failed", msg, 0, m.group(2))
+        if around:
+            cases[id_]["stopped"] = "setup"
         # FAIL: the test's assertion failed; ERROR: it raised something else
         cases[id_]["failure"] = ("assertion" if m.group(1) == "FAIL" else "an unexpected success"
                                  if m.group(1) == "UNEXPECTED SUCCESS" else _failure_of(msg, error=True))
+        if grouped and any(re.match(r"\s*\| AssertionError\b", b) for b in body):
+            cases[id_]["failure"] = "assertion"  # one that failed in a task
         # The innermost traceback may be production code. Keep the selected test's origin separate so proof
         # attribution does not replace its own error with another failure from the same test module.
         cases[id_]["test_file"] = _ut_file(top, runner, id_)
@@ -2618,6 +2839,39 @@ def run_complete(runner, rc, completion=None, failures=()) -> bool:
     return rc == 0 or (rc == 1 and bool(failures))
 
 
+@contextlib.contextmanager
+def _raised_signals():
+    """While a test run is on, a signal that would end dev at once (Ctrl-C, SIGTERM for a stopped agent task, SIGHUP for
+    a closed terminal) is raised in it instead, as gitx._step_shell does: the run is in a session of its own, which the
+    signal does not reach, so dev stops it before it ends. Yields the function to call once the run has started: a
+    signal that comes before it waits for that call, for a run that has just started has no one else to stop it."""
+    import signal
+    from .gitx import _signal_exit
+    held, on, saved = [], [], {}
+
+    def on_signal(signum, _frame):
+        if on:
+            raise _signal_exit(signum)
+        held.append(signum)
+
+    def started():
+        on.append(True)
+        if held:
+            raise _signal_exit(held[0])
+    for sig, default in ((signal.SIGINT, signal.default_int_handler), (signal.SIGTERM, signal.SIG_DFL),
+                         (signal.SIGHUP, signal.SIG_DFL)):
+        with contextlib.suppress(ValueError, OSError):  # only the main thread can handle a signal
+            if signal.getsignal(sig) == default:
+                saved[sig] = signal.signal(sig, on_signal)
+    try:
+        yield started
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+        if held and not on:  # the run never started
+            raise _signal_exit(held[0])
+
+
 def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, stream=False, log=None,
               timeout=None, isolated_imports=False, own_temp=False) -> dict:
     """Run one selection with one runner; stream the output when asked; parse the results. `own_temp`: the tests get
@@ -2690,25 +2944,30 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
         cmd["argv"] = observe_unittest(cmd["argv"], work, completion)
     log = Path(log) if log else work / "output.log"
     log.parent.mkdir(parents=True, exist_ok=True)
-    out, t0 = [], time.time()
+    out, t0, late = [], time.time(), []  # late: the run was stopped at its limit
     try:
-        # A run with a limit (dev ci --run --resume's partial rerun) gets a session of its own, so the limit or an
-        # interrupt stops every process it started, as the full step runner does (gitx._step_shell): killing only
-        # the runner left its workers and the tests' children running, holding the output open past the limit. Like
-        # every process devkit starts in a session of its own, it never carries the call token (detached_env).
-        # nosemgrep: python36-compatibility-Popen1 (devkit needs Python 3.9+, where Popen takes errors=)
-        with open(log, "w") as fh, subprocess.Popen([str(x) for x in cmd["argv"]], cwd=cmd["cwd"],
-                                                   env=identity.detached_env(full_env), stdout=subprocess.PIPE,
-                                                   stderr=subprocess.STDOUT, text=True, errors="replace",
-                                                   start_new_session=bool(timeout)) as proc:
+        # Each run gets a session of its own, so its end, its limit (dev ci --run --resume's partial rerun) or a signal
+        # to dev stops every process it started, as the full step runner does (gitx._step_shell): stopping only the
+        # runner left its workers and the tests' children running, holding the output open. Like every process devkit
+        # starts in a session of its own, it never carries the call token (detached_env). Popen takes
+        # errors= on every Python devkit runs on (3.9+).
+        import threading
+        from .gitx import _stop_group
+        argv = [str(x) for x in cmd["argv"]]
+        with open(log, "w") as fh, _raised_signals() as started, \
+                subprocess.Popen(argv, cwd=cmd["cwd"], env=identity.detached_env(full_env),  # nosemgrep: python36-compatibility-Popen1
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                                 start_new_session=True) as proc:
             timer = None
             if timeout:
-                import threading
-                from .gitx import _stop_group
-                timer = threading.Timer(timeout, _stop_group, (proc,))
+                timer = threading.Timer(timeout, lambda: (late.append(True), _stop_group(proc)))
                 timer.daemon = True
                 timer.start()
+            # what the runner leaves running when it ends (a server a test started) stops with it
+            ending = threading.Thread(target=lambda: (proc.wait(), _stop_group(proc)), daemon=True)
+            ending.start()
             try:
+                started()
                 for ln in proc.stdout:
                     out.append(ln)
                     fh.write(ln)
@@ -2716,9 +2975,9 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
                         sys.stdout.write(ln)
                         sys.stdout.flush()
                 rc = proc.wait()
+                ending.join()
             except BaseException:
-                if timeout:
-                    _stop_group(proc)
+                _stop_group(proc)
                 raise
             finally:
                 if timer:
@@ -2731,7 +2990,8 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
     text = "".join(out)
     cases = {}
     for c in _collect(top, runner, cmd, text, t0):
-        if c["id"] not in cases or c["status"] == "failed":
+        held = cases.get(c["id"])  # pytest reports a test whose body and teardown both failed twice: the body's stays
+        if held is None or c["status"] == "failed" and not (held["status"] == "failed" and c.get("stopped")):
             cases[c["id"]] = c
     # a name asked for that no longer exists (renamed or deleted) selects no test: it is not a failure of this run
     not_found = [c["id"] for c in cases.values() if c.get("not_found")]
@@ -2789,17 +3049,52 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
             "unattributed_skips": unattributed, "failures": failures, "zero": zero,
             "expected_failure": sum(c["status"] == "expected_failure" for c in cases),
             "complete": complete, "crash": crash, "not_found": not_found,
+            "timed_out": bool(late), "hung": _hung(runner, text) if late else "",
             "log": str(log) if log.parent != work else ""}
+
+
+def _hung(runner, text) -> str:
+    """The test that was running when a run was stopped at its limit, as the runner's output names it, or '' when it
+    does not (Jest, Vitest, Node and Gradle name a test, or a file, only once it ends)."""
+    lines = ui.ANSI_RE.sub("", text or "").splitlines()
+    name = runner["name"]
+    if name == "unittest":
+        ended = {(n, p) for n, p, _ in _ut_results(lines)}
+        found = [(m.group(1), m.group(2)) for m in (_UT_START.match(ln) for ln in lines) if m]
+        return _ut_id(*found[-1]) if found and found[-1] not in ended else ""
+    if name == "pytest":  # -vv writes a test's name when it starts, and its result on the same line when it ends
+        m = re.fullmatch(r"(\S+\.py::.+?)\s*", next((ln for ln in reversed(lines) if ln.strip()), ""))
+        return m.group(1) if m and not re.search(r" (?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b", m.group(1)) else ""
+    if name == "maven":
+        ran = [m.group(1) for m in (re.search(r"\bRunning ([\w.$]+)$", ln.rstrip()) for ln in lines) if m]
+        return next((c for c in reversed(ran) if not any(re.search(r"Tests run:.* in " + re.escape(c) + r"$", ln.rstrip())
+                                                        for ln in lines)), "")
+    if name == "go":
+        on = {}
+        for ln in lines:
+            with contextlib.suppress(ValueError, AttributeError):
+                e = core.load_json(ln)
+                if e.get("Test") and e.get("Action") in ("run", "pass", "fail", "skip"):
+                    on[e["Test"]] = e["Action"]
+        return next((t for t, act in reversed(list(on.items())) if act == "run"), "")
+    return ""
 
 
 def _merged_runs(parts, files, ids, log) -> dict:
     """The runs of one selection, one per node test file, as one run (run_tests' result)."""
     if log:
-        with open(log, "w") as out:
-            for p in parts:
-                if p["log"] and os.path.exists(p["log"]):
-                    out.write(Path(p["log"]).read_text(errors="replace"))
-                    os.remove(p["log"])
+        text = []
+        for p in parts:  # a test may have removed the logs, or their folder: the results stand without them
+            try:
+                text.append(Path(p["log"]).read_text(errors="replace") if p["log"] else "")
+                os.remove(p["log"])
+            except OSError:
+                pass
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(log)), exist_ok=True)
+            Path(log).write_text("".join(text))
+        except OSError:
+            log = None
     cases = [c for p in parts for c in p["cases"]]
     failures = [c for p in parts for c in p["failures"]]
     return {**parts[0], "files": list(files), "ids": [_id(i) for i in ids],
@@ -2811,6 +3106,8 @@ def _merged_runs(parts, files, ids, log) -> dict:
             "expected_failure": sum(p.get("expected_failure", 0) for p in parts),
             "unattributed_skips": sum(p.get("unattributed_skips", 0) for p in parts),
             "complete": all(p.get("complete") is True for p in parts),
+            "timed_out": any(p.get("timed_out") for p in parts),
+            "hung": next((p.get("hung") or " ".join(p["files"] + p["ids"]) for p in parts if p.get("timed_out")), ""),
             "crash": any(p["crash"] for p in parts), "not_found": [n for p in parts for n in p["not_found"]],
             "log": str(log) if log else ""}
 
@@ -3132,15 +3429,18 @@ def _failed_groups(top, runners, st):
 def _run_step(top, groups, stream, json_out, kind, header):
     if not json_out:
         print(ui.section(header))
-    results = []
+    results, empty = [], []
     for r, sel in groups:
         with _run_log(top, r) as log:
             res = run_tests(top, r, files=sel.get("files", ()), ids=sel.get("ids", ()), related=sel.get("related", ()),
                             all_=sel.get("all", False), stream=stream, log=log)
+            if res["zero"] and sel.get("empty"):
+                empty.append(res)  # every test under its folder is a nested project's, which its own runner runs
+                continue
             results.append(res)
             if not json_out:
                 _show(res, top)
-    return {"kind": kind, "runs": results}
+    return {"kind": kind, "runs": results or empty}
 
 
 _LOGS_KEPT = 10  # per worktree, runner and root
@@ -3244,30 +3544,37 @@ def _advice(st, radius, runners, json_out, top, ran=()):
     return text
 
 
-def _wide(top, st, runners, changed, reach, json_out) -> str:
-    """The branch differs from its base in so many files that they reach a large part of the suite (`reach`, the test
-    files a runner here takes): say so with the estimate, and name the tests of the files touched now (the uncommitted
-    changes) to run instead."""
-    _, label = base_ref(top)
-    repo = _Repo(top)
-    secs = []
+def _reach_cost(top, st, runners, reach) -> str:
+    """How long the test files `reach` take, from history, as ` (~3m10s)`; empty when it is not known."""
+    repo, secs = _Repo(top), []
     for r in runners:
         mine = [t for t in reach if owner(runners, t) is r]
         if mine:
             secs.append(estimate(st, r, mine, n_files=sum(1 for t in repo.tests if owner(runners, t) is r)))
-    took = "" if not secs or None in secs else f" (~{_fmt(sum(secs))})"
-    now = lane_files(top, changed_files(top, "HEAD"))[0]
-    near = [t for t in (blast_radius(top, now)["tests"] if now else []) if owner(runners, t)]
-    n = len(reach)
-    if near and len(near) <= 8:
-        mine = f"the tests of the files you touched now: dev test run {' '.join(near)}"
-    elif near:
+    return "" if not secs or None in secs else f" (~{_fmt(sum(secs))})"
+
+
+def _near(top, runners, since) -> tuple:
+    """What changed since `since`, inside the lane's scope -> (the changed files, the test files they reach here)."""
+    now = lane_files(top, changed_files(top, since))[0]
+    return now, [t for t in (blast_radius(top, now)["tests"] if now else []) if owner(runners, t)]
+
+
+def _wide(top, st, runners, changed, reach, near, json_out) -> str:
+    """The branch differs from its base in so many files that they reach a large part of the suite (`reach`, the test
+    files a runner here takes), and its uncommitted changes give no small selection to run instead (`near`): say so
+    with the estimate and name the commands that run less."""
+    _, label = base_ref(top)
+    if near:
         mine = f"the {len(near)} test file(s) your uncommitted changes reach: dev test --since HEAD"
     else:
-        mine = "the tests of the files you touched: dev test run <test files>"
+        last = _near(top, runners, "HEAD~1")[1] if _git(top, "rev-parse", "--verify", "-q", "HEAD~1^{commit}") else []
+        mine = f"the {len(last)} test file(s) your last commit reaches: dev test --since HEAD~1" if last else \
+            "the tests of the files you touched: dev test run <test files>"
+    n = len(reach)
     text = (f"not started: this branch differs from {label} in {len(changed):,} file(s), which reach {n} test "
-            f"file(s){took}\n  {ui.ARROW} {mine}\n  {ui.ARROW} or compare with the commit your work started from: "
-            f"dev test --since <ref> · all {n} of them: dev test --affected")
+            f"file(s){_reach_cost(top, st, runners, reach)}\n  {ui.ARROW} {mine}\n  {ui.ARROW} or compare with the "
+            f"commit your work started from: dev test --since <ref> · all {n} of them: dev test --affected")
     if not json_out:
         print(f"{ui.WARN} {text}", file=sys.stderr)
     return text
@@ -3289,7 +3596,9 @@ def _flow(a, top, runners):
     paths = list(getattr(a, "paths", None) or [])
     if paths or a.all:
         if a.all:
-            groups = [(r, {"all": True}) for r in runners]
+            held = [owner(runners, t) for t in _Repo(top).tests]
+            groups = [(r, {"all": True, "empty": bool(r.get("nested")) and not any(o is r for o in held)})
+                      for r in runners]
             kind, header = "all", f"All tests · {len(groups)} runner(s)"
         else:
             groups, bad = _explicit(top, runners, paths)
@@ -3367,16 +3676,25 @@ def _flow(a, top, runners):
     groups, orphans = _group_tests(top, runners, radius["tests"], changed)
     reach = [t for t in radius["tests"] if t not in set(orphans)]
     plain = getattr(a, "test_cmd", None) is None and not (a.affected or a.since)  # `dev test run` starts what it selects
+    partial_of = 0  # the test files a wide branch reaches, when only those of its uncommitted changes run
     if groups and plain and len(changed) >= WIDE_CHANGES and len(reach) >= WIDE_TESTS:
-        data["advice"] = _wide(top, st, runners, changed, reach, json_out)
-        return finish(2)
+        now, near = _near(top, runners, "HEAD")
+        if not near or len(near) >= WIDE_TESTS:
+            data["advice"] = _wide(top, st, runners, changed, reach, near, json_out)
+            return finish(2)
+        left = [t for t in reach if t not in set(near)]
+        partial_of, changed = len(reach), now
+        radius = data["radius"] = dict(blast_radius(top, now), mode="some")
+        groups, orphans = _group_tests(top, runners, near, now)
+        data["partial"] = {"ran": near, "left_out": left}
     if orphans and not json_out:
         print(f"{ui.WARN} no runner here for: {', '.join(orphans[:5])}", file=sys.stderr)
     results = []
     if groups:
         n = len(radius["tests"])
         step = _run_step(top, groups, stream, json_out, "affected",
-                         f"{len(data['steps']) + 1} · Affected by {len(changed)} changed file(s) · {n} test file(s)")
+                         f"{len(data['steps']) + 1} · Affected by {len(changed)} "
+                         f"{'uncommitted' if partial_of else 'changed'} file(s) · {n} test file(s)")
         data["steps"].append(step)
         record(top, step["runs"], "affected")
         results = step["runs"]
@@ -3389,8 +3707,15 @@ def _flow(a, top, runners):
             ([t for t in _Repo(top).tests for r in results if r["all"] and owner(runners, t) and
               owner(runners, t)["name"] == r["runner"] and owner(runners, t)["root"] == r["root"]])
         data["advice"] = _advice(st, radius, runners, json_out, top, ran)
+    if partial_of:
+        left = data["partial"]["left_out"]
+        data["advice"] = (f"partial: this branch reaches {partial_of} test file(s), too many to start here, so only those "
+                          f"of your uncommitted changes ran\n  {ui.ARROW} the other {len(left)}"
+                          f"{_reach_cost(top, st, runners, left)}: dev test --affected, or dev ci --run before the push")
+        if not json_out:
+            print(f"{ui.WARN} {data['advice']}")
     if results:
-        return finish(_verdict(results, json_out, "affected", advised=radius["mode"] == "all"))
+        return finish(_verdict(results, json_out, "affected", advised=partial_of or radius["mode"] == "all"))
     return finish(code)
 
 
@@ -3588,7 +3913,7 @@ def _plan(a, top, runners) -> int:
     reach = [t for t in radius["tests"] if t not in set(orphans)]
     if runs and not a.since and len(changed) >= WIDE_CHANGES and len(reach) >= WIDE_TESTS:
         print(f"  {ui.WARN} {len(changed):,} changed files reach {len(reach)} test files: plain `dev test` does not "
-              f"start them, and names the tests of the files you touched now · all of them: dev test --affected")
+              f"start them, and runs the tests of your uncommitted changes · all of them: dev test --affected")
     if radius["mode"] == "all":
         print(f"  {ui.WARN} the changes can affect every test (see above); `dev test` runs the selection above "
               f"and says so · full suite ~{_fmt(full_total)}: dev test --all, or dev ci --run before the push")
@@ -4391,21 +4716,6 @@ def _helper_restore(top, base, f, functions=True) -> dict | None:
                             functions)
 
 
-def _support_text(top, base, f, functions=True):
-    """Test module `f` as the run without the change from `base` runs it (_rebuild_helpers): a fix inside the body of a
-    helper defined in a Python test module is part of the change, as a fix in a helper file is, so the module's tests
-    run against the base module. -> the rebuilt text, None when nothing outside the module's tests differs but blank
-    lines, or _SUPPORT_TANGLED when the module keeps its change (a JavaScript or TypeScript module that changed outside
-    its tests always does)."""
-    r = _helper_restore(top, base, f, functions)
-    return None if r is None else _SUPPORT_TANGLED if r["text"] is None else r["text"]
-
-
-# _support_text's answer for a test module that keeps its change: its text outside its tests differs from the base
-# outside its helpers' bodies, so the run without the change runs it as it is now
-_SUPPORT_TANGLED = object()
-
-
 # the test framework calls these members of a test class itself, these module-level helpers of a test module, and
 # these JavaScript hooks
 _CLASS_CALLED = {"run", "__init__", "__call__", "debug", "setUp", "tearDown", "setUpClass", "tearDownClass",
@@ -4646,9 +4956,9 @@ def _dep_folders(top, listed) -> list:
 
 
 def _copy_worktree(top, dest, listed=None) -> list:
-    """HEAD plus uncommitted changes (tracked and untracked, not ignored); dependency folders are linked.
-    `listed`: the files to copy (default _copy_files). -> the links made in `dest` to the checkout's dependency
-    folders."""
+    """HEAD plus uncommitted changes (tracked and untracked, not ignored); dependency folders are linked, and a virtual
+    environment is the copy's own (_copy_venv). `listed`: the files to copy (default _copy_files). -> the dependency
+    folders made in `dest`."""
     linked = []
     listed = _copy_files(top) if listed is None else listed
     for f in dict.fromkeys(listed):
@@ -4664,84 +4974,142 @@ def _copy_worktree(top, dest, listed=None) -> list:
         real, link = os.path.join(top, rel), os.path.join(dest, rel)
         if not os.path.lexists(link):
             os.makedirs(os.path.dirname(link), exist_ok=True)
-            os.symlink(real, link)
+            if not _copy_venv(top, dest, rel):
+                os.symlink(real, link)
             linked.append(link)
     return linked
 
 
-def _copy_source_paths(top, dest, linked) -> list:
-    """The copy's own folders for the checkout folders that the .pth files of a linked virtual environment name.
-    An editable install writes one: `<checkout>/src` for a src layout. The copy links the checkout's environment, so
-    without these its Python imports the checkout's code, where the change is never undone. On PYTHONPATH they come
-    before site-packages, where Python adds the .pth paths. A .pth line that runs code (`import …`) names no folder."""
-    real_top = os.path.realpath(top)
-    out = []
+def _is_venv(path) -> bool:
+    return os.path.isfile(os.path.join(path, "pyvenv.cfg")) and bool(glob.glob(glob.escape(str(path)) +
+                                                                               "/lib/python*/site-packages"))
+
+
+def _copy_venv(top, dest, rel) -> bool:
+    """Give the copy a virtual environment of its own for the checkout's at `rel` -> whether there is one there.
+    An editable install names the checkout's sources: in a .pth line (uv, hatchling, setuptools), or in the module of
+    an import hook (`__editable___<name>_finder.py`, `_editable_impl_<name>.py`). A linked environment would run them
+    in place of the copy's, where a package the change adds is gone and every child process starts from the
+    environment, whatever PYTHONPATH it was given. So its installed packages are links to the checkout's, and the
+    files that name a folder of the checkout name the copy's: the .pth files, the hooks and the scripts of bin/. A
+    folder the copy does not hold (git ignores it) stays the checkout's."""
+    src, out = os.path.join(top, rel), os.path.join(dest, rel)
+    if not _is_venv(src):
+        return False
+    real_src, real_top = os.path.realpath(src), os.path.realpath(top)
+
+    def link(entry, folder):
+        to = os.readlink(entry.path) if entry.is_symlink() else ""
+        inside = to and not os.path.isabs(to) and os.path.normpath(os.path.join(os.path.relpath(
+            os.path.dirname(entry.path), src), to)).split(os.sep)[0] != ".."
+        os.symlink(to if inside or os.path.isabs(to) else os.path.abspath(entry.path), os.path.join(folder, entry.name))
+
+    def rewrite(entry, folder, change):
+        with open(entry.path, "rb") as fh:
+            text = fh.read().decode("utf-8", "surrogateescape")
+        path = os.path.join(folder, entry.name)
+        with open(path, "wb") as fh:
+            fh.write(change(text).encode("utf-8", "surrogateescape"))
+        shutil.copymode(entry.path, path)
+
+    def script(text):
+        for old in {src, real_src}:
+            text = text.replace(old, out)
+        return text
+
+    def moved(text):  # each quoted path of the checkout the copy holds: a folder, or a module without its .py
+        for old in sorted({str(top), real_top}, key=len, reverse=True):
+            text = re.sub(re.escape(old) + r"(?=[/'\"\n]|$)([^'\"\n]*)", lambda m: dest + m.group(1) if any(
+                os.path.lexists(dest + m.group(1) + x) for x in ("", ".py")) else m.group(0), text)
+        return text
+
+    def path_file(folder):
+        def change(text):
+            lines = []
+            for ln in text.splitlines():
+                if ln.strip() and not ln.startswith("#") and not re.match(r"import[ \t]", ln):
+                    p = os.path.realpath(os.path.join(folder, ln.strip()))
+                    mine = os.path.join(dest, os.path.relpath(p, real_top)) if _under(p, real_top) else ""
+                    ln = os.path.normpath(mine) if mine and os.path.lexists(mine) else p
+                else:
+                    ln = moved(ln)
+                lines.append(ln + "\n")
+            return "".join(lines)
+        return change
+
+    os.makedirs(os.path.join(out, "lib"))
+    for entry in os.scandir(src):
+        if entry.name not in ("bin", "lib"):
+            link(entry, out)
+    if os.path.isdir(os.path.join(src, "bin")):
+        os.mkdir(os.path.join(out, "bin"))
+        for entry in os.scandir(os.path.join(src, "bin")):
+            if entry.is_symlink() or not entry.is_file() or entry.stat().st_size > 256 * 1024:
+                link(entry, os.path.join(out, "bin"))
+            else:
+                rewrite(entry, os.path.join(out, "bin"), script)
+    for entry in os.scandir(os.path.join(src, "lib")):
+        site = os.path.join(entry.path, "site-packages")
+        if not os.path.isdir(site) or entry.is_symlink():
+            link(entry, os.path.join(out, "lib"))
+            continue
+        folder = os.path.join(out, "lib", entry.name)
+        os.makedirs(os.path.join(folder, "site-packages"))
+        for x in os.scandir(entry.path):
+            if x.name != "site-packages":
+                link(x, folder)
+        for x in os.scandir(site):
+            if x.name == "__pycache__":  # it may hold the bytecode of a hook that is rewritten here
+                continue
+            if x.name.endswith(".pth"):
+                rewrite(x, os.path.join(folder, "site-packages"), path_file(site))
+            elif re.fullmatch(r"_+editable_.*\.py", x.name):
+                rewrite(x, os.path.join(folder, "site-packages"), moved)
+            else:
+                link(x, os.path.join(folder, "site-packages"))
+    return True
+
+
+def _venv_settings(top, dest, venvs) -> dict:
+    """The variables that lead a run in the copy to its own environments (`venvs`, their folders in `dest`): PATH and
+    VIRTUAL_ENV where they name the checkout's, and `uv run` without its sync, which would write the copy's project
+    (at the base, its old lock too) into packages the environment links from the checkout."""
+    env = {"UV_NO_SYNC": "1"} if venvs else {}
+    for mine in venvs:
+        old = os.path.realpath(os.path.join(top, os.path.relpath(mine, dest)))
+        for key in ("PATH", "VIRTUAL_ENV"):
+            value = env.get(key, os.environ.get(key, ""))
+            now = os.pathsep.join(mine + os.path.realpath(p)[len(old):] if p and _under(os.path.realpath(p), old) else p
+                                  for p in value.split(os.pathsep))
+            if now != value:
+                env[key] = now
+    return env
+
+
+def _in_copy(top, dest, venvs, runner) -> dict:
+    """`runner` with the copy's environment in place of the checkout's, which detect names by its full path."""
+    def mine(word):
+        for v in venvs:
+            old = os.path.join(str(top), os.path.relpath(v, dest))
+            if str(word).startswith(old + os.sep):
+                return v + str(word)[len(old):]
+        return word
+    return {**runner, "exec": [mine(x) for x in runner.get("exec") or ()],
+            **({"python": mine(runner["python"])} if runner.get("python") else {})}
+
+
+def _local_builds(linked):
+    """The packages that these virtual environments (.venv, venv) hold as a build of a local folder, not editable: a
+    dist-info whose direct_url.json names it -> (the environment, the dist-info, the folder or file it names)."""
     for link in linked:
         if os.path.basename(link) not in (".venv", "venv"):
             continue
-        out += [p for p in _copy_mapped_packages(real_top, dest, link) if p not in out]
-        for pth in sorted(Path(link).glob("lib/python*/site-packages/*.pth")) + \
-                sorted(Path(link).glob("Lib/site-packages/*.pth")):
-            try:
-                lines = pth.read_text(errors="replace").splitlines()
-            except OSError:
-                continue
-            for ln in (x.strip() for x in lines):
-                if not ln or ln.startswith("#") or re.match(r"import[ \t]", ln):
-                    continue
-                p = os.path.realpath(os.path.join(os.path.dirname(pth), ln))
-                if p != real_top and not p.startswith(real_top + os.sep):
-                    continue
-                mine = os.path.join(dest, os.path.relpath(p, real_top))
-                if os.path.isdir(mine) and mine not in out:
-                    out.append(mine)
-    return out
-
-
-def _mapping(finder: Path) -> dict:
-    """The MAPPING (top-level name -> folder, or a module's path without .py) of a setuptools editable finder, read as
-    a literal; the finder's code never runs. {} when it holds none."""
-    try:
-        tree = ast.parse(finder.read_text(errors="replace"))
-    except (OSError, SyntaxError, ValueError):
-        return {}
-    for node in tree.body:
-        target = node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else \
-            node.target if isinstance(node, ast.AnnAssign) else None
-        if isinstance(target, ast.Name) and target.id == "MAPPING" and node.value is not None:
-            try:
-                value = ast.literal_eval(node.value)
-            except ValueError:
-                return {}
-            return {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, str)} \
-                if isinstance(value, dict) else {}
-    return {}
-
-
-def _copy_mapped_packages(real_top, dest, venv) -> list:
-    """setuptools installs a package whose folder has another name (package-dir) through an import hook, not a .pth
-    path: `__editable___<name>_finder.py`, whose MAPPING sends `pkg` to the checkout's `src/pkg_impl`, so the copy's
-    Python imports the checkout's code. For each mapped name inside the checkout, a folder beside the copy
-    (<copy>-paths, removed with it) gets a link of that name to the copy's own folder or module -> [that folder] to
-    put first on PYTHONPATH, where Python finds the name before the hook runs; [] when nothing is mapped."""
-    links = Path(str(dest) + "-paths")
-    made = False
-    for finder in sorted(Path(venv).glob("lib/python*/site-packages/__editable___*_finder.py")) + \
-            sorted(Path(venv).glob("Lib/site-packages/__editable___*_finder.py")):
-        for name, target in _mapping(finder).items():
-            p = os.path.realpath(target)
-            if "." in name or not p.startswith(real_top + os.sep):
-                continue
-            mine = os.path.join(str(dest), os.path.relpath(p, real_top))
-            src, at = (mine, links / name) if os.path.isdir(mine) else \
-                (mine + ".py", links / f"{name}.py") if os.path.isfile(mine + ".py") else \
-                (mine, links / os.path.basename(mine)) if mine.endswith(".py") and os.path.isfile(mine) else (None, None)
-            if src is None or os.path.lexists(at):
-                continue
-            links.mkdir(exist_ok=True)
-            os.symlink(src, at)
-            made = True
-    return [str(links)] if made else []
+        for info in sorted(Path(link).glob("lib/python*/site-packages/*.dist-info")) + \
+                sorted(Path(link).glob("Lib/site-packages/*.dist-info")):
+            origin = core.read_json(info / "direct_url.json", {}) or {}
+            url = str(origin.get("url") or "") if isinstance(origin, dict) else ""
+            if url.startswith("file://") and not (origin.get("dir_info") or {}).get("editable"):
+                yield link, info, os.path.realpath(urllib.parse.unquote(urllib.parse.urlparse(url).path))
 
 
 def _built_installs(top, dest, linked, listed) -> tuple:
@@ -4754,45 +5122,36 @@ def _built_installs(top, dest, linked, listed) -> tuple:
     real_top = os.path.realpath(top)
     have = set(listed)
     out, stuck = [], []
-    for link in linked:
-        if os.path.basename(link) not in (".venv", "venv"):
+    for link, info, src in _local_builds(linked):
+        if os.path.isfile(src):  # a wheel built into the checkout (dist/…whl): its sources are the project's
+            src = os.path.dirname(os.path.dirname(src))
+        if src != real_top and not src.startswith(real_top + os.sep):
             continue
-        for info in sorted(Path(link).glob("lib/python*/site-packages/*.dist-info")) + \
-                sorted(Path(link).glob("Lib/site-packages/*.dist-info")):
-            origin = core.read_json(info / "direct_url.json", {}) or {}
-            url = str(origin.get("url") or "") if isinstance(origin, dict) else ""
-            if not url.startswith("file://") or (origin.get("dir_info") or {}).get("editable"):
+        project = os.path.relpath(src, real_top).replace(os.sep, "/")
+        project = "" if project == "." else project + "/"
+        entries = {}  # top-level name -> its shortest installed module path
+        for line in _read(info / "RECORD").splitlines():
+            f = line.rsplit(",", 2)[0] if line.count(",") >= 2 else line
+            head = f.split("/", 1)[0]
+            if not f.endswith(".py") or f.startswith("../") or head.endswith((".dist-info", ".data")) or \
+                    "__pycache__" in f.split("/"):
                 continue
-            src = os.path.realpath(urllib.parse.unquote(urllib.parse.urlparse(url).path))
-            if os.path.isfile(src):  # a wheel built into the checkout (dist/…whl): its sources are the project's
-                src = os.path.dirname(os.path.dirname(src))
-            if src != real_top and not src.startswith(real_top + os.sep):
+            name = head[:-3] if head.endswith(".py") else head
+            if name not in entries or len(f) < len(entries[name]):
+                entries[name] = f
+        env = os.path.relpath(link, str(dest)).replace(os.sep, "/")
+        for name, f in sorted(entries.items()):
+            # the copy's file at <project><prefix><f>, the shallowest prefix
+            prefixes = sorted((h[len(project):-len(f)] for h in have
+                               if h.startswith(project) and (h[len(project):] == f or
+                                                             h[len(project):].endswith("/" + f))),
+                              key=lambda p: (p.count("/"), p))
+            if not prefixes:
+                stuck.append({"package": name, "environment": env})
                 continue
-            project = os.path.relpath(src, real_top).replace(os.sep, "/")
-            project = "" if project == "." else project + "/"
-            entries = {}  # top-level name -> its shortest installed module path
-            for line in _read(info / "RECORD").splitlines():
-                f = line.rsplit(",", 2)[0] if line.count(",") >= 2 else line
-                head = f.split("/", 1)[0]
-                if not f.endswith(".py") or f.startswith("../") or head.endswith((".dist-info", ".data")) or \
-                        "__pycache__" in f.split("/"):
-                    continue
-                name = head[:-3] if head.endswith(".py") else head
-                if name not in entries or len(f) < len(entries[name]):
-                    entries[name] = f
-            env = os.path.relpath(link, str(dest)).replace(os.sep, "/")
-            for name, f in sorted(entries.items()):
-                # the copy's file at <project><prefix><f>, the shallowest prefix
-                prefixes = sorted((h[len(project):-len(f)] for h in have
-                                   if h.startswith(project) and (h[len(project):] == f or
-                                                                 h[len(project):].endswith("/" + f))),
-                                  key=lambda p: (p.count("/"), p))
-                if not prefixes:
-                    stuck.append({"package": name, "environment": env})
-                    continue
-                mine = os.path.normpath(os.path.join(str(dest), project + prefixes[0]))
-                if mine not in out:
-                    out.append(mine)
+            mine = os.path.normpath(os.path.join(str(dest), project + prefixes[0]))
+            if mine not in out:
+                out.append(mine)
     return out, stuck
 
 
@@ -4817,6 +5176,11 @@ def _restore_base(top, base, dest, files) -> None:
                 fh.write(p.stdout)
         elif os.path.lexists(dst):
             os.remove(dst)
+            # git keeps no empty folder: one left here would still import, as a namespace package
+            folder = os.path.dirname(dst)
+            while folder.startswith(str(dest) + os.sep) and not os.listdir(folder):
+                os.rmdir(folder)
+                folder = os.path.dirname(folder)
     _clear_caches(dest)
 
 
@@ -4890,7 +5254,11 @@ def _no_runner(a, f) -> str:
 
 _IMPORTS_ADDED = "cannot be proven: imports a file the change adds"
 _IMPORT_STOPPED = "cannot be proven: stops at an import without the change"
-_SETUP_STOPPED = "cannot be proven: stops in its class or module setup without the change"
+_SETUP_STOPPED = "cannot be proven: fails in its setup or teardown without the change, not in its body"
+_CHILD_STOPPED = "cannot be proven: a process it starts stops at an import without the change"
+_HUNG_WITHOUT = "cannot be proven: it was still running when the run without the change reached its time limit"
+_CUT_SHORT = "cannot be proven: the run without the change reached its time limit before this test had a result"
+_SKIPPED_WITHOUT = "cannot be proven: its runner skips it, or expects its failure, without the change"
 # inconclusive outcomes, listed, never red
 _CHECKOUT_IMPORT = "cannot be proven: imported the checkout's "  # + the changed files it imported
 _NO_IMPORT_RECORD = "cannot be proven: no record of what the run imported"
@@ -4906,8 +5274,9 @@ _JS_KEPT = "cannot be proven: its module keeps its change: " + _JS_NOT_REBUILT
 # is now (_prove): + what it raised
 _NOT_ASSERTION = "cannot be proven: without the change it fails on "
 
-_NOT_PROVEN = ("skipped", "expected failure", _IMPORTS_ADDED, _IMPORT_STOPPED, _SETUP_STOPPED, _NO_IMPORT_RECORD,
-               _NOT_FROM_COPY, _JS_KEPT)
+_NOT_PROVEN = ("skipped", "expected failure", _IMPORTS_ADDED, _IMPORT_STOPPED, _SETUP_STOPPED, _SKIPPED_WITHOUT,
+               _CHILD_STOPPED, _HUNG_WITHOUT, _CUT_SHORT,
+               _NO_IMPORT_RECORD, _NOT_FROM_COPY, _JS_KEPT)
 
 
 def _not_proven(verdict: str) -> bool:
@@ -4924,11 +5293,12 @@ def _not_proven(verdict: str) -> bool:
 # Each process appends to its own record (<pid>.jsonl) as it goes: a path per line, {"read": <path>}, or
 # {"unrecorded": <command>}. The records
 # folder and the roots are written into this file, so a suite that clears its environment loses neither.
-_IMPORT_RECORDER = """import _thread, json, os, shlex, sys
+_IMPORT_RECORDER = """import _thread, json, os, shlex, sys, time
 
 _OUT = %(out)r
 _ROOTS = [r.lower() for r in %(roots)r]
 _HERE = %(here)r
+_BINS = %(bins)r  # the bin folders of the copy's own environments, whose Python starts this recorder without PYTHONPATH
 _seen, _read, _opened, _busy = set(), set(), set(), set()  # _read: the files read, resolved; _opened: their
 # spellings as opened; _busy: the threads inside the hook, so its own work raises no event
 _PY = ("python", "python3", "pythonw")
@@ -4947,8 +5317,18 @@ def _python(word):
     return base.rstrip("0123456789.") in _PY or os.path.realpath(word) == os.path.realpath(sys.executable)
 
 
+def _starts_recorder(word, env):
+    \"\"\"Whether the Python `word` names belongs to an environment that starts the recorder by itself.\"\"\"
+    if os.sep not in word:
+        path = (os.environ if env is None else env).get("PATH", "")
+        found = [os.path.join(d, word) for d in path.split(os.pathsep) if d]
+        word = next((p for p in found if os.access(p, os.X_OK)), "")
+    return bool(word) and os.path.realpath(os.path.dirname(os.path.abspath(word))) in _BINS
+
+
 def _skips(argv, env):
     \"\"\"Whether the Python command argv (with env, None: this process's) runs without the recorder.\"\"\"
+    own = _starts_recorder(argv[0], env)
     i = 1
     while i < len(argv):
         w = argv[i]
@@ -4960,9 +5340,11 @@ def _skips(argv, env):
         if w.startswith(("-W", "-X")):
             i += 2 if w in ("-W", "-X") else 1  # a separate value is the next word
             continue
-        if set(w[1:]) & set("IES"):
+        if set(w[1:]) & set("S" if own else "IES"):
             return True
         i += 1
+    if own:
+        return False
     path = (os.environ if env is None else env).get("PYTHONPATH", "")
     return _HERE not in [os.path.realpath(p) for p in os.fsdecode(path).split(os.pathsep) if p]
 
@@ -5109,12 +5491,37 @@ def _started(argv, found):
         _write({"unrecorded": " ".join(argv)[:300]})
 
 
+def _test_now():
+    \"\"\"The test this process runs now: pytest names it in its environment, unittest by the TestCase on the stack of
+    this thread, else of the main one.\"\"\"
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return os.environ["PYTEST_CURRENT_TEST"].rpartition(" (")[0]
+    frames = sys._current_frames()
+    for f in (frames.get(_thread.get_ident()), frames.get(_MAIN)):
+        while f is not None:
+            if f.f_code.co_name == "run" and f.f_code.co_filename.endswith(os.path.join("unittest", "case.py")):
+                return f.f_locals["self"].id()
+            f = f.f_back
+    return None
+
+
+_START, _MAIN = time.time(), _thread.get_ident()
+
+
 def _hook(event, args):
     me = _thread.get_ident()
     if me in _busy:
         return
     _busy.add(me)
     try:
+        if event in ("subprocess.Popen", "os.exec", "os.posix_spawn", "os.spawn", "os.system"):
+            now = _test_now()
+            if now:
+                _write({"spawn": now, "at": time.time()})
+        if event == "sys.excepthook" and isinstance(args[2], (ImportError, FileNotFoundError)):
+            # the process ends on it: the module it could not import, and the test that started the process
+            _write({"died": f"{type(args[2]).__name__}: {args[2]}", "module": getattr(args[2], "name", None) or "",
+                    "at": _START, "test": (os.environ.get("PYTEST_CURRENT_TEST") or "").rpartition(" (")[0]})
         if event == "exec":
             f = getattr(args[0], "co_filename", None)
             if isinstance(f, str) and f not in _seen and os.path.isabs(f):
@@ -5162,7 +5569,8 @@ def _hook(event, args):
         _busy.discard(me)
 
 
-if _OUT:
+if _OUT and getattr(sys, "_devkit_recorder", "") != _OUT:  # once, however many ways it started
+    sys._devkit_recorder = _OUT
     _write(None)
     sys.addaudithook(_hook)
 
@@ -5178,19 +5586,27 @@ def _project_sitecustomize():
             break
 
 
-_project_sitecustomize()
+if __name__ == "sitecustomize":  # started from an environment's .pth, the project's own still runs by itself
+    _project_sitecustomize()
 """
 
 
-def _import_recorder(dest, top, name="imports") -> tuple:
+def _import_recorder(dest, top, name="imports", venvs=()) -> tuple:
     """A folder with the recorder (_IMPORT_RECORDER) beside the copy, <dest>-<name> -> (folder for PYTHONPATH, records
-    folder, environment for the run)."""
+    folder, environment for the run). The copy's own environments (`venvs`) start it too, from a .pth file, so a child
+    that runs their Python without PYTHONPATH (an environment of its own, -I or -E) leaves its record."""
     folder = Path(f"{dest}-{name}")
     records = folder / "records"
     records.mkdir(parents=True, exist_ok=True)
     roots = [os.path.realpath(top), os.path.realpath(dest)]
     (folder / "sitecustomize.py").write_text(_IMPORT_RECORDER % {"out": str(records), "roots": roots,
-                                                                 "here": os.path.realpath(folder)})
+                                                                 "here": os.path.realpath(folder),
+                                                                 "bins": [os.path.realpath(os.path.join(v, "bin"))
+                                                                          for v in venvs]})
+    start = f"import sys; exec(open({str(folder / 'sitecustomize.py')!r}).read(), {{'__name__': 'devkit_recorder'}})\n"
+    for v in venvs:
+        for site in glob.glob(glob.escape(str(v)) + "/lib/python*/site-packages"):
+            Path(site, "00_devkit_recorder.pth").write_text(start)
     return str(folder), str(records), {}
 
 
@@ -5198,21 +5614,12 @@ def _checkout_builds(linked, real_top) -> set:
     """The top-level names a linked virtual environment holds as a built copy of the checkout's own package (a
     dist-info whose direct_url.json names a folder of the checkout, not editable)."""
     names = set()
-    for link in linked:
-        if os.path.basename(link) not in (".venv", "venv"):
-            continue
-        for info in sorted(Path(link).glob("lib/python*/site-packages/*.dist-info")) + \
-                sorted(Path(link).glob("Lib/site-packages/*.dist-info")):
-            origin = core.read_json(info / "direct_url.json", {}) or {}
-            url = str(origin.get("url") or "") if isinstance(origin, dict) else ""
-            if not url.startswith("file://") or (origin.get("dir_info") or {}).get("editable"):
-                continue
-            src = os.path.realpath(urllib.parse.unquote(urllib.parse.urlparse(url).path))
-            if src == real_top or src.startswith(real_top + os.sep) or real_top.startswith(src + os.sep):
-                for line in _read(info / "RECORD").splitlines():
-                    head = line.split(",", 1)[0].split("/", 1)[0]
-                    if head.endswith(".py") or "/" in line.split(",", 1)[0]:
-                        names.add(head[:-3] if head.endswith(".py") else head)
+    for link, info, src in _local_builds(linked):
+        if src == real_top or src.startswith(real_top + os.sep) or real_top.startswith(src + os.sep):
+            for line in _read(info / "RECORD").splitlines():
+                head = line.split(",", 1)[0].split("/", 1)[0]
+                if head.endswith(".py") or "/" in line.split(",", 1)[0]:
+                    names.add(head[:-3] if head.endswith(".py") else head)
     return names
 
 
@@ -5255,13 +5662,48 @@ def _file_ids(paths) -> dict:
     return out
 
 
-def _import_evidence(records, top, dest, changed, linked) -> dict:
+def _dead_children(records, dest, undone) -> dict:
+    """The tests whose child process ended because it could not import a module the run undid -> {test: its error}. A
+    process that ends on an import error records it, with the time it started; the test is the one its environment
+    names (pytest), else the last one that had started a process by then."""
+    spawned, died = [], []
+    for rec in Path(records).glob("*.jsonl"):
+        for line in _read(rec).splitlines():
+            with contextlib.suppress(ValueError):
+                item = core.load_json(line)
+                if isinstance(item, dict) and isinstance(item.get("at"), (int, float)):
+                    (died if "died" in item else spawned).append(item)
+    spawned.sort(key=lambda x: x["at"])
+    out = {}
+    for x in died:
+        module = "/" + str(x.get("module") or "").replace(".", "/")
+        if not (_names_added(x["died"], dest, undone) or module != "/" and any(
+                (("/" + f[:-3]).removesuffix("/__init__") + "/").find(module + "/") >= 0 for f in undone if f.endswith(".py"))):
+            continue
+        test = x.get("test") or next((s["spawn"] for s in reversed(spawned) if s["at"] <= x["at"]), "")
+        if test:
+            out.setdefault(test, x["died"])
+    return out
+
+
+def _same_test(told, id_) -> bool:
+    """Whether a name a test process or its runner gave is the test `id_`. pytest's starts at its rootdir, the id at
+    the folder it ran in, so one path may hold more folders than the other."""
+    if told == id_:
+        return True
+    (a, sep, rest), (b, _, other) = told.partition("::"), id_.partition("::")
+    return bool(sep) and rest == other and ("/" + a).endswith("/" + b) or bool(sep) and rest == other and \
+        ("/" + b).endswith("/" + a)
+
+
+def _import_evidence(records, top, dest, changed, linked, config=()) -> dict:
     """Where the run without the change imported the changed Python files from -> {from_copy, from_checkout,
     recorded, unrecorded}: from_copy, the files imported from the copy (the change undone), and the changed data files
     it read there; from_checkout, those
     imported from the checkout, where the change stays, or from a built copy of the checkout's package in its
     environment; recorded, how many processes left a record; unrecorded, the Python processes the run started that
-    skipped the recorder. Files are compared by identity, not by how their path is spelled."""
+    skipped the recorder. Files are compared by identity, not by how their path is spelled. `config`: the names of the
+    files the runner itself reads as its configuration, whose reading says nothing about the tests."""
     seen, read, recorded, unrecorded = set(), set(), 0, []
     for rec in sorted(Path(records).glob("*.jsonl")):
         recorded += 1
@@ -5296,7 +5738,7 @@ def _import_evidence(records, top, dest, changed, linked) -> dict:
             from_copy.append(f)
     # a changed data file the run read from the copy is evidence too: the run saw it without the change
     data = _file_ids(read)
-    for f in (x for x in changed if not x.endswith(".py")):
+    for f in (x for x in changed if not x.endswith(".py") and x.rpartition("/")[2] not in config):
         with contextlib.suppress(OSError):
             st = os.stat(os.path.join(real_dest, f))
             if (st.st_dev, st.st_ino) in data:
@@ -5321,6 +5763,13 @@ def _stopped_at_import(message: str) -> bool:
     failure whose message only mentions one ("RuntimeError: Failed to load the settings") reached the code it tests."""
     msg = ui.ANSI_RE.sub("", message or "").strip()
     return bool(msg) and not _ASSERTION_FAILED.match(msg) and bool(_IMPORT_STOP.match(msg))
+
+
+def _names_added(message, dest, added) -> bool:
+    """The test stopped at a Python file of the copy that the change adds and the run undid: an import hook of an
+    editable install opens the module it maps, and says that there is no such file."""
+    return "FileNotFoundError" in (message or "") and any(
+        os.path.join(d, f) in message for f in added if f.endswith(".py") for d in {str(dest), os.path.realpath(dest)})
 
 
 def _cover(res, f, id_):
@@ -5543,6 +5992,159 @@ def _sweep(parent, prefix, owner_name, now=None) -> list:
     return gone
 
 
+def _place(res, members) -> list:
+    """The results of a run beside the test file and selection each answers to -> [((file, test id), result)]."""
+    hits = []
+    for c in res["cases"]:
+        for f, units, ids in members:
+            if _member(c, f, units, ids):
+                hits.append(((f, c["id"]), c))
+                break
+    return hits
+
+
+def _run_without(top, base, dest, groups, found, change, env, *, limit, slowest, linked, venvs, listed,
+                 isolated) -> SimpleNamespace:
+    """The proof's second half, in the copy `dest`: undo the change, run the same tests, and run once more those whose
+    failure may come from the test support that was undone.
+    -> without: each test's result there; limit: the seconds a run got; evidence and by_file: what the tests imported
+    (by_file: a test file's own, when the run's was incomplete); dead: _dead_children; rerun and again_now: the tests
+    run once more with the support as it is now, and whether they failed on an assertion there; imports_attested."""
+    undo, support, imports_attested = change.undo, change.support, True
+    without, by_file, again_now = {}, {}, {}
+    for f, text in change.inner.items():  # before _restore_base, which clears the copy's bytecode caches
+        Path(dest, f).write_bytes(text.encode("utf-8", "surrogateescape"))
+    _restore_base(top, base, dest, undo)
+    recorder, records, recorder_env = _import_recorder(dest, top, venvs=venvs)
+    bare = dict(env, **recorder_env, PYTHONPATH=os.pathsep.join(
+        [p for p in [env.get("PYTHONPATH") or os.environ.get("PYTHONPATH"), recorder] if p]))
+    # a run that takes ten times as long without the change hangs: a loop that no longer ends, a wait for nothing
+    limit = min(limit, max(60, 10 * slowest))
+    for r, sel, members in groups.values():
+        res = run_tests(dest, r, files=sel["files"], ids=sel["ids"], env=bare, own_temp=True, timeout=limit,
+                        **({"isolated_imports": True} if isolated else {}))
+        imports_attested = imports_attested and res.get("imports_attested") is True
+        for key, c in _place(res, members):
+            without[key] = (c["status"], c["message"], "load" if c.get("load_failed") else c.get("stopped", ""),
+                            c.get("failure") or "an error its runner did not name")
+        # a test with no result of its own: only a failure that stopped it before it ran says what happened
+        # to it; else it did not run, as far as anyone can tell
+        for f, units, ids in members:
+            for key in [k for k in found if k[0] == f and k not in without]:
+                if res["timed_out"]:
+                    hung = _same_test(res["hung"], key[1])
+                    without[key] = ("timed out" if hung else "stopped", f"stopped after {_fmt(limit)}"
+                                    + ("" if hung else f"; still running: {res['hung'] or 'its runner names no test'}"),
+                                    "", "")
+                    continue
+                cover = _cover(res, f, key[1])
+                without[key] = ("failed", _tail_line(cover[1]), cover[0], "") if cover else \
+                    ("not run", "", "", "")
+    by_pytest = any(r["name"] == "pytest" for r, _, _ in groups.values())
+    config = [n for n, _ in _PYTEST_CONFIGS] if by_pytest else []
+    evidence = _import_evidence(records, top, dest, undo, linked, config)
+    dead = _dead_children(records, dest, undo)
+    seen = set(_import_evidence(records, top, dest, sorted(support), linked)["from_copy"]) if support else set()
+    # a Python child that skipped the recorder leaves the run's record incomplete: run each test file again
+    # with a record of its own, so only the files that start such a child lose their proof. Only a Python
+    # test file outside --isolated-imports has its verdict read from a record: no other file runs again.
+    each = [(r, f, ids) for r, _, ms in groups.values() for f, _, ids in ms]
+    if evidence["unrecorded"] and len(each) > 1:
+        for n, (r, f, ids) in enumerate(each):
+            if _lang(f) != "py" or isolated:
+                continue
+            recorder, records, recorder_env = _import_recorder(dest, top, f"imports-{n}", venvs)
+            one = dict(bare, **recorder_env, PYTHONPATH=os.pathsep.join(
+                [p for p in [env.get("PYTHONPATH") or os.environ.get("PYTHONPATH"), recorder] if p]))
+            again = run_tests(dest, r, files=[] if ids else [f], ids=list(ids or []), env=one, own_temp=True,
+                              timeout=limit)
+            by_file[f] = _import_evidence(records, top, dest, undo, linked, config)
+            if not any(not c.get("load_failed") for c in again["cases"]):
+                # the file did not load this time (the first run left state that stops it): its record says
+                # nothing about what its tests import
+                by_file[f]["recorded"] = 0
+    rerun = {key for key, (st, msg, stop, failure) in without.items()
+             if st == "failed" and failure != "assertion" and stop not in ("load", "setup") and
+             not _stopped_at_import(msg) and (key[0] in support or change.reaches.get(key[0]) or
+                                              _lang(key[0]) == "py" and seen - {key[0]})}
+    # a fresh copy, as the first runs had: what a run left in this one (a folder its test stopped before
+    # removing) would fail the rerun for a reason that is no part of the change. It sits where this one was,
+    # so the PYTHONPATH folders lead into it as they did. A copy that cannot
+    # be removed gives no rerun: its tests stay unproven
+    if rerun and _remove_tree(dest):
+        os.makedirs(dest)
+        _copy_worktree(top, dest, listed)
+        _carry_git(top, dest)
+        _restore_base(top, base, dest, [f for f in undo if f not in support])
+        for r, sel, members in groups.values():
+            mine = [m for m in members if any(k[0] == m[0] for k in rerun)]
+            if not mine:
+                continue
+            res = run_tests(dest, r, files=[f for f, _, ids in mine if not ids],
+                            ids=[i for _, _, ids in mine for i in ids or ()], env=env, own_temp=True, timeout=limit,
+                            **({"isolated_imports": True} if isolated else {}))
+            # only an assertion failure proves, as in the run without the change: an error there may come from
+            # what an earlier run left outside the copy (a folder in the home folder or beside the copy)
+            for key, c in _place(res, mine):
+                if key in rerun:
+                    again_now[key] = again_now.get(key, False) or c["status"] == "failed" and \
+                        c.get("failure") == "assertion" and not c.get("load_failed") and \
+                        not _stopped_at_import(c["message"])
+    return SimpleNamespace(without=without, limit=limit, evidence=evidence, by_file=by_file, dead=dead, rerun=rerun,
+                           again_now=again_now, imports_attested=imports_attested)
+
+
+def _proof_rows(found, ran, change, runs, dest, isolated) -> list:
+    """What each test proves, from its runs with the change (`found`) and without it (`ran`, _run_without)."""
+    rows = []
+    py_undo = any(f.endswith(".py") for f in change.undo)
+    for key, rec in sorted(found.items()):
+        st, msg, stop, failure = ran.without.get(key, ("not run", "", "", ""))
+        p = rec["passes"]
+        # Neither a skipped assertion nor an expected failure is a passing run of the changed behavior.
+        inconclusive = rec.get("skips", 0) + rec.get("expected_failures", 0) == runs
+        # A test proves the change only by its own failure: one that stopped it before it ran (its module did not
+        # load, its class setup failed) says nothing about its assertions.
+        lang = _lang(rec["file"])
+        py = lang == "py" and not isolated
+        stayed = ran.evidence["py"] if py else ran.evidence["js"] if lang == "js" else []
+        mine = ran.by_file.get(rec["file"], ran.evidence)
+        verdict = (("expected failure" if rec.get("expected_failures") else "skipped") if inconclusive else
+                   "flaky" if 0 < p < runs else
+                   "fails with the change" if p == 0 else
+                   _HUNG_WITHOUT if st == "timed out" else _CUT_SHORT if st == "stopped" else
+                   # its module ran as it is now, its change outside the helpers' bodies (anywhere outside the tests of
+                   # a JavaScript or TypeScript one) in place: a pass says nothing about the change, as only the
+                   # production change was undone
+                   (_JS_KEPT if lang == "js" else _HELPERS_KEPT + change.kept[rec["file"]])
+                   if rec["file"] in change.kept and st == "passed" else
+                   # the run without the change ran the checkout's changed code: its result says nothing
+                   _CHECKOUT_IMPORT + ", ".join(stayed) if stayed else
+                   _NO_IMPORT_RECORD if py and py_undo and (not mine["recorded"] or mine["unrecorded"]) else
+                   _IMPORTS_ADDED if st == "failed" and (
+                       _names_added(msg, dest, change.added) or rec["file"] in change.needs_added and
+                       (stop == "load" or _IMPORT_FAILED.search(msg))) else
+                   _IMPORT_STOPPED if st == "failed" and (stop == "load" or _stopped_at_import(msg)) else
+                   _SETUP_STOPPED if st == "failed" and stop == "setup" else
+                   _CHILD_STOPPED if st == "failed" and any(_same_test(t, rec["id"]) for t in ran.dead) else
+                   # a failure proves the change only when the changed code it ran came from the copy
+                   _NOT_FROM_COPY if st == "failed" and py and py_undo and not mine["from_copy"] else
+                   # a test that reached the support the run undid proves the change by an assertion failure, or by
+                   # failing once more on an assertion with that support as it is now: anything else it raises (a name
+                   # or member only the support's edit gives) says nothing about what it asserts
+                   f"{_NOT_ASSERTION}{failure}, not on an assertion"
+                   if key in ran.rerun and not ran.again_now.get(key) else
+                   "proves the change" if st == "failed" else
+                   "does not test the change" if st == "passed" else
+                   _SKIPPED_WITHOUT if st in ("skipped", "expected_failure") else "did not run without the change")
+        rows.append({"id": rec["id"], "file": rec["file"], "with_change": f"{p}/{runs}", "without_change": st,
+                     "verdict": verdict, "message": next(why for t, why in ran.dead.items() if _same_test(t, rec["id"]))
+                     if verdict == _CHILD_STOPPED else msg if st in ("failed", "timed out", "stopped") else rec["message"],
+                     # no record of a JavaScript run's imports: only the workspace links were checked
+                     **({"imports_checked": "workspace links only"} if lang == "js" else {})})
+    return rows
+
+
 def _prove(a, top, runners) -> int:
     base, label = base_ref(top, a.since)
     if not base:
@@ -5550,6 +6152,15 @@ def _prove(a, top, runners) -> int:
     changed = changed_files(top, a.since)
     repo = _Repo(top)
     prod = [f for f in changed if not repo.is_test(f)]
+    only = []  # --only: the changed files to undo, every other change stays
+    for x in a.only or ():
+        rel = os.path.relpath(os.path.abspath(x), top).replace("\\", "/")
+        hits = [f for f in changed if _under(f, rel) and not (repo.is_test(f) and repo.runnable(f))]
+        if not hits:
+            return _refuse(f"--only {x}: no changed file since {label} that a proof can undo",
+                           "name the production files, helpers or fixtures of the change (git diff --name-only); the "
+                           "tests to prove go before --only: dev test prove <tests> --only <files>")
+        only += [f for f in hits if f not in only]
     every = repo.runners()  # a script is a test by the runners found here, whatever --runner leaves out
     scripts = {f for f in changed if f in repo.ex and not repo.runnable(f) and _node_script(repo, every, f)}
     skipped = []  # (file, why): files named that are no test, and tests no runner here can run
@@ -5582,6 +6193,9 @@ def _prove(a, top, runners) -> int:
             kept[f] = restored["first"]
         else:
             inner[f] = restored["text"]
+    if only:  # the change under proof is these files: the rest stays, the tests' own helpers too
+        prod, helpers = [f for f in prod if f in only], [f for f in helpers if f in only]
+        inner, kept = {}, {}
     if not prod and not helpers and not inner and not kept:
         return _refuse(f"no production change to prove against: only test modules changed since {label}",
                        "prove checks that each new test fails without your change (code outside the tests, a test "
@@ -5634,11 +6248,12 @@ def _prove(a, top, runners) -> int:
     for r, f, units, ids in plan:
         # pytest stops the whole session at a module it cannot import (one that imports a file the change adds): the
         # other tests of the run still run
-        g = groups.setdefault(id(r), (dict(r, exec=list(r["exec"]) + ["--continue-on-collection-errors"])
+        g = groups.setdefault(id(r), (dict(r, exec=list(r["exec"]) + ["--continue-on-collection-errors", "-vvv"])
                                       if r["name"] == "pytest" else r, {"files": [], "ids": []}, []))
         (g[1]["ids"].extend(ids) if ids else g[1]["files"].append(f))
         g[2].append((f, units, ids))
     runs = max(1, int(a.runs))
+    limit, slowest = a.timeout * 60, 0.0  # seconds one run may take; the longest run with the change
     parent = _tmp_parent()
     parent.mkdir(parents=True, exist_ok=True)
     swept = sweep_prove_copies(parent)
@@ -5647,44 +6262,38 @@ def _prove(a, top, runners) -> int:
                      f"({', '.join(swept[:3])}{' …' if len(swept) > 3 else ''})"), file=sys.stderr)
     dest = tempfile.mkdtemp(prefix=f"{PROVE_COPY}{os.getpid()}-", dir=str(parent))
     env = {"PYTHONDONTWRITEBYTECODE": "1"}
-    found, problem, gitless, built_stuck = {}, None, "", []
-    rerun, again_now = set(), {}  # tests run once more with the support as it is now, and whether they failed there
-    evidence = {"from_copy": [], "from_checkout": [], "recorded": 0, "unrecorded": [], "py": [], "js": []}
+    found, problem, gitless, built_stuck, ran = {}, None, "", [], None  # ran: _run_without
+    change = SimpleNamespace(undo=undo, added=added, needs_added=needs_added, support=support, reaches=reaches,
+                             inner=inner, kept=kept)
     # Ordinary proof execution is unchanged, but its import environment is not attested for lesson suppression.
     listed = _copy_files(top)  # one list: what the copy holds is what the evidence names, on both sides
     proof_hashes = _proof_snapshot(top, listed) if isolated else {}
     imports_attested = isolated
 
-    def place(res, members):
-        hits = []
-        for c in res["cases"]:
-            for f, units, ids in members:
-                if _member(c, f, units, ids):
-                    hits.append(((f, c["id"]), c))
-                    break
-        return hits
-
     try:
         linked = _copy_worktree(top, dest, listed)
-        own = _copy_source_paths(top, dest, linked)
-        built, built_stuck = _built_installs(top, dest, linked, listed)
-        own += [p for p in built if p not in own]
+        venvs = [x for x in linked if not os.path.islink(x)]  # the environments of the copy's own
+        if not isolated:
+            env.update(_venv_settings(top, dest, venvs))
+            groups = {k: (_in_copy(top, dest, venvs, r), sel, members) for k, (r, sel, members) in groups.items()}
+        own, built_stuck = _built_installs(top, dest, linked, listed)
         if _proof_snapshot(dest, listed) != proof_hashes:
             proof_hashes = {}  # concurrent edits cannot attest to a different snapshot
-        if own:  # the copy's src before the editable install's path to the checkout's src
+        if own:  # the copy's sources before the build of them the environment holds
             env["PYTHONPATH"] = os.pathsep.join(own + [p for p in [os.environ.get("PYTHONPATH")] if p])
         gitless = _carry_git(top, dest)
         answered, first = set(), {}  # selected names some case answered to; each runner's first result
         for n in range(runs):
             for r, sel, members in groups.values():
-                res = run_tests(dest, r, files=sel["files"], ids=sel["ids"], env=env, own_temp=True,
+                res = run_tests(dest, r, files=sel["files"], ids=sel["ids"], env=env, own_temp=True, timeout=limit,
                                 **({"isolated_imports": True} if isolated else {}))
                 imports_attested = imports_attested and res.get("imports_attested") is True
-                if res["zero"]:
+                if res["zero"] or res["timed_out"]:
                     problem = res
                     break
+                slowest = max(slowest, res["secs"])
                 first.setdefault(id(r), res)
-                for key, c in place(res, members):
+                for key, c in _place(res, members):
                     rec = found.setdefault(key, {"file": key[0], "id": key[1], "name": c.get("name", ""),
                                                  "passes": 0, "skips": 0, "expected_failures": 0, "message": ""})
                     rec["passes"] += c["status"] == "passed"
@@ -5703,145 +6312,57 @@ def _prove(a, top, runners) -> int:
                     cover = _cover(res, f, _id(i))
                     found.setdefault((f, _id(i)), {"file": f, "id": _id(i), "passes": 0,
                                                    "message": cover[1] if cover else "did not run"})
-        without, by_file = {}, {}  # by_file: a test file's own import evidence, when the run's was incomplete
+                if not ids and res and not any(k[0] == f for k in found):  # no result is this file's: say so
+                    cover = _cover(res, f, f) or ("", res["failures"][0]["message"] if res["crash"] else "did not run")
+                    found[(f, f)] = {"file": f, "id": f, "passes": 0, "message": cover[1],
+                                     "skips": runs if res.get("unattributed_skips") else 0}
         if not problem:
-            for f, text in inner.items():  # before _restore_base, which clears the copy's bytecode caches
-                Path(dest, f).write_bytes(text.encode("utf-8", "surrogateescape"))
-            _restore_base(top, base, dest, undo)
-            recorder, records, recorder_env = _import_recorder(dest, top)
-            bare = dict(env, **recorder_env, PYTHONPATH=os.pathsep.join(
-                [p for p in [env.get("PYTHONPATH") or os.environ.get("PYTHONPATH"), recorder] if p]))
-            for r, sel, members in groups.values():
-                res = run_tests(dest, r, files=sel["files"], ids=sel["ids"], env=bare, own_temp=True,
-                                **({"isolated_imports": True} if isolated else {}))
-                imports_attested = imports_attested and res.get("imports_attested") is True
-                for key, c in place(res, members):
-                    without[key] = (c["status"], c["message"], "load" if c.get("load_failed") else "",
-                                    c.get("failure") or "an error its runner did not name")
-                # a test with no result of its own: only a failure that stopped it before it ran says what happened
-                # to it; else it did not run, as far as anyone can tell
-                for f, units, ids in members:
-                    for key in [k for k in found if k[0] == f and k not in without]:
-                        cover = _cover(res, f, key[1])
-                        without[key] = ("failed", _tail_line(cover[1]), cover[0], "") if cover else \
-                            ("not run", "", "", "")
-            evidence = _import_evidence(records, top, dest, undo, linked)
-            seen = set(_import_evidence(records, top, dest, sorted(support), linked)["from_copy"]) if support else set()
-            # a Python child that skipped the recorder leaves the run's record incomplete: run each test file again
-            # with a record of its own, so only the files that start such a child lose their proof. Only a Python
-            # test file outside --isolated-imports has its verdict read from a record: no other file runs again.
-            each = [(r, f, ids) for r, _, ms in groups.values() for f, _, ids in ms]
-            if evidence["unrecorded"] and len(each) > 1:
-                for n, (r, f, ids) in enumerate(each):
-                    if _lang(f) != "py" or isolated:
-                        continue
-                    recorder, records, recorder_env = _import_recorder(dest, top, f"imports-{n}")
-                    one = dict(bare, **recorder_env, PYTHONPATH=os.pathsep.join(
-                        [p for p in [env.get("PYTHONPATH") or os.environ.get("PYTHONPATH"), recorder] if p]))
-                    again = run_tests(dest, r, files=[] if ids else [f], ids=list(ids or []), env=one, own_temp=True)
-                    by_file[f] = _import_evidence(records, top, dest, undo, linked)
-                    if not any(not c.get("load_failed") for c in again["cases"]):
-                        # the file did not load this time (the first run left state that stops it): its record says
-                        # nothing about what its tests import
-                        by_file[f]["recorded"] = 0
-            rerun = {key for key, (st, msg, stop, failure) in without.items()
-                     if st == "failed" and failure != "assertion" and stop not in ("load", "setup") and
-                     not _stopped_at_import(msg) and (key[0] in support or reaches.get(key[0]) or
-                                                      _lang(key[0]) == "py" and seen - {key[0]})}
-            # a fresh copy, as the first runs had: what a run left in this one (a folder its test stopped before
-            # removing) would fail the rerun for a reason that is no part of the change. It sits where this one was,
-            # so the PYTHONPATH folders and the package links beside it lead into it as they did. A copy that cannot
-            # be removed gives no rerun: its tests stay unproven
-            if rerun and _remove_tree(dest):
-                os.makedirs(dest)
-                _copy_worktree(top, dest, listed)
-                _carry_git(top, dest)
-                _restore_base(top, base, dest, [f for f in undo if f not in support])
-                for r, sel, members in groups.values():
-                    mine = [m for m in members if any(k[0] == m[0] for k in rerun)]
-                    if not mine:
-                        continue
-                    res = run_tests(dest, r, files=[f for f, _, ids in mine if not ids],
-                                    ids=[i for _, _, ids in mine for i in ids or ()], env=env, own_temp=True,
-                                    **({"isolated_imports": True} if isolated else {}))
-                    # only an assertion failure proves, as in the run without the change: an error there may come from
-                    # what an earlier run left outside the copy (a folder in the home folder or beside the copy)
-                    for key, c in place(res, mine):
-                        if key in rerun:
-                            again_now[key] = again_now.get(key, False) or c["status"] == "failed" and \
-                                c.get("failure") == "assertion" and not c.get("load_failed") and \
-                                not _stopped_at_import(c["message"])
+            ran = _run_without(top, base, dest, groups, found, change, env, limit=limit, slowest=slowest,
+                               linked=linked, venvs=venvs, listed=listed, isolated=isolated)
     finally:
         _remove_tree(dest)
-        shutil.rmtree(dest + "-paths", ignore_errors=True)  # the links _copy_mapped_packages made, if any
         for folder in glob.glob(glob.escape(dest) + "-imports*"):  # the import recorders and their records
             shutil.rmtree(folder, ignore_errors=True)
+    if problem and problem["timed_out"]:
+        return _refuse(f"the run with the change did not end within {_fmt(limit)} and was stopped · still running: "
+                       f"{problem['hung'] or 'one of ' + ', '.join(tests[:5])}",
+                       "fix the test that hangs, or give each run more time: --timeout <minutes>", code=1)
     if problem:
         return _zero_problem(problem, tests)
-    rows = []
-    py_undo = any(f.endswith(".py") for f in undo)
-    for key, rec in sorted(found.items()):
-        st, msg, stop, failure = without.get(key, ("not run", "", "", ""))
-        p = rec["passes"]
-        # Neither a skipped assertion nor an expected failure is a passing run of the changed behavior.
-        inconclusive = rec.get("skips", 0) + rec.get("expected_failures", 0) == runs
-        # A test proves the change only by its own failure: one that stopped it before it ran (its module did not
-        # load, its class setup failed) says nothing about its assertions.
-        lang = _lang(rec["file"])
-        py = lang == "py" and not isolated
-        stayed = evidence["py"] if py else evidence["js"] if lang == "js" else []
-        mine = by_file.get(rec["file"], evidence)
-        verdict = (("expected failure" if rec.get("expected_failures") else "skipped") if inconclusive else
-                   "flaky" if 0 < p < runs else
-                   "fails with the change" if p == 0 else
-                   # its module ran as it is now, its change outside the helpers' bodies (anywhere outside the tests of
-                   # a JavaScript or TypeScript one) in place: a pass says nothing about the change, as only the
-                   # production change was undone
-                   (_JS_KEPT if lang == "js" else _HELPERS_KEPT + kept[rec["file"]])
-                   if rec["file"] in kept and st == "passed" else
-                   # the run without the change ran the checkout's changed code: its result says nothing
-                   _CHECKOUT_IMPORT + ", ".join(stayed) if stayed else
-                   _NO_IMPORT_RECORD if py and py_undo and (not mine["recorded"] or mine["unrecorded"]) else
-                   _IMPORTS_ADDED if st == "failed" and rec["file"] in needs_added and (
-                       stop == "load" or _IMPORT_FAILED.search(msg)) else
-                   _IMPORT_STOPPED if st == "failed" and (stop == "load" or _stopped_at_import(msg)) else
-                   _SETUP_STOPPED if st == "failed" and stop == "setup" else
-                   # a failure proves the change only when the changed code it ran came from the copy
-                   _NOT_FROM_COPY if st == "failed" and py and py_undo and not mine["from_copy"] else
-                   # a test that reached the support the run undid proves the change by an assertion failure, or by
-                   # failing once more on an assertion with that support as it is now: anything else it raises (a name
-                   # or member only the support's edit gives) says nothing about what it asserts
-                   f"{_NOT_ASSERTION}{failure}, not on an assertion" if key in rerun and not again_now.get(key) else
-                   "proves the change" if st == "failed" else
-                   "does not test the change" if st == "passed" else "did not run without the change")
-        rows.append({"id": rec["id"], "file": rec["file"], "with_change": f"{p}/{runs}", "without_change": st,
-                     "verdict": verdict, "message": msg if st == "failed" else rec["message"],
-                     # no record of a JavaScript run's imports: only the workspace links were checked
-                     **({"imports_checked": "workspace links only"} if lang == "js" else {})})
+    rows = _proof_rows(found, ran, change, runs, dest, isolated)
     # 0: every test that ran proves the change; 1: one does not; 2: none could be proven (skipped, or it imports a
     # file the change adds)
     red = [x for x in rows if not _not_proven(x["verdict"]) and x["verdict"] != "proves the change"]
     rc = 1 if red or not rows else 0 if any(x["verdict"] == "proves the change" for x in rows) else 2
     prevention_eligible = bool(_record_prevention_proofs(top, rows, proof_hashes, base,
-                                                        imports_attested=imports_attested))
+                                                        imports_attested=imports_attested and ran.imports_attested))
     if a.json:
         print(json.dumps({**({"prevention_eligible": prevention_eligible} if isolated else {}),
-                          "base": label, "production": prod, "helpers": helpers,
+                          "base": label, "production": prod, "helpers": helpers, **({"only": only} if only else {}),
                           **({"test_module_helpers": sorted(inner)} if inner else {}),
                           **({"test_module_helpers_kept": sorted(kept)} if kept else {}),
                           "git": f"none: {gitless}" if gitless else "carried", "runs": runs, "tests": rows,
-                          "imports": {k: evidence[k] for k in ("from_copy", "from_checkout")},
-                          **({"unrecorded": evidence["unrecorded"]} if evidence["unrecorded"] else {}),
+                          "imports": {k: ran.evidence[k] for k in ("from_copy", "from_checkout")},
+                          **({"unrecorded": ran.evidence["unrecorded"]} if ran.evidence["unrecorded"] else {}),
                           **({"built_installs": built_stuck} if built_stuck else {}),
                           "skipped": [{"file": f, "why": why} for f, why in skipped],
                           **({"outside_lane": outside} if outside else {}),
                           **({"no_changed_tests": unreached} if unreached else {}), "exit": rc}, indent=1))
         return rc
+    _print_proof(rows, rc, label, a.since, prod=prod, helpers=helpers, inner=inner, only=only, gitless=gitless,
+                 built_stuck=built_stuck, runs=runs, limit=ran.limit, evidence=ran.evidence, outside=outside,
+                 unreached=unreached, skipped=skipped, unverified=isolated and not prevention_eligible)
+    return rc
+
+
+def _print_proof(rows, rc, label, since, *, prod, helpers, inner, only, gitless, built_stuck, runs, limit, evidence,
+                 outside, unreached, skipped, unverified):
+    """What `dev test prove` found, for a person: the tests by verdict, each with why, and what to do next."""
     change = prod + helpers + [f"{f} (its helpers)" for f in sorted(inner)]
     print(ui.section(f"Prove · {len(rows)} new or changed test(s) · change: "
                      f"{', '.join(change[:3])}{' …' if len(change) > 3 else ''}"
                      f"{f' ({len(helpers) + len(inner)} in the tests)' if helpers or inner else ''} "
-                     f"(restored from {label} for the last run)"))
+                     f"(restored from {label} for the last run{', every other change kept' if only else ''})"))
     if gitless:
         print(f"  {ui.WARN} the copy has no git repository ({gitless}): a test that runs git on its checkout fails there")
     for b in built_stuck:
@@ -5855,7 +6376,7 @@ def _prove(a, top, runners) -> int:
                       if any(x["verdict"] == v for x in rows))
     mark = (ui.OK if green == len(ran) else ui.FAIL) if ran else ui.WARN
     print(f"  {mark} with the change: {green} of {len(ran)} test(s) passed {runs} of {runs} runs{omitted}")
-    if isolated and not prevention_eligible:
+    if unverified:
         print(f"  {ui.WARN} lesson prevention remains unverified: no causal receipt with attested checkout/stdlib "
               "imports and a current bounded checkout snapshot")
     _outside_note(outside)
@@ -5875,8 +6396,16 @@ def _prove(a, top, runners) -> int:
                                           "change they stop at the import, before any assertion:"),
                 (_IMPORT_STOPPED, ui.WARN, "cannot be proven: without the change they stop at an import or collection "
                                            "error, before any assertion:"),
-                (_SETUP_STOPPED, ui.WARN, "cannot be proven: without the change their class or module setup fails, "
-                                          "before any assertion:"),
+                (_SETUP_STOPPED, ui.WARN, "cannot be proven: without the change their setup or teardown fails (a "
+                                          "fixture, setUp, a class or module setup), not their body:"),
+                (_CHILD_STOPPED, ui.WARN, "cannot be proven: without the change a process they start cannot import a "
+                                          "changed module, so what they check never ran:"),
+                (_HUNG_WITHOUT, ui.WARN, f"cannot be proven: still running when the run without the change was stopped "
+                                         f"({_fmt(limit)}; --timeout changes the limit of each run):"),
+                (_CUT_SHORT, ui.WARN, "cannot be proven: the run without the change was stopped before they had a result "
+                                      "(prove their file without the test that hangs):"),
+                (_SKIPPED_WITHOUT, ui.WARN, "cannot be proven: without the change their runner skips them, or expects "
+                                            "their failure:"),
                 (_NO_IMPORT_RECORD, ui.WARN, "cannot be proven: the run without the change left no record of the "
                                              "files it imported (a Python started with -I, -S or -E, or with a "
                                              "PYTHONPATH without devkit's recorder, skips the record" +
@@ -5918,9 +6447,12 @@ def _prove(a, top, runners) -> int:
         if verdict == "proves the change" and any(x.get("imports_checked") for x in mine):
             print(ui.dim("    for JavaScript, prove checks only that no node_modules link resolves a workspace package "
                          "into the checkout: nothing records which files the run without the change imported"))
+    if not since and any(x["verdict"] in (_IMPORTS_ADDED, _IMPORT_STOPPED) for x in rows):
+        print(f"  {ui.ARROW} the run without the change is {label}, which lacks everything this branch added. For a later "
+              f"change on the branch, name the commit before it: dev test prove --since <ref> (HEAD: the uncommitted "
+              f"changes), and with --only <file>… undo only the files you name")
     if rc == 2:
         print(f"{ui.WARN} nothing proven: no new or changed test here could be proven against the change")
-    return rc
 
 
 # --------------------------------------------------------------------------- dev test audit (testaudit.py)
@@ -5983,6 +6515,13 @@ def _listed_option(p, keep):
                    "test.listing turns it on for every run", **keep)
 
 
+def _minutes(text) -> float:
+    n = float(text)
+    if not 0 < n < float("inf"):
+        raise argparse.ArgumentTypeError("a number of minutes above 0")
+    return n
+
+
 def register(add):
     """Add `dev test`. `add(name, fn, help)` returns an argparse subparser; handlers return exit codes."""
     p = add("test", cmd_test, "Tests: last failures first, then what your changes can affect · run · plan · prove · audit")
@@ -6005,12 +6544,29 @@ def register(add):
                    "with the release or integration branch this one was cut from)", **_KEEP)
     q.add_argument("--runs", type=int, default=RUNS, metavar="N", help=f"green runs required with the change "
                                                                      f"(default {RUNS})")
+    q.add_argument("--only", nargs="+", action="extend", metavar="FILE", help="undo only these changed files (or the "
+                   "ones in these folders) and keep every other change, a new module too")
+    q.add_argument("--timeout", type=_minutes, default=PROVE_MINUTES, metavar="MIN",
+                   help=f"minutes each run may take before it is stopped, with every process it started (default "
+                        f"{PROVE_MINUTES}; the run without the change: at most ten times the longest run with it)")
     q.add_argument("--isolated-imports", action="store_true",
                    help="unittest only: disable site and inherited Python paths; attest checkout/stdlib imports "
                         "for lesson prevention receipts (checkout root, src and test folders)")
     q.add_argument("--runner", metavar="NAME", **_KEEP)
     q.add_argument("--json", action="store_true", **_KEEP)
     _listed_option(q, _KEEP)
+    q = sp.add_parser("red", help="before the code: each new test fails because the behavior is missing (recorded)")
+    q.add_argument("tests", nargs="*", help="test files (default: the new or changed ones)")
+    q.add_argument("--since", metavar="REF", help="the base that lacks the new tests (default: as dev test prove)", **_KEEP)
+    q.add_argument("--show", action="store_true", help="list the red runs recorded in this checkout")
+    q.add_argument("--runner", metavar="NAME", **_KEEP)
+    q = sp.add_parser("mutants", help="plant one fault at a time in a file whose mistakes cost most: does a test catch it?")
+    q.add_argument("files", nargs="*", help="source files")
+    q.add_argument("--tests", nargs="+", metavar="FILE", help="the tests to run (default: those that reach the files)")
+    q.add_argument("--lines", metavar="A-B", help="only faults on these lines")
+    q.add_argument("--max", type=int, default=80, metavar="N", help="faults planted per file (default 80)")
+    q.add_argument("--accept", action="append", metavar="\"ID: WHY\"", help="a survivor no test can tell apart (kept)")
+    q.add_argument("--runner", metavar="NAME", **_KEEP)
     try:
         mod = _audit_module()
         q = sp.add_parser("audit", help="tests that cannot fail: no or trivial assertions, skips, sleeps")
@@ -6044,6 +6600,12 @@ def cmd_test(a) -> int:
         return _plan(a, top, runners)
     if sub == "prove":
         return _prove(a, top, runners)
+    if sub == "red":
+        from . import redrun
+        return redrun.command(a, top, runners)
+    if sub == "mutants":
+        from . import mutants
+        return mutants.command(a, top, runners)
     return _flow(a, top, runners)
 
 

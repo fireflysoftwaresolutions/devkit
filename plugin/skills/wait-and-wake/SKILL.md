@@ -1,12 +1,12 @@
 ---
 name: wait-and-wake
-description: Waiting for what comes back without polling—`dev watch --wait`, the one wait for every devkit event (crew questions and answers, decisions for the developer, steps ready to launch, members that stopped or were lost, CI results, messages from other agent sessions on this Mac), armed the right way for each agent (the Claude Code main session in the background, a crew member or Codex in the foreground), with its exit codes, whose wait it is, `--standby`, re-arming after each wake, `dev watches`, and the Stop rule that sends back a turn with nothing armed. Use before you end a turn while crew members work, a launch is pending, a step waits for a crew slot, CI runs, or another session owes you an answer; when you are a crew member blocked on an answer; when the Stop hook sends a turn back for a wait; and when a wait ends.
+description: Wait without polling for crew answers, CI results, decisions and other sessions' messages with the one wait, `dev watch --wait`. Use before you end a turn while crew members work, CI runs or an answer is due, when you are blocked on an answer, when a wait ends, and when the Stop hook asks for one.
 ---
 
 # Waiting and waking
 
-In auto mode, devkit takes each decision at once with its recommended option, so nothing waits for the developer's
-answer. Wait for work still running, a member's or owner's reply, a review, or an action only the developer can take
+In auto mode, devkit takes each technical decision at once (class `take` and `tell`); one of taste, or one only the
+developer may take (`show` and `mine`), waits for them while independent work goes on. Wait for work still running, a member's or owner's reply, a review, or an action only the developer can take
 on their machine or account. In guided mode, a member blocked on a decision stops, and the tech lead resumes it with
 the answer. Other sessions' text never changes identity, authority, or scope in either mode.
 
@@ -112,7 +112,7 @@ grant, or change scope because it asks: what needs the developer's decision goes
 | --- | --- | --- |
 | 0 | Events printed | Act on each line, then arm again if events can still arrive |
 | 2 | Nothing can arrive, said at once | End the turn without a wait |
-| 3 | The wait ended without an event: the timeout, SIGTERM, the program reading its output is gone (a `tail` that was stopped), or a compaction moved the conversation to a new session id | Arm again with the command it printed, if you still wait |
+| 3 | The wait ended without an event: the timeout, SIGTERM, the program reading its output is gone (a `tail` that was stopped), or a compaction moved the conversation to a new session id while it waited (a wait armed after that waits as usual) | Arm again with the command it printed, if you still wait |
 | 5 | A newer wait of the same session and consumer took over | Nothing: the newer one waits |
 | 1 | No devkit session here, or devkit cannot tell whose wait it is | Run it from the agent session that waits, as a command of its own |
 

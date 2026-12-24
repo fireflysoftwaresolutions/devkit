@@ -335,7 +335,10 @@ def _shell(m) -> bool:
 
 
 def description(m: dict, alias=None) -> str:
-    """What Claude Code and Codex route on: who, what, and when to send work (and when not)."""
+    """What Claude Code and Codex route on: who, what, and when to send work (and when not). An alias is an older name
+    briefs still use: its own description only points to the member, since every session reads both."""
+    if alias:
+        return f"{_display(m)}, under an older name. Use `{m['id']}` instead."
     d = f"{_display(m, alias)}, {_lc(m['role'])}. {_sentence(m['summary'])} Use when: {'; '.join(m['use_when'])}."
     if m.get("not_for"):
         d += f" Not for: {'; '.join(m['not_for'])}."
@@ -511,7 +514,7 @@ ENFORCEMENT = (
      "verdict, and the tech lead hears what it still misses",
      "SubagentStop: the crew gates judge every stop, sending a member back once per lane life",
      "devkit.gates.let_through", "enforced"),
-    ("E-claim", "A free lane takes the oldest step waiting for its member, the step its launch names first",
+    ("E-claim", "A free lane takes the step its launch names, else, as its member's one lane, the oldest waiting",
      "every point a lane can become free: a close, a lane's end, a resume, a launch, an assignment, a block",
      "devkit.coord.claim", "enforced"),
     ("E-blocked-frees", "A blocked step frees its lane for its member's next step; the answer brings the blocked step "
@@ -540,7 +543,8 @@ ENFORCEMENT = (
     ("E-call-token", "A state change whose call carries no valid token, in a session whose calls carry one, is "
      "refused, never taken as the tech lead's", "every state-changing dev command", "devkit.identity.speaker",
      "enforced"),
-    ("E-decisions", "A decision waits for the developer in guided mode; auto mode records the recommended option",
+    ("E-decisions", "A decision waits for the developer in guided mode; auto mode takes the technical ones, and leaves "
+     "taste and the developer's own (class show and mine) to them",
      "dev crew ask --decision", "devkit.progress.crew_decision", "enforced"),
     ("E-proofs", "A member runs the proofs its procedure names", "SubagentStop: the crew gates",
      "devkit.gates.crew_gates", "enforced"),
@@ -551,6 +555,8 @@ ENFORCEMENT = (
      "devkit.gates.crew_gates", "enforced"),
     ("E-tests-fail", "A member's new tests can fail", "SubagentStop: the crew gates", "devkit.gates.crew_gates",
      "enforced"),
+    ("E-dead", "A member's change adds no code that surely nothing uses, without a reason", "SubagentStop: the crew gates",
+     "devkit.gates.crew_gates", "enforced"),
     ("E-lessons", "A member records a lesson after a repeated refusal", "SubagentStop: the crew gates",
      "devkit.gates.crew_gates", "enforced"),
     ("E-background", "A member's background commands have ended before it reports (Claude Code; the tech lead is "
@@ -809,7 +815,11 @@ def ready_view(run: dict, roster=None) -> dict:
                       "who": _who_label(lane.get("persona") or lane.get("label"), roster),
                       "label": lane.get("label") or "", "scope": lane.get("scope") or [],
                       "checkout": progress.lane_home(run, aid),
-                      "steps": [s["name"] for s in coord.held(run, aid)]} for aid, lane in r["busy"]]}
+                      "steps": [s["name"] for s in coord.held(run, aid)],
+                      "stuck": {"unstarted": "its command has not started: it may wait for a permission",
+                                "gone": "its command has no process behind it any more"}.get(
+                          (lane.get("stuck") or {}).get("how") if (lane.get("stuck") or {}).get("told") else "", "")}
+                     for aid, lane in r["busy"]]}
 
 
 def _when(ts) -> str:
@@ -849,8 +859,10 @@ def _decision(d: dict) -> dict:
 
 def _option(d: dict, answer: str) -> str:
     """"A" -> "A: rewrite the parser" when the options spell it out."""
+    from . import progress
     a = (answer or "").strip()
-    return next((o for o in d.get("options") or [] if a and o.lower().startswith(a.lower()) and len(o) > len(a)), a)
+    return progress.option_of(d, a) or \
+        next((o for o in d.get("options") or [] if a and o.lower().startswith(a.lower()) and len(o) > len(a)), a)
 
 
 # --------------------------------------------------------------------------- text
@@ -892,7 +904,7 @@ def mode_line(view: dict) -> str:
         return ("  Mode unknown: the configuration is invalid, so decisions wait for the developer as in guided mode; "
                 "run dev config validate")
     if view.get("mode") == "auto":
-        return f"  Mode auto ({source}) · the crew goes on with the recommended option and records it"
+        return f"  Mode auto ({source}) · the crew takes technical decisions and records them; taste and your own wait for you"
     return f"  Mode guided ({source}) · decisions wait for the developer"
 
 
@@ -977,7 +989,8 @@ def _brief_step(step):
 
 
 def _assign_for_brief(m: dict, step, scope: str = "", activity=None) -> str:
-    """`dev crew brief --step` for a step nobody was given: it is assigned to the briefed member now, with assign's
+    """`dev crew brief --step` for a step nobody was given: it is assigned to the briefed member now, held for the
+    launch this brief starts (a lane of theirs that works already does not take it), with assign's
     own checks (the RACI, the scope's paths and overlaps: progress.assign), so the launch the brief starts holds it
     and its scope. A step given to a member already keeps its assignment (the brief prints the command that
     reassigns it), and a brief without a run, or for a step the run does not have, assigns nothing. -> '' when the
@@ -987,7 +1000,7 @@ def _assign_for_brief(m: dict, step, scope: str = "", activity=None) -> str:
     if s is None or s.get("label") or s.get("state") in progress.DONE:
         return ""
     try:
-        progress.assign(s["name"], m["name"], scope=scope or "", activity=activity or "")
+        progress.assign(s["name"], m["name"], scope=scope or "", activity=activity or "", hold=True)
     except ValueError as e:
         return (f"“{s['name']}” is nobody's step yet, and devkit could not give it to {who(m)}: "
                 f"{str(e).rstrip('. ')}. A launch without it would hold no step, so devkit printed no brief: assign "
@@ -1093,8 +1106,9 @@ def brief_skills(m: dict, task: str = "", globs=None, agent: str = "claude", act
     one does not. Never from the task's words. -> (skills, [why])."""
     out, why = list(m.get("skills") or []), []
     try:
-        from . import skillguard
-        rules = skillguard.rules_for_activity(activity) + [r for r, _ in skillguard.rules_for_files(list(globs or []))]
+        from . import coord, skillguard
+        rules = skillguard.rules_for_activity(activity) + [
+            r for r, _ in skillguard.rules_for_files(coord.split_scope(globs)[0])]
         for r in rules:
             add = [s for s in skillguard.required(r, agent) if s not in out]
             if add:
@@ -1109,7 +1123,7 @@ def _skill_lines(m: dict, skills: list, why: list, globs, roster) -> list:
     """The brief's skills, the ones the crew gates check first: the skills of the member's procedure phases
     (gates.gated_skills, each with its phases) and those the skill rules require for the files of its scope; then the
     rest its role or kind of work lists. A brief never calls a gated skill optional."""
-    from . import gates, skillguard
+    from . import coord, gates, skillguard
     path = lambda s: f": `{core.tilde(p)}`" if (p := skillguard.skill_path(s)) else ""  # noqa: E731
     phases = {}
     try:
@@ -1117,7 +1131,7 @@ def _skill_lines(m: dict, skills: list, why: list, globs, roster) -> list:
             phases.setdefault(g["skill"], [])
             if g.get("phase") and g["phase"] not in phases[g["skill"]]:
                 phases[g["skill"]].append(g["phase"])
-        for r, _ in skillguard.rules_for_files(list(globs or [])):
+        for r, _ in skillguard.rules_for_files(coord.split_scope(globs)[0]):
             for s in skillguard.required(r, "claude"):
                 phases.setdefault(s, [])
     except Exception:
@@ -1189,6 +1203,17 @@ def brief_text(m: dict, task: str, scope: str = "", step=None, roster=None, cwd=
     act = _brief_activity(m, task, step, roster, activity=activity, globs=globs)
     if act:  # the declaration the launch hook and the crew gates read, whatever language the task is written in
         b += ["", f"Kind of work: {act['name']} (`{act['id']}`)"]
+    try:
+        ground = ((live_run() or {}).get("ground") or {}).get("file")
+    except Exception:
+        ground = ""  # a run that cannot be read names no document; what else reads it says so
+    from . import asfound
+    if pid and asfound.path(pid).is_file():
+        b += ["", f"Architecture as found: `{asfound.path(pid)}`. Start from it instead of exploring the whole project; it "
+              "says what was read in the code and what nobody has confirmed."]
+    if ground:
+        b += ["", f"Decisions: `{ground}`. It is the last word: when another document disagrees with it, follow it and "
+              "say so in your report."]
     b += ["", "## Skills to load first", ""]
     skills, why = brief_skills(m, task, globs, activity=(act or {}).get("id") or "")
     know = (act or {}).get("knowledge") or {}
@@ -1758,8 +1783,8 @@ def _ask_decision(a, me) -> int:
         return 2
     question = messaging.input_text(a, authorize_text_file)  # the text, --text-file or --stdin: exactly one
     opts, rec = progress.decision_shape(question, a.options or "", a.recommend or "", getattr(a, "approves", "") or "")
-    d = progress.crew_decision(question, options=opts, recommend=rec, from_agent=me,
-                               approves=getattr(a, "approves", "") or "")
+    d = progress.crew_decision(question, options=opts, recommend=rec, from_agent=me, kind=getattr(a, "kind", "") or "",
+                               approves=getattr(a, "approves", "") or "", why=getattr(a, "why", "") or "")
     if d["state"] == "decided":
         print(f"{ui.OK} auto mode: go ahead with {_option(d, d['answer'])} ({d['id']}, recorded; the developer can "
               "revisit it with dev crew decisions)")
@@ -1857,6 +1882,9 @@ def _ask(run, ids, as_json=False) -> int:
         for q in c["questions"]:
             print(f"  {q['question']}")
             print(f"    header {q['header']} · " + " | ".join(o["label"] for o in q["options"]))
+            for o in q["options"]:
+                if o["description"]:
+                    print(f"      description: {o['description']}")
     for d in [progress._decision(run, x) for x in p["typed"]]:
         print(f"  {progress.ask_text(d)} (no options: ask it in your final message)")
     print(ui.dim("  the tool input as JSON: dev crew decisions --ask --json"))
@@ -1885,7 +1913,8 @@ def _decisions(a) -> int:
                      progress.decision_state(run, d), answer or "-", by or "-"])
     print(ui.table(rows, ["ID", "FROM", "QUESTION", "STATE", "ANSWER", "BY"], max_widths={2: 56, 4: 36}))
     mode = progress.mode_shown(run)[0]
-    print(ui.dim(f"  mode {mode} · override an automatic decision: dev crew decide <id> \"<other answer>\""))
+    print(ui.dim(f"  mode {mode} · override an automatic decision: dev crew decide <id> \"<other answer>\" · a whole "
+                 "one: dev crew read <id>"))
     return 0
 
 
@@ -2019,7 +2048,8 @@ def _next(a=None, me=None) -> int:
         print("\n".join(f"  {ui.ACTIVE} {b.get('who') or b['member'] or 'subagent'} · "
                         f"{', '.join(b.get('steps') or []) or task_of(b['label'])}"
                         + (f" · scope {', '.join(b['scope'])}{progress._in_checkout(b['checkout'])}"
-                           if b["scope"] else "") for b in v["busy"]))
+                           if b["scope"] else "")
+                        + (f"\n    {ui.WARN} {b['stuck']}" if b.get("stuck") else "") for b in v["busy"]))
     if not (v["launch"] or v["queued"] or v["waiting"] or v["busy"]):
         print("  nothing assigned to the crew: dev crew route --plan, or dev crew delegate \"<task>\"")
     if mode == "auto" and v["launch"]:
@@ -2056,6 +2086,9 @@ def _messages(a, act) -> int:
             return _decisions(a)
         if act == "ask" and a.decision:
             return _ask_decision(a, me)
+        if act == "ask" and getattr(a, "why", None):
+            ui.err("--why goes with --decision: put the reason in the question's own text")
+            return 2
         if act == "ask":
             m = progress.crew_ask(messaging.input_text(a, authorize_text_file), to=a.to, from_agent=me,
                                   pending_launch=a.pending_launch,
@@ -2419,7 +2452,8 @@ def register(add):
     x.add_argument("--check", action="store_true", help="only report the files that differ (exit 1 if any)")
     x = sp.add_parser("ask", help="a question to the tech lead (default) or a crew member; --decision: one for the "
                                   "developer")
-    x.add_argument("text", nargs="*", help="the question or request")
+    x.add_argument("text", nargs="*", help="the question or request, up to 65,536 bytes; with --decision, a question "
+                                           "of at most 600 characters")
     from . import messaging
     messaging.input_options(x)
     x.add_argument("--to", help="the tech lead (default), a crew name or a lane label")
@@ -2428,13 +2462,20 @@ def register(add):
                    help="a decision point: in auto mode the recommendation is taken and recorded; otherwise it waits "
                         "for the developer")
     x.add_argument("--options", help="2 to 4 options, each with its letter, separated by |: \"A: rewrite the parser "
-                                     "| B: patch it\"")
+                                     "| B: patch it\". At most 300 characters each; lists show the first 80, so put "
+                                     "what tells them apart first")
+    x.add_argument("--why", help="with --decision: what the developer needs to know to choose, at most 600 characters")
     x.add_argument("--recommend", help="the letter of the option you recommend, e.g. A (the developer sees it first)")
+    x.add_argument("--class", dest="kind", choices=["take", "tell", "show", "mine"],
+                   help="who takes the decision: take (technical, cheap to undo), tell (taken, and told to the "
+                        "developer), show (taste: they choose), mine (money, publishing, people, accounts, deletion, "
+                        "legal risk: only they decide); required in a feature or product run")
     x.add_argument("--approves", help="with --decision: the finished steps the developer's answer approves, "
                                       "\"api, screens\" (checked against the plan)")
     x = sp.add_parser("answer", help="answer a crew message by its id")
     x.add_argument("id", help="the message id, e.g. M3")
-    x.add_argument("text", nargs="*")
+    x.add_argument("text", nargs="*", help="the answer, up to 65,536 bytes; its first 180 characters are the preview "
+                                           "the reader gets, and it reads the rest with dev crew read")
     messaging.input_options(x)
     x = sp.add_parser("read", help="read one bounded page of an authorized message")
     x.add_argument("id")

@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 
-from devkit import policy, setup  # noqa: E402
+from devkit import core, policy, setup  # noqa: E402
 
 # A hook the developer (or an agent) added to ~/.codex/hooks.json next to devkit's own, on the same event.
 FOREIGN = {"handlerType": "command", "command": "/usr/local/bin/my-audit", "matcher": None, "timeoutSec": 5,
@@ -77,10 +77,11 @@ class CodexHookTrustDriftTests(unittest.TestCase):
 
 class CodexImpeccableSettingsTests(unittest.TestCase):
     # Codex's sessions run the impeccable plugin's engine through its own launcher, so the environment devkit writes
-    # for Codex turns off its telemetry, its update check and its switch sync, as Claude's environment does.
-    def test_the_codex_environment_turns_off_impeccables_telemetry_update_check_and_switch_sync(self):
+    # for Codex turns off its telemetry, its update check, its switch sync and its sign-in offer, as Claude's does.
+    def test_the_codex_environment_turns_off_impeccables_telemetry_update_check_switch_sync_and_sign_in_offer(self):
         desired = policy.codex_desired()
-        keys = ("IMPECCABLE_NO_TELEMETRY", "IMPECCABLE_NO_UPDATE_CHECK", "IMPECCABLE_NO_SWITCH_SYNC")
+        keys = ("IMPECCABLE_NO_TELEMETRY", "IMPECCABLE_NO_UPDATE_CHECK", "IMPECCABLE_NO_SWITCH_SYNC",
+                "IMPECCABLE_NO_SIGN_IN_OFFER")
         self.assertEqual({k: desired.get(("shell_environment_policy", "set", k)) for k in keys},
                          {k: "1" for k in keys})
 
@@ -91,6 +92,27 @@ class CodexImpeccableSettingsTests(unittest.TestCase):
         theirs = {p[-1]: v for p, v in codex.items() if p[:2] == ("shell_environment_policy", "set")
                   and p[-1].startswith("IMPECCABLE_")}
         self.assertEqual(mine, theirs)
+
+
+class SkillsDriftTests(unittest.TestCase):
+    """diff_skills: the skills devkit linked that an agent turned on in `dev setup` no longer has. A turned-off agent
+    has none: devkit took its links out and the skills step links nothing there, so a drift would never clear and
+    every repair would reinstall every skill."""
+
+    def test_only_an_agent_turned_on_has_missing_skills(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        claude, agents = root / ".claude", root / ".agents"
+        (root / "state").mkdir()
+        (root / "state" / "skills-managed.json").write_text('{"kept": ["claude", "codex"], "gone": ["claude", "codex"]}')
+        (claude / "skills" / "kept").mkdir(parents=True)
+        (claude / "skills" / "kept" / "SKILL.md").write_text("---\nname: kept\n---\n")
+        with mock.patch.object(policy, "STATE", root / "state"), mock.patch.object(policy, "CLAUDE_HOME", claude), \
+                mock.patch.object(policy, "AGENTS_HOME", agents), \
+                mock.patch.dict(core.CFG, {"agents": {"claude": True, "codex": False}}):
+            drift = policy.diff_skills()
+        self.assertEqual([(d.target, d.key) for d in drift], [("skills", f"{core.tilde(claude / 'skills')}/gone")])
 
 
 if __name__ == "__main__":

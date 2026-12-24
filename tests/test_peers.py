@@ -323,15 +323,15 @@ class SendTests(PeerCase):
 
     def test_full_inbox_skips_the_recipient_instead_of_dropping_unread_mail(self):
         self.three_sessions()
-        for i in range(peers.LIST_MAX):
+        for i in range(200):
             t = self.now + (i // peers.RATE[0]) * (peers.RATE[1] + 1) + i % peers.RATE[0]
             peers.send(sender(CLAUDE_A), "@0199a213-81", f"note {i}", now=t)
         r = peers.send(sender(CLAUDE_A), "@0199a213-81", "one more", now=self.now + 7000)
         self.assertEqual(r["to"], [f"codex:{CODEX_A}"])
         self.assertEqual(r["skipped"], [])
         got = peers.inbox("codex", CODEX_A)
-        self.assertEqual((len(got), got[0]["text"]), (peers.LIST_MAX + 1, "note 0"))
-        peers.take("codex", CODEX_A, limit=peers.LIST_MAX)
+        self.assertEqual((len(got), got[0]["text"]), (200 + 1, "note 0"))
+        peers.take("codex", CODEX_A, limit=200)
         r = peers.send(sender(CLAUDE_A), "@0199a213-81", "now it fits", now=self.now + 7000)
         self.assertEqual(r["to"], [f"codex:{CODEX_A}"])
         self.assertIn("now it fits", [m["text"] for m in peers.inbox("codex", CODEX_A)])

@@ -204,6 +204,9 @@ class StaleVerdictTests(Base):
                        now=self.m(24))
         pg.launch_result("claude", dict(call, tool_response={"agentId": "a_help"}), now=self.m(24))
         self.assertEqual(self.run_()["agents"]["a_help"].get("parent"), "a_link")
+        pg.call_opened("claude", {"session_id": "s1", "agent_id": "a_help", "tool_use_id": "toolu_write",
+                                  "tool_input": {"command": "sed -i '' 's/a/b/' .github/workflows/ci.yml"}},
+                       now=self.m(25) - 1)
         self.assertIsNotNone(pg.scope_written("claude", "s1", "a_help", [".github/workflows/ci.yml"],
                                               now=self.m(25)))
         self.stop("a_link", "devkit:link", LINK_REPORT, self.m(30))

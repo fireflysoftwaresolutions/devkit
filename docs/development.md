@@ -55,11 +55,14 @@ lib/devkit/
   raci.py               the crew's RACI: who does, approves, is consulted on, and is informed about each kind of work
   dispatch.py           routing work to a crew member, delegation between members, dispatch of ready work
   gates.py              what a crew member owes before it stops (SubagentStop)
+  proofrun.py           what a proof command records of its own run, for the gates
   selfcheck.py          the consistency checks: the parts of devkit that describe each other, compared
   completion.py         dev completion: zsh and bash completion generated from the parser, and its live values
   state.py              serialized, atomic writes of the session and run records
   scope.py              whether a turn is development work
   stubs.py              dev stubs: unfinished work in delivered code
+  dead.py · deadread.py     dev dead: dead and copied code, and its gates; what each language defines and uses
+  deadconfig.py         .devkit/dead-code.json: what is left out and accepted, validated with the line of each error
   testx.py · testaudit.py   dev test: failed first, then the blast radius, dev test prove; dev test audit
   delivery.py           dev delivery: detect, recommend, and record a delivery policy; the tag check
   fs.py                 dev files, find, grep, diff, rm, mv, and cp: token-light and recoverable
@@ -116,12 +119,16 @@ install.sh · Brewfile   bootstrap and toolchain
 .github/                devkit's own CI (Python 3.9 and 3.13 on macOS), PR template and Dependabot
 ```
 
+[Architecture](architecture.md) groups these modules by responsibility and explains how they work together. Put a new
+module in one of its groups: `tests/test_architecture_doc.py` fails until you do.
+
 ## Design principles
 
 - **Standard library only, Python 3.9 compatible.** `dev` runs with Homebrew Python or the macOS system
   `/usr/bin/python3`, with no virtualenv, or dependencies.
-- **Hooks fail open and return fast.** Every hook handler catches all errors, logs them and exits 0; slow work is
-  spawned detached. A devkit bug must never block or break an agent session. Each hook run keeps to a time budget
+- **Hooks fail open and return fast.** Every hook handler catches all errors, logs them and exits 0, except the one that
+  guards the settings devkit manages (`hooks.config_change`): it refuses a change it cannot check. Slow work is spawned
+  detached. A devkit bug must never block or break an agent session. Each hook run keeps to a time budget
   (`budget.py`): what keeps devkit correct runs first and never asks `budget.allows()`, every lock wait ends by the
   deadline (`budget.wait()`), and only bookkeeping the next hook does again asks `allows()` before it starts.
 - **Start in a tenth of a second.** Every tool call runs a hook, so a session pays a command's start-up hundreds of
@@ -323,9 +330,16 @@ because no file imports their packages.
 
 The manifest records source and artifact SHA-256 values, replacements, source order, scanner image and version,
 the rules, commands, diagnostics, and the qualified verdict. Keep `manifest.json`, `rules.yml`, `raw.json`,
-`raw.log`, `qualified.json`, and `qualified.log`; CI archives them as `qualified-security-evidence` for 14 days.
+`raw.log`, `qualified.json`, `qualified.log`, and any `rescan-<n>` files; CI archives them as
+`qualified-security-evidence` for 14 days.
 
-Qualification fails for missing inventory or replacements, any timeout (including fixpoint), unexpected scanner
+Semgrep gives each function a fixed time for its taint analysis, with no option to change it, so on a busy machine a
+scan stops in other functions each time. The corpus repeats the rules that ran out, on their files, in up to 20 more
+scans. When the scanner names only the first of several rules, it runs the other taint rules to find the rest. A
+function that one scan finished for a rule is analyzed for it; one that no scan finished fails the qualification. A finding of any scan counts, and the manifest lists every
+rescan with its files, its rules (`rescan-<n>.yml`), and its report (`rescan-<n>.json`).
+
+Qualification fails for missing inventory or replacements, any timeout that no rescan settles, unexpected scanner
 errors, unreviewed findings, missing scan coverage for executable source/tests or generated artifacts, or source
 addition, deletion, or content drift. Unexplained nonzero scanner exits fail too; raw exit codes 2 or 3 require
 matching mapped syntax diagnostics.

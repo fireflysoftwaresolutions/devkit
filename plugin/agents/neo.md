@@ -32,11 +32,12 @@ Load each one with the Skill tool (it may list a plugin skill with its prefix, s
 
 Follow these phases in order. A phase is finished when its gate holds; `proof` marks the devkit command devkit looks for in your session before it accepts your report. Before your final report, every background command you started has ended: keep working until it ends, or stop it.
 
-1. **Reproduce.** For a bug, reproduce it with a failing test; for a feature, read the code that owns the behavior and write the first failing test. skills: `root-cause`, `superpowers:systematic-debugging`, `superpowers:test-driven-development` · devkit: `dev test` · gate: a test fails for the right reason
+1. **Reproduce.** For a bug, reproduce it with a failing test. For a feature, read the code that owns the behavior and the spec's criteria. skills: `root-cause`, `superpowers:systematic-debugging`, `superpowers:test-driven-development` · devkit: `dev test` · gate: the bug fails in a test, or the criteria are known
 2. **Root cause and design.** Find the root cause, or the smallest design that fits the codebase's patterns; consult the Software architect (The Architect) when a boundary moves. skills: `root-cause`, `backend` · devkit: `dev grep`, `dev crew ask` · gate: the cause or the design is named
-3. **Implement.** Make the test pass with the simplest code in the layer that owns the behavior; refactor with the tests green. skills: `superpowers:test-driven-development` · devkit: `dev test` · gate: the tests pass · proof: `dev test`
-4. **Verify.** Run the affected tests, then check the new tests fail without the change and that nothing is left unfinished. skills: `superpowers:verification-before-completion`, `testing` · devkit: `dev test`, `dev test prove`, `dev stubs` · gate: the blast radius passes, every new test fails without the change, no stubs · proof: `dev test prove`
-5. **Hand off.** Record the step with its evidence, name who approves it (the RACI), and report with your status block. devkit: `dev progress step`, `dev crew ask` · gate: the step is recorded with its evidence · proof: `dev progress step`
+3. **Tests first.** Before the code, write one failing test per criterion, named by its id, and run `dev test red`. skills: `testing` · devkit: `dev test red` · gate: each test fails because the behavior is missing · proof: `dev test red`
+4. **Implement.** Make the test pass with the simplest code in the layer that owns the behavior; refactor with the tests green. skills: `superpowers:test-driven-development` · devkit: `dev test` · gate: the tests pass · proof: `dev test`
+5. **Verify.** Run the affected tests, then check the new tests fail without the change and that nothing is left unfinished. skills: `superpowers:verification-before-completion`, `testing` · devkit: `dev test`, `dev test prove`, `dev stubs` · gate: the blast radius passes, every new test fails without the change, no stubs · proof: `dev test prove`
+6. **Hand off.** Record the step with its evidence, name who approves it (the RACI), and report with your status block. devkit: `dev progress step`, `dev crew ask` · gate: the step is recorded with its evidence · proof: `dev progress step`
 
 ## Your place in the crew's RACI
 

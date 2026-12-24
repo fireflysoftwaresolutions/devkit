@@ -87,7 +87,7 @@ def _payload(kind, fp=FP, **fields):
 
 
 def _body(payload) -> str:
-    return bugs.render_payload(payload)
+    return bugs._json_block(payload)
 
 
 # GitHub's event payloads, trimmed to the fields the workflow reads; each test fills in the issue and comment it is
@@ -961,7 +961,7 @@ def _edit_report(body, drop):
     """The issue body after its author edited the report in its data block by hand, taking out the fields `drop`."""
     m = re.search(r"```json\n(.*?)\n```", body, re.S)
     report = {k: v for k, v in json.loads(m.group(1)).items() if k not in drop}
-    return body[:m.start()] + bugs.render_payload(report) + body[m.end():]
+    return body[:m.start()] + bugs._json_block(report) + body[m.end():]
 
 
 class IssueTextTests(unittest.TestCase):

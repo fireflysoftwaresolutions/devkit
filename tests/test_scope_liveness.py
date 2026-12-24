@@ -15,7 +15,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -417,7 +416,12 @@ class ReplyToAMemberWhoEndedTests(EndedTankCase):
         answer = next(m for m in run["messages"] if m["ref"] == d["answer_ref"])
         self.assertEqual((answer["to"], answer["text"]), ("a_tank", "B: reject"))
         launch("a_tank2", "devkit:tank", "Tank: api", later + MIN)
-        self.assertNotIn("B: reject", self.mail_of("a_tank2"))
+        # the lane that takes the step hears it from devkit, by its reference; the message stays the old lane's
+        heard = self.mail_of("a_tank2")
+        self.assertIn(f"sent {answer['id']} to the lane on", heard)
+        self.assertIn("before you: B: reject", heard)
+        self.assertEqual(next(m for m in pg.load_run("claude", "s1")["messages"] if m["ref"] == answer["ref"])["to"],
+                         "a_tank")
 
     def test_answers_and_decision_results_go_to_the_working_lane_that_asked(self):
         pg.start("Export", plan=["api", "csv"], now=self.now - 20 * MIN, mode="guided")
@@ -476,7 +480,7 @@ class DecisionOfAMemberWhoEndedTests(EndedTankCase):
         pg.crew_withdraw("D1", "the export keeps empty lines", now=self.now)
         self.waits_for_a_new_launch("its owner Backend engineer (Tank) had ended: Claude Code recorded it finished")
         launch("a_tank2", "devkit:tank", "Tank: api", self.now + MIN)
-        self.assertNotIn("D1 was withdrawn", self.mail_of("a_tank2"))
+        self.assertIn("D1 was withdrawn", self.mail_of("a_tank2"))  # from devkit, since that lane took the step
         notices = pg.crew_inbox(from_agent="a_tank", all_=True)
         notice = next(m for m in notices if "D1 was withdrawn" in m["text"])
         self.assertEqual(notice["to"], "a_tank")
@@ -496,7 +500,7 @@ class DecisionOfAMemberWhoEndedTests(EndedTankCase):
         pg.crew_withdraw("D1", "the export keeps empty lines", now=later)
         self.waits_for_a_new_launch("its owner Backend engineer (Tank) had ended: its lane is lost")
         launch("a_tank2", "devkit:tank", "Tank: api", later + MIN)
-        self.assertNotIn("D1 was withdrawn", self.mail_of("a_tank2"))
+        self.assertIn("D1 was withdrawn", self.mail_of("a_tank2"))  # from devkit, since that lane took the step
         notices = pg.crew_inbox(from_agent="a_tank", all_=True)
         notice = next(m for m in notices if "D1 was withdrawn" in m["text"])
         self.assertEqual(notice["to"], "a_tank")

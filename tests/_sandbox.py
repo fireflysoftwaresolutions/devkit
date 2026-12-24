@@ -597,11 +597,6 @@ def devkit_starts(event, args) -> list:
     return out
 
 
-def runs_devkit(event, args) -> bool:
-    """Whether a process start runs devkit (devkit_starts)."""
-    return bool(devkit_starts(event, args))
-
-
 def trips(log=None) -> list:
     """The refusals the launcher wrote to `log` (default: the run's DEVKIT_TEST_TRIPWIRE), one dict each."""
     log = log or os.environ.get("DEVKIT_TEST_TRIPWIRE")

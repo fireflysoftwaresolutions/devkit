@@ -9,7 +9,7 @@ advice when a member writes outside its own, messages between members, and check
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/crew-coordination-dark.svg">
-  <img src="images/diagrams/crew-coordination-light.svg" alt="How the tech lead (Morpheus) leads the crew: the developer gives the tech lead, the main session, a goal; the tech lead plans the steps with their dependencies and briefs crew members, each in its own lane with its own files, up to the slot limit (four by default); members send questions and decisions back to the tech lead, who records the recommended option in auto or asks the developer in guided mode; at SubagentStop devkit checks each report before it reaches the tech lead: the member's status block, its recorded step, and the crew gates; after the push, CI watch follows the run and sends a failure's diagnosis to the tech lead, who hands the fix to the Release engineer (Link)." width="100%">
+  <img src="images/diagrams/crew-coordination-light.svg" alt="How the tech lead (Morpheus) leads the crew: the developer gives the tech lead, the main session, a goal; the tech lead plans the steps with their dependencies and briefs crew members, each in its own lane with its own files, up to the slot limit (four by default); members send questions and decisions back to the tech lead, who takes the technical ones in auto and asks the developer the others; at SubagentStop devkit checks each report before it reaches the tech lead: the member's status block, its recorded step, and the crew gates; after the push, CI watch follows the run and sends a failure's diagnosis to the tech lead, who hands the fix to the Release engineer (Link)." width="100%">
 </picture>
 
 ## Who is on the crew
@@ -247,7 +247,9 @@ close of unverified work while its review runs, with the tech lead's evidence or
 that work ended, so the review's ✓ still approves it, unless the step got work since it ended unverified: then its work
 ends at that close. Its author's own close (its report's ✓ or its own `dev progress step` ✓) always ends its work at
 that close. A review's ✓ neither closes nor approves work that ended after the review began, or that got work since it
-began. A review that joins a reviewer's lane while that lane still runs an earlier review begins once the lane gives
+began. A resumed reviewer whose review another of its member's lanes runs meanwhile can't close that step: the refusal
+names the command that records its verdict, with `--approves` and the reviewed steps. A review that joins a reviewer's
+lane while that lane still runs an earlier review begins once the lane gives
 its verdict on the earlier one (`dev progress step --step <it> --check …`), so work done before that is work the
 review saw; when one report ends both with no verdict before it, the review began when it joined the lane. Each time,
 the tech lead is told to have the new work reviewed. As soon as that work starts again, from done or
@@ -278,8 +280,10 @@ time? Work counts only when it is the step's:
 
 When two steps of one member get scopes that overlap (`src/**` and `src/api/**`), `dev progress assign` tells the tech
 lead: one lane may run both, and a file both scopes hold counts for the step the lane runs when it writes it, except
-that it counts as rework of a finished step while a review of that step is at work. It tells for a step that is
-still open and for a finished one whose approval is still owed.
+that it counts as rework of a finished step while a review of that step is at work. It tells for a step a lane runs
+now and for a finished one while such a review is at work, never for a step that waits or a finished one with no
+review at work. When the lane went on to a step with no scope, a file it writes there is that step's, not rework of
+the one it closed.
 
 devkit does not see a build lane's shell writes (a script, `sed -i`, `git apply`): they are recorded nowhere, so they
 count only through its `dev progress step` or note. The tech lead's edits count only for the step's files, so a step
@@ -323,29 +327,93 @@ agent to stop changing code and find the root cause, and lists the matching less
 
 ## How work flows
 
-Every request moves through the same stages, and the tech lead plans a step only for the stages that apply. Each
-stage hands an artifact to the next one, and the next member's brief carries its path. The `crew` skill has the same
-table for the tech lead to route by.
+The tech lead sizes each request first, says the size in one line, and you can change it. The size decides how much
+process the work gets, so a one-line fix stays a one-line fix.
+
+| Size | When | What it gets |
+| --- | --- | --- |
+| Fix | One cause, one place, no contract changes | A failing test, the fix, and a check; a typo in a text needs no test. No plan, no document, and no message before the end |
+| Feature | New behavior inside an existing design | A short spec with criteria, tests first, build, review |
+| Product | A new system or module, several contracts, or a change of architecture | Every stage below, with a gate |
+
+Money, permissions, personal data, legal acts, deletion, or a public contract raise the size one step.
+
+```bash
+dev progress start "Parcel lockers" --size product            # the plan starts with the stages up to the gate
+dev progress start "Invoice export" --size fix --risk money   # a risk makes it a feature
+dev flow                                                      # the size, the stage, and what the gate still misses
+dev flow size product --why "it needs a service of its own"   # the work grew
+```
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/crew-flow-dark.svg">
-  <img src="images/diagrams/crew-flow-light.svg" alt="A request moves from the tech lead (Morpheus) through requirements, research, and architecture, each only when it applies, then build, review and security, and release. Each stage hands the next one an artifact: plan steps, a spec with criterion ids, a spike note, an ADR, commits with tests, an approval. A failure at any stage goes to debug, where the cause is proven before the fix returns with its regression test." width="100%">
+  <img src="images/diagrams/crew-flow-light.svg" alt="A product moves through its stages in order: frame, research, decide, architecture, direction, detail, align. A gate follows: a member who wrote none of the design reviews it, and no product code starts before it passes. Then a skeleton, slices, and the release. A feature goes from its spec to a slice. A failure at any stage goes to debug, where the cause is proven before the fix returns with its regression test." width="100%">
 </picture>
 
-| Stage | Who | When | Hands over | Where it lives |
-| --- | --- | --- | --- | --- |
-| Request | Tech lead (Morpheus) | Always | The goal, and plan steps with their kinds of work | The run (`dev progress`) |
-| Requirements | Business analyst (The Oracle), with `functional-analysis` | A feature, or an unclear request | A spec with numbered rules and acceptance criteria with ids | `dev plan new --kind spec`, in the handoff plans folder |
-| Research | Technical researcher (Roland), with `research` | A technology choice, or behavior nobody verified at the pinned version | A spike note with the version, the date, the sources, and a recommendation | `dev plan new --kind spike` |
-| Architecture | Software architect (The Architect) | Two or more components change, or a contract does | An ADR and the contracts | `docs/adr/` when the repository keeps one, otherwise `dev plan new --kind adr` |
-| Build | The Responsible member of the step's kind of work, and the QA engineer (Mouse) for the test plan | Every change | Commits, with tests that carry the criterion ids | The branch |
-| Debug | Senior engineer (Neo), with `root-cause` | Whenever something fails, at any stage | The proven cause, the fix, and its regression test | The commit's `Root cause:` paragraph, and a lesson when the mistake can repeat |
-| Review and security | Code reviewer (Seraph); Security engineer (The Keymaker) for auth, data, money, files, or infrastructure | Before the pull request is ready | Findings, and the approval (a review step's Check ✓) | The review step's report |
-| Release | Release engineer (Link) | The local suite is green | The pull request, the tag, and the release notes | The pull request and `CHANGELOG.md` |
+A product goes through these stages. A step belongs to the stage of its kind of work, or to the one its own tag names,
+such as `[gate]` or `[detail]`.
 
-A request that changes one file in a known way skips straight to build. A feature built on a new library goes through
-every stage. A failure at any stage goes to debug first: the member who hit it follows the `root-cause` skill, and
-after two failed attempts it asks the tech lead, who sends the problem to the Senior engineer.
+| Stage | What it hands over |
+| --- | --- |
+| 1 Frame | What you want and why, in your words, and what is out |
+| 2 Research | Notes with sources and dates; each claim is proven, read, or assumed |
+| 3 Decide | The decisions document: yours with your words, the automatic ones with their reason. It is the last word |
+| 4 Architecture | Forces with numbers, options, boundaries, contracts, threats (see [Choose an architecture style](architecture-styles.md)) |
+| 5 Direction | For anything a person looks at, three directions on the same real pages; you choose |
+| 6 Detail | Data, API, screens, tests, security, and operation, in parallel |
+| 7 Align | Every difference between documents settled, and each rule traced to a module, a contract, a screen, and a test |
+| 8 Gate | A review by a member who wrote none of it, as the person who must build it |
+| 9 Skeleton | The thinnest path through the whole system, installed the way production is |
+| 10 Slices | Something a person can use from start to finish, tests first |
+| 11 Release | The published thing, downloaded and tried |
+
+**The gate.** In a product run, no step that builds product code starts before the gate, whoever starts it: the tech lead,
+a launch, or a member's queue. The gate opens when every stage before it is done, a review tagged `[gate]` passed by a
+member who wrote none of the design, and `dev flow check` finds nothing open in the documents beside the decisions.
+`dev progress begin <step> --why "…"` starts one step before that; the reason stays in the run's history and in the audit
+trail. Reopening the architecture shuts the gate again. A step that already began can always close.
+
+The Progress line answers "are we building yet?": `stage 4 of 11: Architecture, no product code yet`.
+
+The documents come from templates, `dev plan new "<title>" --kind decisions|architecture|differences|alignment|gate`, and
+`dev flow check <file>` names what each one lacks. It reads their fields and tables, never their prose, so they can be in
+any language.
+
+A failure at any stage goes to debug first: the member who hit it follows the `root-cause` skill, and after two failed
+attempts it asks the tech lead, who sends the problem to the Senior engineer.
+
+### Projects that already exist
+
+Most work starts in a project with code, and often without a document of its architecture. devkit starts from what is
+there:
+
+1. `dev flow map` reads the code and writes `architecture-as-found.md` in the project's plans folder: the modules and what
+   each uses, modules that depend on each other, processes, contracts, stores, what tests reach, how much looks dead in each
+   module, and the files where change and size meet. Run it again whenever you like; `dev flow map --age` says how many
+   commits it is behind.
+2. The map ends in the questions the code cannot answer, such as what must never break and why it is built this way. Answer
+   each with its source, or write `unknown:` and how to learn it. An honest gap is better than an invented reason, and your
+   answers survive the next run.
+3. A design covers what changes, with "leave it as it is" as one of its options. Nobody documents the whole system first.
+4. Before a change to code without tests, pin what it does now. Such a test passes at once, so `dev test red` cannot prove
+   it; `dev test mutants <file> --lines <a-b>` does, and the crew gates accept it instead.
+
+A product run in a project with code needs the map before the gate, and its plan starts with it. A feature and a fix need
+none, but every brief names the map when there is one.
+
+devkit reads the imports of Python, JavaScript, TypeScript, Go, Java, Kotlin, Scala, PHP, and C#. For other languages the
+map lists the modules and says that it does not know what they use.
+
+### What the crew remembers for you
+
+- **Topics you closed.** `dev flow topic close "a pilot" --words "pilot, piloto" --said "no pilot"` keeps the topic in the
+  handoff repository. In every later session, `dev crew ask` refuses a decision that names it, and the question dialog
+  gets the same warning. devkit compares the words given, so a question that avoids all of them passes.
+- **What you asked to hear.** `dev flow promise "the export is ready to try" --step api` tells you once, when that step,
+  or the review that follows it, ends with a ✓. Nothing is sent before.
+- **A change of ground.** `dev flow decisions <file>` names the document. `dev flow change "<how it was understood>"` then
+  sends one correction to every member at work, and is refused until the document holds the change.
+- **A scope that grows.** When a feature or product run grows by half, the next update gives the new estimate.
 
 ## How devkit coordinates them
 
@@ -364,8 +432,9 @@ that launch alone, so two members launched together never swap lanes:
   the step or the lane runs no other step. Before a Claude Code launch starts, the pre-tool hook checks its
   description the same way: when it names none of the member's steps and one waits for its launch, the hook puts that
   step's name in the description and tells the tech lead; when two or more wait or it names two or more equally,
-  the tech lead gets the exact description that takes each, and a launch that still names two equally takes the
-  oldest step waiting for the member. Once a lane has closed a step it took as named, its launch names a waiting step
+  the tech lead gets the exact description that takes each. A launch that still names two equally, or none while
+  several wait, takes none of them, and one notice gives the `dev progress assign` line that says which it does: a
+  guess would put the lane's work on another step. Once a lane has closed a step it took as named, its launch names a waiting step
   only when it names every word of it: after `api` closes, a launch described as `Tank: build the api` does not
   name `api-orders`, which joins the lane from the member's queue instead, and the member closes it with `--step`.
   One launch named for two steps still names the second once the first closes. A follow-up launch that names one of
@@ -373,11 +442,18 @@ that launch alone, so two members launched together never swap lanes:
   the steps that waited at its launch. While it is the member's only lane and runs no step, it takes a step given to
   its member by role after it started. Codex launches pick their step by `task_name` and are not changed; a
   `task_name` that names a done step takes none.
+- **A brief holds its step.** `dev crew brief <member> "…" --step <step>` for a step nobody has gives it to the member
+  and holds it for the launch the brief starts: a lane of that member that already works does not take it. A launch
+  that names, in every word, a step that only joined another lane of its member from the queue, with nothing
+  recorded on it there, takes it from that lane, which is told; it also takes a step the tech lead began himself
+  (`dev progress begin`) before launching the member for it. A lane that recorded work on the step keeps it, and
+  the hook tells the tech lead before a launch that names a step another working lane of the member runs.
 - **The steps given to it.** A pending step keeps its assignment on the step itself, so a lane that ends, stops, or
   resumes never drops it. `dev progress assign` with a launch description (`--to "<launch description>"`) binds the
-  step to that lane; with a role (`--to Tank`), any lane of the member may take it. A lane that runs no step takes,
-  in order: the step its launch names, an answered blocked step, the steps bound to that lane, then the steps given
-  to its member, each oldest first and once its dependencies are done. The step's scope becomes the lane's, and the
+  step to that lane, the working one when a member was launched twice with the same words; with a role
+  (`--to Tank`), it goes to the member's one working lane or next launch. A lane that runs no step takes,
+  in order: the step its launch names, an answered blocked step, the steps bound to that lane, then, when it is its
+  member's only working lane, the steps given to its member, each oldest first and once its dependencies are done. The step's scope becomes the lane's, and the
   member is told (`“<step>” is your step now`) at its next hook or in its `dev watch --wait`. A step that joined a
   lane only from its member's queue, and that the lane recorded nothing on, never blocks a step of the brief: when
   the member closes another step its launch names (`dev progress step "…" --step "<name>" --check "…"`), the
@@ -385,13 +461,16 @@ that launch alone, so two members launched together never swap lanes:
   name waits its turn: closing it is refused, with nothing recorded, until the joined step closes, and the refusal
   says the launch does not name it. A step bound to a lane that has ended goes to the member's next launch, in its
   place in the queue, and a resume of the ended lane still takes it; `dev progress assign` to the launch description
-  of a lane that has ended tells the tech lead so. When the member works in two or more lanes, the first lane
-  that frees takes a step given to the member, and the tech lead's notice gives the
-  `dev progress assign "<step>" --to "<launch description>"` line that gives it to one lane instead. When the tech
+  of a lane that has ended tells the tech lead so. When the member works in two or more lanes, neither was told
+  about a step given to the member, so none takes it by itself: it waits for a launch that names it, for the last of
+  those lanes, or for a free lane whose member closes it by name (`--step`), and the tech lead's notice gives the
+  `dev progress assign "<step>" --to "<launch description>"` line that gives it to one lane. When the tech
   lead gives a waiting step to another member, each lane it was bound to gets a notice that names the step and its
   new owner. Reopening a step while its member works gives it back to that member the same way.
 - **The steps its evidence is about.** A member's `dev progress step "…" --check "…"` without `--step` closes its
-  lane's only running step. With two or more running, it is refused and records nothing
+  lane's only running step, except one that joined the lane from its member's queue after the lane had recorded
+  other work: unless the text names that step, the record may be a last word on the work before, so it closes
+  nothing and says how to name the step. With two or more running, it is refused and records nothing
   (`say which with --step`); with none, it records the evidence in the lane and prints ⚠ (`it closes no step`). A
   reviewer's record without `--step` is about the one review its lane runs; with two or more reviews, it names one.
   With `--step "<name>"`, it closes that step of its lane. Either way the step ends at once, by the rules of the member's end (done only with a Check
@@ -441,6 +520,11 @@ that launch alone, so two members launched together never swap lanes:
   TaskStop stopped; devkit does the same when a member's transcript ends with its interruption. The lane ends
   `stopped`, and its running steps go back to pending, still its member's, for the member's next lane. A lane that
   stops reporting is `lost`, and its steps go back to pending the same way.
+- **A command that cannot end.** When devkit stamps a member's shell calls, each call's shell writes its process id
+  first. A call whose shell has ended with no result for 90 seconds, or whose shell has not started after 4 minutes
+  (it may wait for your permission), is named to the tech lead once and marked in the Crew line and `dev crew next`
+  (`crew.stuck` in the audit trail). devkit stops nothing: the tech lead checks the member. In a permission mode that
+  checks your rules, devkit stamps no such calls, so there it tells nothing.
 - **A report that meets a busy hook.** When SubagentStop finds the run locked by another hook, it saves the stop and
   applies it at the next hook, so no report is dropped (`crew.stop-deferred` in the audit trail).
 - **A binding that meets a busy hook.** A member's link to its lane and step waits for the session record for most
@@ -473,6 +557,17 @@ scope check, `dev crew owner`, and the overlap check of `assign` all match it th
 - The edit check (the Write and Edit tools) also judges the file a write lands on: with links resolved, that file
   must be in the scope too: `docs/**` does not let a member edit `docs/core.py` when it links to `lib/core.py`.
   A new file is judged by its nearest existing folder, and the advice names where the write would land.
+- A glob that starts with `!` leaves files out: `identity/**,!identity/tokens.py` holds everything under `identity/`
+  but that file, wherever the exclusion stands in the list, and a link to an excluded file is excluded too. An
+  exclusion that goes through a link is refused with the real folder's name, and `assign` compares two scopes by the
+  folders their links lead to. One
+  member can then own a folder while another works on one file of it: `assign` refuses two scopes only when a file could
+  be in both, and it counts an exclusion only when the exclusion clearly covers the shared files. A scope of
+  exclusions alone is refused. A step's exclusions count for its own globs, so a lane that runs two scoped steps still
+  holds, for everyone else, each file one of them names.
+- A scope whose entries all start with `+` or `-` changes the one the step has: `--scope "+docs/api.md,-lib/old/**"`
+  adds a glob and takes one out, written as the step holds it, and the checkout stays. A mix of signed and plain
+  entries is refused, and so is a change that leaves no scope.
 - A scope that names a whole checkout (`<worktree>/**`) becomes that checkout's top-level entries.
 - Two scopes overlap only when one path matches both, compared without case, so two members can split one folder:
   `src/pkg/*.py` for one and `src/pkg/studio/host.py` for the other. A filename overlaps only a glob that can match
@@ -721,11 +816,14 @@ tech lead's idle session wakes for the question through its own `dev watch --wai
 Messages target an exact native lane or the main session. A role or label works only when it resolves uniquely;
 otherwise use the exact recipient from the refusal. `--pending-launch` explicitly binds a message once to the next
 unique matching native launch. Replies stay with the original lane; an ended or interrupted lane does not silently
-redirect them to another member with the same role. When an answer, a decision's result, or a withdrawal reaches a
-lane that already ended, devkit also sends the tech lead a notice that names it, so the lead forwards it or launches
-the member again.
+redirect them to another member with the same role. When a message, an answer, a decision's result, or a withdrawal
+reaches a lane that already ended, or a lane ends before it reads one, devkit sends a notice that names it to its
+sender (the tech lead for a reply). The message reaches the member when it is resumed. The next lane of the same
+member that takes the step the ended lane worked on hears it too: a devkit notice names the sender and the reference
+and quotes the start, and that lane may read the original with `dev crew read`. The original stays addressed to the
+ended lane, with no receipt, and a lane of that member on another step hears nothing.
 
-If a recipient lane is replaced, the tech lead reads every page of the original message and sends a new message
+If a recipient lane is replaced and nothing of its work passes on, the tech lead reads every page of the original message and sends a new message
 explicitly to the exact replacement lane. Include the original reference and enough context to continue the work.
 The new message is authored by the lead; preserve the original author, receipt, and history. Never impersonate
 the old recipient or acknowledge on its behalf. No transfer or reopen command exists for this workflow.
@@ -841,6 +939,7 @@ each check that fails, naming every missing item and the command that fixes it:
    | Skills | The skills of each procedure phase it worked in, and the skills devkit's rules require for the files it changed |
    | Unfinished work | No stubs, placeholders, or untracked TODOs in the files it changed |
    | Tests | No test that cannot fail in the test files it changed |
+   | Dead code | No code it wrote that surely nothing uses or that can never run, without a [reason](dead-code.md#keep-something-with-a-reason); what could not be checked is in the audit trail (`dead.gate`) |
    | Lessons | Two or more refusals answered with a lesson that was recorded or counted: a `dev lesson add` or `dev lesson recur` whose output shows the lesson's id with its check mark (a refused add or a recur of no lesson does not count, whatever its exit code), or a vote on the bug a refusal's marker names. A refusal the [bug registry](bug-registry.md) served a workaround for in the session, or one an open lesson of the project, its initiatives, or the global scope covers, owes nothing |
    | Background work | Every started command has ended; native completion or a correlated terminal output must establish its result before it can support verification |
 
@@ -849,13 +948,41 @@ stop is judged again: a clean report with Check ✓ passes, so a review it finis
 findings approves nothing; it is audited as `crew.gate` let through, and its findings reach the tech lead in one
 notice. On Codex, the gates read a member's executed command without devkit's own stamps in front of it.
 
+A stop the gates give no pass is told with its reason, in the tech lead's notice and in the history of each step it
+touches: the missing item, the report's own Check when it is not ✓, or that the gates did not judge the stop (they ran
+out of time, or the transcript could not be read).
+
+**A verdict and the report's Check are two things.** A reviewer whose report says ✗ or ⚠ still gives verdicts:
+
+- A request for changes counts whenever the gates judged the stop clean, and it takes back an approval the same member
+  gave earlier.
+- A ✓ on one step (`dev progress step "…" --check "✓ …" --approves "<step>"`) counts under such a report only when
+  every proof would also hold for a positive one. Record one verdict per step when they differ.
+- The review's own last record (`--step "<review>" --check "⚠ on hold …"`) decides over a report's ✓, and so does a ✗
+  the member gave a step by name.
+
 A completed failed check can support an honest failure report, but cannot approve the work. A positive verdict
-requires successful execution evidence. `dev test plan`, help output, `dev ci --run --dry-run`, and
+requires successful execution evidence. `dev test run <test files>` is a `dev test` proof when the runs together cover
+every test file the member changed. On a branch so wide that plain `dev test` does not start, that refusal is neither
+a pass nor a failure: the last run that did start decides. A `dev test` that says it was `partial` tested only the
+uncommitted changes, so its pass alone proves nothing. `dev test plan`, help output, `dev ci --run --dry-run`, and
 `dev ci --run --evidence` inspect or describe checks; they do not prove that checks ran. An explicit project override
 must establish that the command checked the same checkout as the reviewed change.
 
-A proof piped into a read-only filter (`dev test | tail -40`) shows it ran, but its receipt holds the filter's exit
-code, so a positive report needs the proof run alone. `dev progress step` is the exception: when the member's lane
+The transcript holds one exit code per shell call. Inside a pipe (`dev test | tail -40`), a redirect, a compound
+command (`dev test; echo done`), or a time limit wrapper (`perl -e 'alarm shift; exec @ARGV' 600 dev test`), that code
+is not the proof's own. For that reason a `dev` command that can be a proof records its own result as it ends: its arguments,
+folder, exit code, and the lines that say what it verified, under the call that ran it. The gates judge that record as
+they judge a proof run alone, so a failure, a partial run, or a run of no tests counts as what it is, whatever the
+shell reported. The record needs the call token, which names the call and the member
+([Who is calling](#who-is-calling)), and it counts only for a call whose text names the proof, in this repository.
+The record is a plain file of your state, so a member could write one by hand. For that reason no record counts for a
+lane whose calls name that file, each proof a record met is in the audit trail (`dev audit --action crew.gate`), and
+the reviewer of that work is told to run the proof again.
+
+With no record, the gates refuse the call as before: the wrapper killed the command, the command never ran, or its
+call carried no token (a permission mode that checks your rules). Then nothing but the shell's code is left, which
+says nothing about the proof, so a positive report needs the proof run alone. `dev progress step` is the exception: when the member's lane
 holds the update that same command recorded (its text and Check) since the call started, the gate takes that record
 as the proof, and the audit trail keeps the warning that the pipe hid the command's exit code. As for every proof,
 the latest call decides: an earlier step of the lane, even one with the same text, never stands in for a later call
@@ -866,8 +993,10 @@ the full suite, and a project can have runner preparation that must not run twic
 the proofs gate for the member, with either of these:
 
 - A line in the brief, on a line of its own: `Waived proof: dev ci --run — <why>`. The reason is a sentence of at
-  least 15 characters; a colon, a hyphen, or "because" can stand for the dash. Only a brief the main session
-  launched counts, never one a member wrote for its helper, and no other proof can be waived.
+  least 15 characters; a colon, a hyphen, or "because" can stand for the dash, and the line can be a list item with
+  bold text. Only a brief the main session launched counts, never one a member wrote for its helper, and no other
+  proof can be waived. The same line in a message the tech lead sends that member (`dev crew answer`,
+  `dev crew ask --to`) counts too; one the member writes does not.
 - A passed `dev ci --run` or `dev ci --run --resume` on exactly the tree the member leaves, such as the tech lead's
   run after integration. devkit writes that record only after every step passed.
 
@@ -875,7 +1004,7 @@ The member's own `dev ci --mark-passed` does not meet the proof: it attests a ru
 own proof. Each waiver or run the gate accepts goes to the audit trail as `crew.gate` with the outcome `ok`, and
 `dev audit --action crew.gate` lists them. Without either, the gate sends the member back as before, and its message
 names both. A brief cannot change after the launch: when the tech lead forgot the waiver, the member asks with
-`dev crew ask`, and the tech lead runs `dev ci --run` on the tree the member leaves.
+`dev crew ask`, and the tech lead answers with the waiver line or runs `dev ci --run` on the tree the member leaves.
 
 Members with read-only tools have no shell, so they skip the proofs and lessons gates. The unfinished-work and test
 gates count only what the member wrote itself: another member's uncommitted lines in a shared file are not its
@@ -891,18 +1020,40 @@ When the member stops for good, its step ends on evidence: done with a Check ✓
 no report at all, with its own last `dev progress step --check` that starts with ✓. A report without a readable
 status block never borrows an earlier ✓. Otherwise the step ends unverified, for the tech lead to close with evidence
 or reopen. A review-only or
-read-only member whose shell call wrote files ends unverified too. devkit records every Write, Edit, and MultiEdit
-call with its file and its caller. A file that changed during the read-only member's shell call counts as the write
-of whoever's own edit call touched it during that call (a working member, its helper, or the tech lead), and
-nothing is flagged for it. Any other file counts as the read-only member's own write, even inside a working
-member's scope, since a script of the read-only member can write there. It is `possible` when another writer was at
-work on the file, and `certain` otherwise. Another writer was at work when an Edit, Write, or MultiEdit of the file
-was still in flight (the tech lead's included), or when a writing shell call overlapped the read-only member's; when
-a working member's scope holds the file, only that member's shell calls and the tech lead's count. A scope alone
-credits nobody, so a write into an idle member's files unverifies the review. An edit tool's temporary file
-(`<file>.tmp.<pid>.<hex>`) counts as its file.
+read-only member whose shell call wrote files ends unverified too. A file that changed during such a member's shell
+call is credited to the tool call that names it as its own change, never to whoever is left when the others are ruled
+out:
+
+- **An edit call** (Write, Edit, MultiEdit, a Codex patch) of another caller for that file, done or still in flight:
+  the file is that caller's, and nothing is flagged. An edit tool's temporary file (`<file>.tmp.<pid>.<hex>`) counts
+  as its file.
+- **A shell call** that ran meanwhile and whose command names the file and writes it: a redirection into it, `sed -i`,
+  `cp`, or a script whose text names it. A command that only reads the file, or a test run of it, names nothing.
+- **The read-only member's own command** names it: the write is `certain` when no other call names the file, which
+  ends its report unverified, and `possible` when one does.
+- **No call names it, the member's command can write, and no other agent was at work:** the write is the read-only
+  member's and `certain`, so its report ends unverified, and the notice says why. No other agent means all of this: no
+  other lane of the run works,
+  ended during the call, or left a command running in the background, and no launch waits for its agent; the tech lead
+  has no call open or in the background that can write, and ran none meanwhile; and no other agent session is live in
+  that checkout. A command that only reads, such as the tech lead's `dev watch --wait`, writes nothing.
+- **No call names it, and the member's command only reads, or another agent was at work:** its writer is unknown. A
+  command such as `git log` or `rg` never puts a file on the member. Nobody is accused, and no report changes.
+  The tech lead hears of each such file once, and the next review lists it. The writer is unknown too when devkit
+  cannot read one of those facts: a transcript that is missing or over 8 MB, a session with no process on record, or
+  Codex, which keeps no record of the commands that run on after their result.
+
+With many lanes in one checkout, ruling out was wrong most of the time: it charged reviewers with other lanes' files.
+Now it counts only for a member that works alone. devkit doesn't see a person who edits files in that checkout by hand,
+so the notice gives the command that clears the file when the developer edited it: `dev progress reopen <review> --why
+"…"` and a new launch for a review, or `dev progress step` with that evidence for another step.
+
+The tech lead hears of possible writes of one lane at most once in 15 minutes; a certain write is told every time.
 An open step whose scope holds it keeps it, and the review that follows that step lists it (`scope.write` in the
 audit trail). Keeping the step open while gate findings remain is planned.
+
+When a review ends done, one notice names each review of the same member that still waits although that member has
+approved every step it follows, with the `dev progress skip` line; devkit never skips one itself.
 
 **Review steps start on unverified work.** A step whose dependencies ended unverified waits, except a review step
 (its kind of work is review, or its member works review-only): it starts, and its Check ✓ ends done the steps it
@@ -955,8 +1106,17 @@ dev crew graph --global                                       # every live sessi
 
 ## Guided or automatic
 
-**Auto is the default:** the tech lead and the crew take the recommended option of each decision, record it, and go
-on. **Guided** waits for your decisions: the member that asks stops until the tech lead resumes it with your answer.
+**Auto is the default, and it judges first.** Each decision has a class (`--class`), which a feature or product run
+requires:
+
+| Class | When | In auto |
+| --- | --- | --- |
+| `take` | Technical and cheap to undo | Taken and recorded |
+| `tell` | It changes cost, behavior, or scope you will notice | Taken, and told in the next update |
+| `show` | Taste, names, visual direction, price | Waits for you, with real options and a recommendation |
+| `mine` | Spending, publishing, contacting people, accounts, deleting data, legal risk | Waits for you |
+
+A decision without a class, in a run without a size, is taken with its recommended option as before. **Guided** waits for your decisions: the member that asks stops until the tech lead resumes it with your answer.
 In either mode, a decision that approves steps waits for you, because only your answer approves a step. The status
 block's **You** line holds only what you alone can do: an action on your Mac or account, such as signing in; in
 guided mode, each open decision; and in both modes, each decision that approves a step.
@@ -1006,10 +1166,11 @@ How a decision travels:
 
 1. A member reaches a decision point and runs
    `dev crew ask --decision "<question>" --options "A: <one choice> | B: <another>" --recommend A`, with
-   `--approves "<steps>"` when your answer approves finished work. A decision has a question under 300 characters,
-   2 to 4 options, each with its letter, and a recommendation that is one of them. Its options, as devkit offers
-   them (with "(Recommended)"), stay under 300 characters together, so the audit keeps them whole: about 60
-   characters each for four. devkit refuses any other shape and prints the corrected command.
+   `--approves "<steps>"` when your answer approves finished work. A decision has a question of at most 600
+   characters, 2 to 4 options of at most 300 characters each, each with its letter, and a recommendation that is one
+   of them. An option over 80 characters is offered by its start, with the whole text as its description in the
+   question dialog; lists and the audit trail show the start too, and `dev crew read D3` shows the whole decision. Put
+   what tells the options apart first. devkit refuses any other shape and prints the corrected command.
 2. **Auto:** the recommended answer is recorded as automatic at once, and the member continues its assigned work;
    main-only operations still go to the tech lead. An automatic decision never claims you gave the answer, and you
    can replace it later with `dev crew decide`. A decision asked with `--approves` is never automatic: only your
@@ -1037,6 +1198,9 @@ A decision belongs to its run, and only an open one needs you:
   never your answer.
 - **Closed with its run.** When the run ends (`dev progress done`) or is replaced (`dev progress start --replace`),
   each decision still pending in it, moot ones included, closes with the reason (`crew.decision-closed`).
+- **One number for each decision of the run.** The members of a run share one sequence, so two that ask at the same
+  moment get `D7` and `D8`, in whatever order devkit records them. Cite the id `dev crew ask` prints, never the next
+  number you expect.
 - **Answered in its own session.** A decision of another session's run shows as `D3@9448c4d0`. Answer it in that
   session, where its tech lead records it: `dev crew decide` and `dev crew withdraw` refuse another session's
   qualified id, and take your own run's.
@@ -1082,7 +1246,7 @@ guardrails are devkit's own commands and records, and advice in a member's conte
 | Steps change only with evidence | closing a step needs `--check`, and a member's step ends done only on its evidence, otherwise unverified (`E-evidence`); a step whose dependencies are open is refused, except a review step after unverified work (`E-deps`); a finished step whose dependency was reopened is rechecked before the run ends: it clears when it finishes again after that dependency, or with `dev progress confirm <step> --why "…"` (`E-recheck`); keeping a step open while gate findings remain is planned (`E-gate-findings`) |
 | Mistakes are fixable and visible | `dev progress reopen` or `dev progress skip` with `--why`, and `dev progress add`; every change is in `dev progress history` (`E-fixable`) |
 | A member that never reports back | after `progress.stale_agent_hours` (6) its lane is closed as lost and its step goes back to pending, for its member's next lane (`E-lost-lane`) |
-| Every report is checked | the status block, the step's record, and the crew gates at SubagentStop (`E-status-block`, `E-step-records`, `E-proofs`, `E-skills`, `E-stubs`, `E-tests-fail`, `E-lessons`, `E-background`) |
+| Every report is checked | the status block, the step's record, and the crew gates at SubagentStop (`E-status-block`, `E-step-records`, `E-proofs`, `E-skills`, `E-stubs`, `E-tests-fail`, `E-dead`, `E-lessons`, `E-background`) |
 | Only the tech lead plans, assigns, and decides | from a lane, `assign`, `begin`, `reopen`, `skip`, `confirm`, `done`, `decide`, `withdraw`, and `mode` are refused, and in the main session they need a call its token verifies: a script run by path from the call's own shell counts, a background command does not (`E-main-only`, `E-caller`) |
 | Decisions | guided waits for your decisions; auto records the recommended option and goes on (`E-decisions`) |
 
@@ -1099,6 +1263,7 @@ dashboard and the handoff read, and devkit's audit trail (`dev audit`), publishe
 | `crew.bind-dropped` | a member's binding to its lane and step found the session record busy past the hook's time budget; the session's next hook makes it |
 | `crew.bind`, `crew.resume`, `crew.launch-failed`, `crew.unbound` | a lane binds to its launch, a member resumes, a launch fails, or a lane runs restricted because its launch record was lost |
 | `crew.limit`, `crew.reserve` | the effective slot limit changes, or a launch takes the slot kept for your request |
+| `crew.stuck` | a member's command has no process behind it any more, or has not started |
 | `crew.claim`, `crew.queued` | a free lane takes a step given to it or to its member, or a resumed member waits for a slot (records written before 26.11.27 can also hold `crew.scope-handed`, a lane that lost its scope to the lane that took its files) |
 | `session.adopt` | a session's open run moves to the new id Claude Code gave the conversation |
 | `crew.message` | a question or answer between members |
@@ -1107,7 +1272,7 @@ dashboard and the handoff read, and devkit's audit trail (`dev audit`), publishe
 | `crew.message-closed` | a question that still waited for an answer closed because its run ended or was replaced, with the reason (never its text) |
 | `crew.message-answered`, `crew.message-moot` | a question answered by a SendMessage that names it (with the channel), or one nobody waits on any more because its member ended and holds no open step (with the reason) |
 | `watch.wake` | a `dev watch --wait` woke its agent: the kinds of events, how many, and the time from the oldest event to the wake |
-| `scope.write` | a file a read-only member's shell call changed, counted for whoever's own edit call touched it during that call, otherwise flagged for the read-only member |
+| `scope.write` | a file that changed during a read-only member's shell call: credited to the caller whose tool call names it, flagged for the read-only member when its own command names it, or when that command can write and no other agent was at work, else an unknown writer's |
 | `crew.delegate`, `crew.decline` | work handed to another member, or handed back |
 | `raci.override` | a step assigned to a member the RACI does not make Responsible, with the reason |
 | `caller.refused`, `caller.unverified` | a tech lead's command refused because its caller is not the main session, or allowed without verification in a Codex session whose hook never stamped a call token |

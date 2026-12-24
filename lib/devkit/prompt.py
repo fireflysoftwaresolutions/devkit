@@ -20,7 +20,7 @@ alias hides when the cache is older than 24 hours; and the checks hide when HEAD
 the prompt never claims work that stopped, or a result for another branch.
 
 The variables hold plain text. Starship and oh-my-posh escape `%` for zsh themselves; the plain zsh block and
-Powerlevel10k use the escaped form (zsh_escape), so a `%` in a name never becomes a prompt sequence.
+Powerlevel10k segment double it in shell/devkit.zsh, so a `%` in a name never becomes a prompt sequence.
 """
 from __future__ import annotations
 
@@ -367,10 +367,6 @@ def _atomic(path: Path, text: str):
 
 
 # --------------------------------------------------------------------------- the text (the zsh function's rule)
-
-
-def zsh_escape(s: str) -> str:
-    return s.replace("%", "%%")
 
 
 def segment(e: dict, cols: int = 80, now: float = None, utf8: bool = True, ref: str = None) -> tuple:

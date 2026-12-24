@@ -51,7 +51,8 @@ confirms; it does not find problems for you.
 
    `--resume` runs the failed steps, the steps that never ran, and the passed steps the changes since can affect; a
    test step runs only its failed and affected tests (see
-   [Testing › After a CI step fails](testing.md#after-a-ci-step-fails)).
+   [Testing › After a CI step fails](testing.md#after-a-ci-step-fails)). It says which changed file makes a step run
+   again (see [What a resumed run keeps](#what-a-resumed-run-keeps)).
 
 4. Check that HEAD has evidence:
 
@@ -70,12 +71,15 @@ every step. A step past its limit ends with exit 124, prints the limit and where
 every process the step started, and `dev` then exits 124, 130, 143, or 129; under `nohup`, SIGHUP leaves the step
 running. Each checkout keeps its own step logs and step records, so two worktrees of one repository can run
 `dev ci --run` at once: the logs are in `~/.local/state/devkit/ci/logs/<repo>@<checkout>/`, where `<checkout>` is a
-short hash of the checkout's path, and a checkout's logs and records go after 30 days without a run. A step's limit
+short hash of the checkout's path, and a checkout's logs and records go after 30 days without a run. A step that
+removes its log file, the logs folder or the folder for `$GITHUB_OUTPUT` does not stop the run: the folders are
+made again before the next step, and a log that is gone reads as empty text. A step's limit
 still comes from its longest pass in any checkout of the repository. When macOS has only `python3`, a `python` shim
 stands in for what `setup-python` provides on the runner.
 
 devkit reads a workflow's values as the runner does: a quoted value followed by a comment (`UV_LOCKED: "1" # note`)
-is `1`, without its quotes. A step's script runs with `bash`, so a variable or a `cd` set inside `$(…)`, `( … )`, or
+is `1`, without its quotes, and a value written over several lines (`>-`, `|`, or a plain value that goes on below its
+key) is the text YAML makes of it, in `env`, `if`, `name`, `run`, and `working-directory`. A step's script runs with `bash`, so a variable or a `cd` set inside `$(…)`, `( … )`, or
 one element of a pipeline stays in that subshell: in `LOG=~/.bashrc; X=$(LOG=pytest.log; echo); pytest > "$LOG"`,
 `$LOG` is still `~/.bashrc` when `pytest` runs, so devkit blocks the evidence instead of writing into your dotfile.
 
@@ -86,11 +90,17 @@ Steps that cannot or must not run on your Mac are skipped, and each gets a line 
 | Skipped | Why |
 | --- | --- |
 | Setup actions (`uses:`) | Your local toolchain stands in for them |
-| Dependency installs (`npm ci`, `pip install`, `uv sync`, …) | Your local environment is used; nothing is reinstalled |
+| Dependency and tool installs (`npm ci`, `pip install`, `uv sync`, `uv tool install`, `pipx install`, …) | Your local environment is used; nothing is reinstalled |
 | Side effects: publishing, deploying, pushing, system installs, coverage uploads | They change things outside your Mac |
 | A hosted runner's own setup (the list below) | They would delete your caches and images, install system packages, rewrite your settings, or fill your home folder; a Mac has no use for a Linux runner's system caches |
 | Steps that need CI secrets or write CI plumbing (`$GITHUB_ENV`, `$GITHUB_OUTPUT`) | They only make sense on the runner |
 | Jobs that deploy or publish, run on Windows, or only on other events | They are not part of the check of a change |
+| Workflows that no change starts: `push` with only a `tags` filter, `pull_request` with only `types: [closed]` | GitHub does not run them on a change either. A `push` limited to some branches still counts: its jobs run once the change lands there |
+| Jobs that wait for a job GitHub skips, through any number of jobs in between | GitHub skips them too, unless their own `if:` calls `always()`, `failure()`, `success()`, or `cancelled()` |
+
+devkit judges an `if:` as GitHub does for a pull request that is ready for review. When the answer depends on something
+it does not know, such as a label or the branch's name, the job counts as a check that could not run here (see
+[What blocks the evidence](#what-blocks-the-evidence)): run it yourself.
 
 A hosted runner's own setup is:
 
@@ -147,6 +157,28 @@ What devkit does not reproduce:
 `dev ci --commands` and the test gate that `dev delivery` detects leave out the same runner-only setup, so the three
 agree on what runs here: they list a step that installs and runs a scanner as the scan alone. Dependency installs
 such as `npm ci` stay listed.
+
+## What a resumed run keeps
+
+`dev ci --run --resume` keeps a passed step only when devkit can show that no file changed since then reaches it. When
+in doubt, the step runs again, and its line names the file:
+
+```text
+  ✓ test › Client suites  kept: passed on 4c8e363 · no change since reaches its tests
+  test › Integration: the whole step (e2e/pages.py changed: pyproject.toml names e2e, so a test here could read it)
+```
+
+A test suite is kept when all of these hold:
+
+- Its command is one plain test command. devkit reads past `uv run` and its usual options, a `package.json` script that
+  is one test command (`pnpm --dir client run test:unit`), and options that pick fewer tests (`-m integration`). A
+  chain (`&&`), a pipeline, a shell variable, a `make` target, or your own script proves nothing.
+- The import graph of `dev test` finds no test of the suite that a changed file can reach.
+- Each changed file is outside the folders the suite collects its tests from, and neither the command nor another file
+  names the folder that holds it. Documents, workflows, lockfiles, linter settings, and `package.json` scripts do not
+  count as naming it.
+
+Any other passed step is kept when only documents or CI host settings changed.
 
 ## The evidence
 

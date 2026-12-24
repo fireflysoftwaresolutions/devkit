@@ -23,7 +23,7 @@ state, settings, or handoff repository.
 
 ## Rules
 
-- Standard library only, compatible with Python 3.9. Hooks fail open and refuse no tool call; a `dev` command that
+- Standard library only, compatible with Python 3.9. Hooks fail open (`hooks.config_change` is the exception) and refuse no tool call; a `dev` command that
   refuses names the right way to do the thing.
 - Every test can fail for a real bug: `bin/dev test prove` checks that new tests fail without your change.
 - Update the docs in the same branch: every command and option goes in [Commands](docs/commands.md).

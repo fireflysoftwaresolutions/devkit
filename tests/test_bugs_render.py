@@ -13,6 +13,7 @@ import importlib.util
 import json
 import re
 import sys
+import sysconfig
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -24,6 +25,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 
 from devkit import bugs  # noqa: E402
+
+
+def stdlib_module(top: str) -> bool:
+    # sys.stdlib_module_names came with Python 3.10; before it, a module that is built in or lives in the library's folder
+    names = getattr(sys, "stdlib_module_names", None)
+    if names is not None:
+        return top in names
+    if top in sys.builtin_module_names:
+        return True
+    try:
+        origin = str(getattr(importlib.util.find_spec(top), "origin", "") or "")
+    except (ImportError, ValueError):
+        return False
+    return origin.startswith(sysconfig.get_paths()["stdlib"]) and "site-packages" not in origin
 
 _spec = importlib.util.spec_from_file_location("bug_registry_action", ROOT / "tools" / "bug_registry_action.py")
 action = importlib.util.module_from_spec(_spec)
@@ -185,7 +200,7 @@ class ExceptionNameTests(unittest.TestCase):
                     imported.update(a.name for a in node.names)
                 elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
                     imported.add(node.module)
-        standard = {m for m in imported if bugs._stdlib_module(m.split(".")[0])}
+        standard = {m for m in imported if stdlib_module(m.split(".")[0])}
         listed = {m.__name__ for m in bugs.stdlib_namespaces()}
         # errno defines numeric error constants, not exception classes. Keep every other new module explicit.
         without_exception_classes = {"errno"}

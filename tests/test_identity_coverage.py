@@ -47,6 +47,7 @@ CASES = {
     ("progress", "skip"): ["docs", "--why", "not needed"],
     ("progress", "confirm"): ["docs", "--why", "still holds"],
     ("progress", "history"): [],
+    ("progress", "show"): [],
     ("progress", "time"): [],
     ("crew", "raci"): ["backend", "--set", "R=tank A=seraph C=architect I=ghost", "--why", "a test"],
     ("crew", "set"): ["tank", "summary", "Builds APIs", "--why", "shorter"],

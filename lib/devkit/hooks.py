@@ -290,6 +290,9 @@ def context_for(cwd: str, agent: str) -> str:
         cloned = _clone_node_modules(Path(top), main)
         if cloned:
             lines.append(cloned)
+    from . import topics
+    if topics.context_line(p["id"]):
+        lines.append(topics.context_line(p["id"]))
     st = registry.status_line(p["id"])
     if st:
         lines.append(f"Last agent status ({st.get('agent')}, {core.ago(st.get('ts'))}): {st.get('line')}")
@@ -511,10 +514,11 @@ def _claim_process(agent: str, sid: str, f: Path, pid=None, takeover: bool = Fal
     info = core.proc_info(pid)  # the kernel's start time, which no caller's time zone or locale changes
     started = round(info[1], 3) if info else None
     if rec.get("pid") != pid or rec.get("pid_start") != start or rec.get("superseded_by") or \
-            (started is not None and rec.get("pid_started") != started):
+            rec.get("run_moved_to") or (started is not None and rec.get("pid_started") != started):
         def claim(d):
             d.update(pid=pid, pid_start=start, **({"pid_started": started} if started is not None else {}))
-            for k in ("pid_superseded", "superseded_by", "superseded_at"):
+            # it goes on here again: a mark that sent its waits elsewhere would end each new one at once
+            for k in ("pid_superseded", "superseded_by", "superseded_at", "run_moved_to", "run_moved_at"):
                 d.pop(k, None)
         state.update(f, claim, create=False)
     if agent != "claude":
@@ -540,7 +544,7 @@ def _claim_process(agent: str, sid: str, f: Path, pid=None, takeover: bool = Fal
             _log(f"register pid {agent}: {g.name} busy, still holds pid {pid}")
     if took:
         try:  # the older session's open run and its lanes go on in this one
-            progress.adopt_process_run(agent, sid, pid)
+            progress.adopt_process_run(agent, sid, pid, *((None, True) if takeover else ()))
         except Exception:
             _log(f"register run {agent}: {traceback.format_exc()[-300:]}")
 
@@ -1114,6 +1118,34 @@ def _stub_gate(data: dict, sess: dict):
     return msg
 
 
+def _dead_findings(data: dict, sess: dict) -> tuple:
+    """(repository, the code the session's change added to the files the turn edited that surely nothing uses or that
+    can never run, or None). dead.stop_gate stops reading after dead.GATE_SECONDS. Fails open."""
+    try:
+        top, files = _turn_files(data, sess)
+        if not files:
+            return top, None
+        from . import dead
+        notes = []
+        msg = dead.stop_gate(top, files, sess.get("head") or "", budget.wait(dead.GATE_SECONDS), notes)
+        sess.pop("dead_unchecked", None)
+        if notes:  # no clean answer: the developer reads it at the end of the turn (stop)
+            sess["dead_unchecked"] = "devkit: dead code " + "; dead code ".join(notes) + "."
+        return top, msg
+    except Exception:
+        _log(f"stop dead code: {traceback.format_exc()[-300:]}")
+        return None, None
+
+
+def _dead_gate(data: dict, sess: dict):
+    """Dead code the turn added sends it back once: use it, delete it, or accept it with a reason. Fails open."""
+    top, msg = _dead_findings(data, sess)
+    if msg:
+        from . import audit
+        audit.record("dead.gate", top, msg[:300], "blocked")
+    return msg
+
+
 def _test_findings(data: dict, sess: dict) -> tuple:
     """(repository, the findings on the tests the turn edited that cannot fail, or None). Fails open."""
     try:
@@ -1180,11 +1212,48 @@ def _watch_reasons(agent: str, data: dict) -> list:
     return [(rule, why) for rule, why in (("watch", ci), ("wait", wait)) if why]
 
 
+SKILLS_BUDGET = 4.0  # seconds the required-skills check may take in a Stop or a PostToolUse checklist (10 s limits)
+_SKILL_READING = ("skills_offset", "skills_loaded", "files_changed")  # what the check read, kept even when late
+_SKILL_KEYS = _SKILL_READING + ("skills_due", "skills_nudged")
+
+
+def _skills_in_budget(agent: str, data: dict, sess: dict, preview: bool = False):
+    """skillguard.on_stop within SKILLS_BUDGET seconds, on a copy of the session record -> its answer, or None when it
+    did not end in time or broke: the turn goes on unasked (fails open). What it read is kept in `sess` either way, so
+    the next check reads on from its offset: without that, a Stop killed at its time limit, or a checklist on a copy,
+    left the next one to read the whole transcript again. `preview`: the checklist's run, which asks nothing."""
+    import threading
+    from . import skillguard
+    work, box = copy.deepcopy(sess), {}
+
+    def check():
+        try:
+            box["out"] = skillguard.on_stop(agent, data, work, preview) if preview else \
+                skillguard.on_stop(agent, data, work)
+        except Exception:
+            box["error"] = traceback.format_exc()[-300:]
+    t = threading.Thread(target=check, name="skill-check", daemon=True)  # a late one ends with the hook's process
+    t.start()
+    t.join(SKILLS_BUDGET)
+    done = not t.is_alive() and "error" not in box
+    seen = dict(work)  # one copy: the late check updates its reading in one step (skillguard.on_stop)
+    for k in _SKILL_KEYS if done else _SKILL_READING:
+        if k in seen:
+            sess[k] = seen[k]
+        elif done:
+            sess.pop(k, None)
+    if box.get("error"):
+        _log(f"skills {agent}: {box['error']}")
+    elif not done:
+        _log(f"skills {agent}: the check ran past {SKILLS_BUDGET:g} s; the turn goes on, its reading kept")
+    return box.get("out") if done else None
+
+
 def turn_checklist(agent: str, data: dict, sess: dict) -> list:
     """What the Stop gate would ask at this point of the turn, so it reaches the agent before the end
     -> [(rule, text)] still open: handoff (the developer's commits newer than the project's note),
     skills (required skills not loaded for the files changed), tests (tests the turn edited that cannot fail), stubs
-    (unfinished work without a task). The Stop gate's own functions; nothing is marked as asked, each fails open.
+    (unfinished work without a task), dead (code the turn added that nothing uses). The Stop gate's own functions; nothing is marked as asked, each fails open.
     The status block is in every closing reminder."""
     items = []
     try:
@@ -1196,13 +1265,12 @@ def turn_checklist(agent: str, data: dict, sess: dict) -> list:
     except Exception:
         _log(f"checklist handoff: {traceback.format_exc()[-300:]}")
     try:
-        from . import skillguard
-        why = skillguard.on_stop(agent, data, copy.deepcopy(sess))  # on a copy: nothing is marked as asked
+        why = _skills_in_budget(agent, data, sess, preview=True)  # keeps its reading; marks nothing as asked
         if why:
             items.append(("skills", why.replace("devkit: ", "", 1)))
     except Exception:
         _log(f"checklist skills: {traceback.format_exc()[-300:]}")
-    for rule, find in (("tests", _test_findings), ("stubs", _stub_findings)):
+    for rule, find in (("tests", _test_findings), ("stubs", _stub_findings), ("dead", _dead_findings)):
         msg = find(data, sess)[1]
         if msg:
             items.append((rule, msg))
@@ -1300,17 +1368,19 @@ def stop(agent: str):
         if why:
             notes.append(("you", why))
         try:
-            from . import skillguard
-            why = skillguard.on_stop(agent, data, sess) if dev_turn else None
+            why = _skills_in_budget(agent, data, sess) if dev_turn else None
             if why:
                 reasons.append(("skills", why))
         except Exception:
             _log(f"stop skills {agent}: {traceback.format_exc()[-300:]}")
         if dev_turn and not data.get("stop_hook_active"):
-            for rule, gate in (("stubs", _stub_gate), ("tests", _test_gate)):
+            for rule, gate in (("stubs", _stub_gate), ("tests", _test_gate), ("dead", _dead_gate)):
                 why = gate(data, sess)
                 if why:
                     reasons.append((rule, why))
+            unchecked = sess.pop("dead_unchecked", "")
+            if unchecked:
+                out["systemMessage"] = " ".join(x for x in (out.get("systemMessage"), unchecked) if x)
             reasons += _watch_reasons(agent, data)  # members or CI can still answer: what wakes the idle session
         try:  # lessons the reply names were applied: that use keeps them alive
             from . import lessons as _les
@@ -1663,15 +1733,6 @@ def _refuse_unread_user(path: str, why: str, more: str, keys: str = ""):
     sys.exit(2)
 
 
-def _devkit_env_change(path: str, settings: dict, managed: bool = True) -> list:
-    """The DEVKIT_* variables of the settings' env block that differ from what devkit manages (set,
-    changed or removed), put back to devkit's values in the file (_devkit_env_fix). [] when none differ."""
-    changed, fixed = _devkit_env_fix(path, settings, managed)
-    if fixed is not None:
-        core.replace_text(path, fixed)  # its own temporary name: sessions start at once
-    return changed
-
-
 def _devkit_env_fix(path: str, settings: dict, managed: bool = True) -> tuple:
     """The DEVKIT_* variables of the settings' env block that differ from what devkit manages (set, changed or
     removed), and the file's text with devkit's values put back, or None when it is not to be written. `managed`: the
@@ -1759,8 +1820,8 @@ def _check_writes(agent: str, data: dict):
         before = {k: tuple(v) if isinstance(v, list) else v for k, v in e["wt_before"].items()}  # JSON keeps lists
         paths = lanescope.written_paths(before, lanescope.worktree_state(e["wt_base"]))
         if paths:
-            progress.scope_written(agent, data.get("session_id") or "-", data["agent_id"], paths,
-                                   call=data if agent == "codex" else None)
+            progress.scope_written(agent, data.get("session_id") or "-", data["agent_id"], paths, call=data,
+                                   base=str(e["wt_base"]))
     except Exception as ex:
         _swallowed("scope-write", ex)
 
@@ -3466,6 +3527,21 @@ UNROUTED_LANE_CALL = ("devkit could not route the dev progress, dev crew or dev 
                       "command of its own.")
 
 
+def _closed_topic_advice(agent: str, data: dict) -> list:
+    """The question dialog is about to ask what the developer closed: say so. `dev crew ask` refuses the same."""
+    if data.get("tool_name") != "AskUserQuestion":
+        return []
+    from . import progress, topics
+    run = progress.load_run(agent, str(data.get("session_id") or "")) or {}
+    project = run.get("project") or progress._project(data.get("cwd"))
+    text = " | ".join(str(x) for q in (data.get("tool_input") or {}).get("questions") or [] if isinstance(q, dict)
+                      for x in [q.get("question"), q.get("header")] + [o.get(k) for o in q.get("options") or []
+                                                                       if isinstance(o, dict) for k in ("label", "description")]
+                      if x)
+    shut = topics.match(project, text)
+    return [f"devkit · {topics.refusal(shut)}"] if shut else []
+
+
 def _unroutable_lane_advice(agent: str, data: dict) -> list:
     """A crew member's shell command that runs a `dev progress` or `dev crew` lane call devkit could not route or
     stamp to its lane (called only when neither did, and Codex's gate turned no rewrite down: _pre_tool then gives
@@ -3582,6 +3658,27 @@ def _naming_description(label: str, name: str, who: str, steps: list) -> str:
     return ""
 
 
+def _already_running(run: dict, lane: dict, label: str, steps: list) -> str:
+    """The advice for a launch whose description names, best and in every word, a step another working lane of its
+    member runs: two agents would do one step at once. '' when it names none such, when it names one of `steps` (those
+    it can take) as well, or when that lane recorded nothing on a step it only joined, which then goes to this
+    launch (progress._give_to_launch)."""
+    from . import crew, progress as pg
+    working = dict(pg.working_agents(run, own=True))
+    runs = [st for st in run.get("plan") or [] if st.get("state") == "running" and st.get("owner") in working
+            and pg._label_matches(st.get("label") or "", lane) and not pg._idle_joined(run, st["owner"], st, True)]
+    task = pg._task_text(label)
+    best = max((pg._name_score(task, st["name"]) for st in steps), default=(False, 0, 0.0))
+    for st in runs:
+        score = pg._name_score(task, st["name"])
+        if (score[0] or score[1] and score[2] == 1.0) and score > best:
+            other = working[st["owner"]]
+            return (f"“{st['name']}” already runs in {crew.who(other.get('persona') or other.get('label'))}'s lane "
+                    f"“{other.get('label')}” ({st['owner']}): this launch takes no step, and two agents would edit the "
+                    f"same files. Send the work to that agent (SendMessage), or stop it first (TaskStop {st['owner']})")
+    return ""
+
+
 def _launch_naming(agent: str, data: dict) -> tuple:
     """A crew launch from the main session, checked before it starts with the matcher that binds a launch to a step
     once it runs (progress._bind_step): a step binds only to the launch whose description names it, so a launch that
@@ -3615,6 +3712,9 @@ def _launch_naming(agent: str, data: dict) -> tuple:
     run = pg.normalize(run)
     lane = {"label": label, "persona": pg.persona(kind, label), "type": kind}
     steps = _launchable_steps(run, lane)
+    twice = _already_running(run, lane, label, steps)
+    if twice:
+        return None, [twice]
     if not steps:
         return None, []
     done = [st for st in run.get("plan") or [] if st.get("state") in pg.DONE and st.get("label")
@@ -3630,8 +3730,8 @@ def _launch_naming(agent: str, data: dict) -> tuple:
     if tied:
         given = [(st["name"], _naming_description(label, st["name"], m["name"], steps)) for st in tied]
         names = ", ".join(f"“{n}”" for n, _ in given)
-        return None, [f"the launch “{label}” names {names} equally, so when it starts it takes the oldest step "
-                      f"waiting for {who}, not one by its name. The description that takes one: "
+        return None, [f"the launch “{label}” names {names} equally, so it starts with no step of {who}'s. "
+                      f"The description that takes one: "
                       + " · ".join(f"“{d}” for “{n}”" for n, d in given if d)
                       + f"; for this launch, dev progress assign \"<step>\" --to \"{label}\" links the one it does"]
     waiting = [st for st in steps if not pg._queued_lanes(st) and st.get("state") in ("pending", "unverified")
@@ -3735,6 +3835,7 @@ def _pre_tool(agent: str, data: dict):
     skip = (rule.get("lesson"),) if rule else ()  # the rule said its lesson: not again as a pitfall
     advice = _advice(agent, "crew-limits", lambda: _crew_limits_advice(agent, data)) + \
         _advice(agent, "stub-commit", lambda: _stub_commit_advice(data)) + \
+        _advice(agent, "closed-topic", lambda: _closed_topic_advice(agent, data)) + \
         _advice(agent, "crew-scope", lambda: _scope_advice(agent, data))
     named = None  # a crew launch's input with the step its description names (_launch_naming)
     if tool in ("Agent", "Task"):
@@ -4369,7 +4470,7 @@ def crew_notices(sess: dict) -> str:
 
 
 def _background_told(agent: str, data: dict) -> str:
-    """crew_notices for the main session, taken under the session record's lock (as ciwatch.pending_events takes CI
+    """crew_notices for the main session, taken under the session record's lock (as ciwatch.take_events takes CI
     results): what it tells leaves the record in the same write, and a busy record tells nothing now and all of it
     at the next hook. A copy read earlier and patched later told a notice again whenever the patch was dropped."""
     if data.get("agent_id"):
@@ -4925,7 +5026,7 @@ def subagent_stop(agent: str):
                 _patch_quietly(sf, before, sess)
                 out = {"decision": "block", "reason": f"devkit · {_who(name)}, your report {canary.roles_reason(roles)} "
                                                       f"Then end with the same report, fixed."}
-            if out is None and (lane or meta) and not stopped:  # the crew gates: proofs, skills, stubs, tests, lessons; once
+            if out is None and (lane or meta) and not stopped:  # the crew gates (gates.RULES), once
                 ref = copy.deepcopy(sess)
                 try:  # the name devkit's records give the member; an error there never skips the crew gates
                     lead = _lead_name(sess, run, lane, meta, aid, name, by_main)
@@ -5127,6 +5228,7 @@ def run(event: str, agent: str) -> int:
     if seconds is not None:  # its deadline: lock waits end by it, and bookkeeping gives way to it (budget)
         budget.start(seconds)
     marked = _bug_marks_start(event)
+    term = _on_term_installed(event, started) if marked else None
     saved = {}  # the identity variables as they were: none changed until _own_identity runs
     from . import audit, watch
     try:
@@ -5155,7 +5257,36 @@ def run(event: str, agent: str) -> int:
         if marked:
             _bug_marks_end(event, agent, time.monotonic() - started, ran.skipped if ran else (),
                            ran.dropped if ran else ())
+        _on_term_restored(term)
     return 0
+
+
+def _on_term_installed(event: str, started: float):
+    """The agent stops a hook past its time limit with SIGTERM: for this run, the start mark then keeps how long it ran
+    and devkit's frames where it was (bugs.hook_killed), for the timeout report a later run makes (bugs.stale_hooks),
+    and the run ends as the signal would have ended it, with no cleanup. -> the handler it replaced, for
+    _on_term_restored; None where none can be installed (not the main thread)."""
+    import signal
+    import threading
+
+    def on_term(signum, frame):
+        try:
+            from . import bugs
+            bugs.hook_killed(event, time.monotonic() - started, frame)
+        finally:
+            os._exit(128 + signum)
+    if threading.current_thread() is not threading.main_thread():
+        return None
+    try:
+        return (signal.signal(signal.SIGTERM, on_term),)
+    except (ValueError, OSError):
+        return None
+
+
+def _on_term_restored(term):
+    import signal
+    if term is not None:
+        signal.signal(signal.SIGTERM, term[0] if term[0] is not None else signal.SIG_DFL)
 
 
 HOOK_MARGIN = 2.0  # seconds a hook's budget keeps below its time limit: the interpreter's start, imports and output

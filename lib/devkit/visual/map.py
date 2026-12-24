@@ -1103,7 +1103,7 @@ def _crawl_lines(m: dict, found: dict, merged: dict, attached: dict, max_pages: 
 
 
 def crawl(project, url, *, within=None, depth=3, max_pages=60, avoid=(), exclude=(), storage_state=None, steps=(),
-          remote=False, timeout_s=CRAWL_TIMEOUT, by=None, why=None, core=None) -> dict:
+          remote=False, timeout_s=CRAWL_TIMEOUT, by=None, why=None, core=None, sign_in=None) -> dict:
     """`dev visual map crawl`, and the crawl of `dev visual section` and `product` (R48, R49, R59, R70): crawl the
     app from `url` with crawl.cjs and write what it found as the next map version.
 
@@ -1111,7 +1111,9 @@ def crawl(project, url, *, within=None, depth=3, max_pages=60, avoid=(), exclude
     marks the map partial); `avoid`: words added to devkit's (the project's visual.crawl.avoid and --avoid);
     `exclude`: path globs never requested; `storage_state`: a Playwright storage-state file; `steps`: recipe steps
     run on the start page first; `remote`: allow a host that is not this Mac (R17); `core`: the playwright-core
-    folder (default: the pinned @playwright/cli's). -> {"map", "attach", "summary"}: summary holds `lines`, the
+    folder (default: the pinned @playwright/cli's). The map keeps these options in `crawl`, for `dev visual verify` to
+    crawl it again as it was crawled; `sign_in` is the name it keeps for the storage-state file, by default its path
+    as given. -> {"map", "attach", "summary"}: summary holds `lines`, the
     terminal copy, and the counts behind it."""
     request = {"mode": "crawl", "start": str(url), "within": within, "depth": depth, "max": max_pages,
                "avoid": list(avoid or ()), "exclude": list(exclude or ()), "screens": screens(load(project)),
@@ -1122,6 +1124,9 @@ def crawl(project, url, *, within=None, depth=3, max_pages=60, avoid=(), exclude
 
     def fn(m, version):
         merged.update(_merge_crawl(m, found, version, within))
+        m["crawl"] = {"depth": depth, "max_pages": max_pages, "avoid": list(avoid or ()),
+                      "exclude": list(exclude or ()), "steps": list(steps or ()),
+                      "storage_state": sign_in or request["storage_state"]}
         start = next((n.get("route") for n in m["nodes"] if n["id"] == merged["start"]), None) or str(url)
         return (f"crawl from {start}: {_plural(len(merged['new_nodes']), 'new node')}, "
                 f"{_plural(len(merged['new_edges']), 'new edge')}")

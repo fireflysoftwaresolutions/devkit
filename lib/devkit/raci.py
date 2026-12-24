@@ -209,9 +209,10 @@ _TAG = re.compile(r"\[([A-Za-z0-9_-]+)\]")
 
 
 def split_activity(spec: str):
-    """A plan spec's explicit kind of work: "api=1h after design [backend]" -> ("api=1h after design", "backend")."""
+    """A plan spec's explicit kind of work: "api=1h after design [backend]" -> ("api=1h after design", "backend"). The
+    last tag is the kind; one before it is part of the step's name."""
     spec = str(spec or "")
-    m = _TAG.search(spec)
+    m = next(iter(reversed(list(_TAG.finditer(spec)))), None)
     if not m:
         return spec.strip(), ""
     return re.sub(r"\s+", " ", spec[:m.start()] + " " + spec[m.end():]).strip(), m.group(1).lower()
@@ -241,7 +242,7 @@ def file_activities(files, roster=None, text: str = "") -> list:
     counts, order = {}, []
     for f in files or []:
         f = str(f or "").strip()
-        if not f:
+        if not f or f.startswith("!"):  # a file the scope leaves out says nothing about the work
             continue
         own = next((a for a in acts if _glob_hit(f, a.get("files") or [])), None)
         who = next((w for globs, w in FILE_HINTS if _glob_hit(f, globs)), None)

@@ -10,7 +10,7 @@
 3. Finish   Stop refuses to end a turn that changed files matching a rule, or ran a shell command of a rule's
             `commands`, while the rule's skills were never loaded in the session (once per skill per session), with
             the reason and the files or commands. Files on disk outside every repository are scratch work.
-Rules also answer for a kind of work (`rules_for_activity`) and for a command the agent runs (`rules_for_command`).
+Rules also answer for a kind of work (`rules_for_activity`) and for the commands the agent runs (`rules_for_commands`).
 
 Loaded skills are read from the session transcript: Claude's Skill tool calls and reads of SKILL.md files; Codex
 shell commands that read a skill's SKILL.md. Everything fails open.
@@ -175,25 +175,41 @@ def rules_for_activity(activity_id: str) -> list:
     return [r for r in rules() if activity_id and activity_id in (r.get("activities") or [])]
 
 
-def rules_for_command(command: str) -> list:
-    """The rules whose command words a shell command runs ("gh workflow run ci.yml" → workflows); text inside quotes
-    is not a command."""
-    return [r for r, _ in rules_for_commands([command])]
-
-
 def rules_for_commands(commands) -> list:
     """[(rule, [its command words the shell ran])] for shell commands. What a command runs is read the way the crew
     gates read it: quoted text and heredoc bodies are dropped, each simple command stands alone, a program is its
     base name (`bin/dev test` runs `dev test`), and an option written with its value after `=` is the option alone
-    (`goose -dir=db/migrations up` runs `goose -dir`). The words may follow a wrapper (`uv run pytest`)."""
+    (`goose -dir=db/migrations up` runs `goose -dir`). The words may follow a wrapper (`uv run pytest`). A `git tag`
+    that only lists tags runs no rule's `git tag` (_lists_tags). A long turn repeats its commands: each distinct one is
+    matched once, and a rule word that no command runs skips its rule."""
     from .gates import _invocations
-    runs = [[_command_word(w) for w in words] for words in _invocations([str(c) for c in commands or []])]
+    texts = list(dict.fromkeys(_SUBSTITUTED.sub(" _ $(", _BACKTICKS.sub(r" $(\1)", str(c))) for c in commands or []))
+    runs = list(dict.fromkeys(tuple(_command_word(w) for w in words) for words in _invocations(texts)
+                              if not _lists_tags(words)))
+    present = {w for words in runs for w in words}
     out = []
     for r in rules():
-        ran = [c for c in r.get("commands") or [] if any(_has(words, c.split()) for words in runs)]
+        ran = [c for c in r.get("commands") or []
+               if all(x in present or "-" + x in present for x in c.split())  # _same_word's `-dir` for `--dir`
+               and any(_has(words, c.split()) for words in runs)]
         if ran:
             out.append((r, ran))
     return out
+
+
+# A substitution is split off as a command of its own: a word stands for its output, so `git tag $(dev calver)` is not
+# read as a plain `git tag`
+_SUBSTITUTED, _BACKTICKS = re.compile(r"(?<=\s)\$\("), re.compile(r"`([^`\n]*)`")
+
+
+def _lists_tags(words) -> bool:
+    """This simple command is a `git tag` that only reads tags (`git tag`, `-l`, `--contains X`), by the rule for
+    commands that only read (readonly). One behind another program (`xargs git tag`) may get a name: it is not."""
+    from .readonly import _ro_git
+    if words[:2] != ["git", "tag"]:
+        return False
+    end = next((i for i, w in enumerate(words) if re.match(r"\d*[<>]", w)), len(words))  # a redirection is no name
+    return _ro_git(words[1:end]) is None
 
 
 def _command_word(word: str) -> str:
@@ -290,7 +306,7 @@ def executions(agent: str, transcript: str, cwd: str = "") -> list:
         # ts: when the call started (its own record's time), None when no record gives it
         receipts.append({"command": call["command"], "cwd": call["cwd"], "ok": code == 0 and ok,
                          "exit_code": code, "output": output, "context_ok": call.get("context_ok", True),
-                         "ts": call.get("ts")})
+                         "ts": call.get("ts"), "id": call.get("id")})
 
     def invocation(inp, here, rec):
         command = _shell_command(inp)
@@ -346,7 +362,7 @@ def executions(agent: str, transcript: str, cwd: str = "") -> list:
                         and argv[1] in ("-c", "-lc") \
                         and os.path.realpath(argv[0]) in shells and ran[0] not in overridden \
                         and code_default and not any(key in item for key in ("shell", "env", "environment", "PATH"))
-                    finish({"command": ran[0], "cwd": ran[1], "context_ok": default},
+                    finish({"command": ran[0], "cwd": ran[1], "context_ok": default, "id": item.get("id")},
                            code, str(item.get("aggregated_output") or ""),
                            item["status"] == "completed")
                 continue
@@ -364,7 +380,7 @@ def executions(agent: str, transcript: str, cwd: str = "") -> list:
                 if not isinstance(inp, dict):
                     continue
                 if name in SHELL_TOOLS:
-                    calls[use] = invocation(inp, cwd, rec)
+                    calls[use] = dict(invocation(inp, cwd, rec), id=use)
                 elif name == "write_stdin" and str(inp.get("session_id")) in sessions:
                     calls[use] = sessions[str(inp["session_id"])]
             elif p.get("type") == "function_call_output" and use in calls:
@@ -402,7 +418,7 @@ def executions(agent: str, transcript: str, cwd: str = "") -> list:
             if rec.get("type") == "assistant" and c.get("type") == "tool_use":
                 inp = c.get("input") or {}
                 if c.get("name") in SHELL_TOOLS and c.get("id"):
-                    calls[c["id"]] = invocation(inp, cwd, rec)
+                    calls[c["id"]] = dict(invocation(inp, cwd, rec), id=c["id"])
                 elif c.get("name") in gates.READ_TOOLS and c.get("id"):
                     reads[c["id"]] = gates._task_of(inp)
             elif rec.get("type") == "user" and c.get("type") == "tool_result":
@@ -644,34 +660,40 @@ def on_agent_brief(agent: str, tool_input: dict, project: str = "", activity: st
     return {**tool_input, "prompt": brief + extra}
 
 
-def on_stop(agent: str, data: dict, sess: dict):
+def on_stop(agent: str, data: dict, sess: dict, preview: bool = False):
     """-> reason to continue the turn (missing skills for the files it changed and the commands it ran), or None.
-    Updates `sess`."""
+    Updates `sess`: what it read (skills_offset, skills_loaded, files_changed, in one update, so a caller that stops
+    waiting keeps a consistent reading) and the skills the rules found since the last Stop that it has not asked yet
+    (skills_due). A `preview` (the PostToolUse checklist) asks nothing: it marks no skill as asked and keeps what is
+    due, so the Stop reads on from its offset and still asks; a Stop asks what is due and keeps none."""
     if not enabled():
         return None
     transcript = data.get("transcript_path")
     if not transcript:
         return None
     loaded, files, commands, offset = read(agent, transcript, int(sess.get("skills_offset") or 0))
-    sess["skills_offset"] = offset
-    sess["skills_loaded"] = sorted(set(sess.get("skills_loaded") or []) | loaded)
-    changed = sorted(set(sess.get("files_changed") or []) | set(files))
-    sess["files_changed"] = changed[-300:]
-    if data.get("stop_hook_active") or not (files or commands):
+    sess.update(skills_offset=offset, skills_loaded=sorted(set(sess.get("skills_loaded") or []) | loaded),
+                files_changed=sorted(set(sess.get("files_changed") or []) | set(files))[-300:])
+    due = dict(sess.pop("skills_due", None) or {})  # skill -> [why, what needs it], from earlier previews
+    if data.get("stop_hook_active"):
         return None
-    have = installed(agent)
+    if files or commands:
+        have = installed(agent)
+        hits = [(r, ", ".join(Path(f).name for f in m[:3]) + (" …" if len(m) > 3 else ""))
+                for r, m in rules_for_files(delivered(list(dict.fromkeys(files))))]  # a file written again: read once
+        hits += [(r, ", ".join(f"`{c}`" for c in ran)) for r, ran in rules_for_commands(commands)]
+        for r, what in hits:
+            for s in required(r, agent):
+                if s in have and s not in due:
+                    due[s] = [r["why"], what]
     nudged = set(sess.get("skills_nudged") or [])
-    missing = {}  # skill -> (why, what needs it)
-    hits = [(r, ", ".join(Path(f).name for f in m[:3]) + (" …" if len(m) > 3 else ""))
-            for r, m in rules_for_files(delivered(files))]
-    hits += [(r, ", ".join(f"`{c}`" for c in ran)) for r, ran in rules_for_commands(commands)]
-    for r, what in hits:
-        for s in required(r, agent):
-            if s in have and s not in sess["skills_loaded"] and s not in nudged and s not in missing:
-                missing[s] = (r["why"], what)
+    missing = {s: v for s, v in due.items() if s not in sess["skills_loaded"] and s not in nudged}
+    if preview and missing:
+        sess["skills_due"] = missing
     if not missing:
         return None
-    sess["skills_nudged"] = sorted(nudged | set(missing))
+    if not preview:
+        sess["skills_nudged"] = sorted(nudged | set(missing))
     parts = [f"`{s}` ({why}) for {what}" for s, (why, what) in missing.items()]
     return ("devkit: your turn changed files or ran commands that need skills you have not loaded in this session: " +
             "; ".join(parts) + f". Load each {how_to_load(agent)}, review your work against it, fix what it finds, "

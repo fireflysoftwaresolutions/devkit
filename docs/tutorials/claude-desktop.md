@@ -128,9 +128,9 @@ macOS shows a notification when a run finishes or gets blocked, so you can switc
 
 ### When devkit waits for you
 
-In auto, the default, the crew goes on with the recommended option of each decision and records it, so nothing
-waits for your answer, and the **You** line names only what you alone can do on your Mac or account, such as signing
-in. In guided mode (`dev crew mode guided`), a crew member that reaches a choice that is yours, for example whether
+In auto, the default, the crew takes technical decisions with their recommended option and records them. Taste, and what
+only you may decide, such as spending or publishing, wait for you on the **You** line, next to what you alone can do on
+your Mac or account, such as signing in. In guided mode (`dev crew mode guided`), a crew member that reaches a choice that is yours, for example whether
 finished books move to the bottom of the list, stops, and Claude shows you the question with its options and a
 recommendation. Pick an option or type your answer; the tech lead records it and the member goes on.
 

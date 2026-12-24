@@ -158,6 +158,14 @@ def diff_claude(settings=None):
     return out
 
 
+def diff_claude_defaults() -> list:
+    """The settings devkit gives a person who has none of their own (setup.claude_defaults) and that are missing. Not
+    part of diff_claude: the ConfigChange hook refuses a change to what devkit manages, and these are theirs."""
+    from .setup import claude_defaults
+    s = read_json(CLAUDE_HOME / "settings.json", {}) or {}
+    return [Drift("claude", k, MISSING, v) for k, v in claude_defaults(s).items()] if isinstance(s, dict) else []
+
+
 def diff_codex(rpc=None):
     """Codex's managed config keys that differ, and each event whose devkit hooks are not all listed and trusted. A
     hook counts as devkit's only when it is declared exactly as config/codex/hooks.json renders it (the identity
@@ -214,7 +222,10 @@ def diff_skills():
     if not isinstance(managed, dict):  # before 26.11.0: every skill went to both agents
         managed = {n: ["claude", "codex"] for n in managed}
     out = []
+    turned_on = core.CFG.get("agents") or {}
     for agent, home in (("claude", CLAUDE_HOME / "skills"), ("codex", AGENTS_HOME / "skills")):
+        if not turned_on.get(agent, True):  # devkit took its links out and links none there: no drift to repair
+            continue
         for n, agents in managed.items():
             if agent in agents and not (home / n / "SKILL.md").exists():
                 out.append(Drift("skills", f"{tilde(home)}/{n}", MISSING, "linked"))
@@ -348,7 +359,8 @@ def project_overrides(root=None) -> list:
 
 def diff(include_codex=True):
     agents = core.CFG.get("agents", {})
-    out = (diff_claude() if agents.get("claude", True) else []) + diff_instructions() + diff_skills() + diff_git()
+    out = (diff_claude() + diff_claude_defaults() if agents.get("claude", True) else []) + diff_instructions() \
+        + diff_skills() + diff_git()
     if include_codex and agents.get("codex", True) and core.have("codex"):
         out += diff_codex()
     return out

@@ -1,6 +1,6 @@
 ---
 name: cicd
-description: Set up, diagnose and fix CI/CD pipelines on GitHub Actions, GitLab CI, Bitbucket Pipelines and Azure Pipelines—fast (caching, cancel superseded runs, test reports that allow re-running only failed tests, sharding), reliable (lockfile installs, pinned tools, no hidden failures) and DevSecOps by default (least privilege, actions pinned by SHA, secret/SAST/SCA/IaC/container scanning, SBOM and signing on release, protected deploys). Uses `dev ci audit` (findings with fixes; `--fix` for safe GitHub autofixes) and `dev ci init` (a pinned pipeline for the detected stack). Use when creating or changing a pipeline, when CI is slow, flaky or failing, when taking over an old or external project, and before a project's first release.
+description: Set up, diagnose and speed up CI/CD pipelines on GitHub Actions, GitLab, Bitbucket and Azure, secure by default (`dev ci audit`, `dev ci init`). Use when creating or changing a pipeline, when CI is slow, flaky or failing, when taking over a project, and before its first release.
 ---
 
 # CI/CD pipelines

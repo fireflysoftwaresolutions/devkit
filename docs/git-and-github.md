@@ -6,8 +6,8 @@ one command that fixes it instead of costing a CI run. People and agents use the
 same rules in auto and in guided mode; the one difference is an agent's `dev backup` under the `ask` policy (see
 [Delivery › Back up early, CI once](delivery.md#back-up-early-ci-once)). The mode decides who answers the crew's
 decisions: in guided mode, the tech
-lead asks you before a push, a merge, or a release that is your decision; in auto, the default, he takes the
-recommended option, records it, and goes on (see [The crew › Guided or automatic](crew.md#guided-or-automatic)).
+lead asks you before a push, a merge, or a release that is your decision; in auto, the default, he pushes and
+merges what you asked for, and publishing waits for your word unless your request gave it (see [The crew › Guided or automatic](crew.md#guided-or-automatic)).
 
 Every command prints one line or a short table, plain text when its output is not a terminal; the read commands also
 take `--json`. A refusal exits with `2` and prints the reason and the fix; a failed operation exits with `1`. The

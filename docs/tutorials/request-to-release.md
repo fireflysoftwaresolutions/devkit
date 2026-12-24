@@ -41,6 +41,11 @@ use it. Use the crew, and ship it as the project's first release.
 The request holds five kinds of work: the package itself, its tests, a CI workflow, the docs, and a release.
 "Use the crew" asks the tech lead to hand them to specialists; without it, he does work under ten minutes himself.
 
+The tech lead first says the size of the work in one line. This request is a **feature**: a small package, no other
+system, no money, no personal data. A **fix** would have no plan at all. A **product** would start with its stages, and
+no code before its design is reviewed (see [The crew › How work flows](../crew.md#how-work-flows)). Say so when you see
+it otherwise: "treat it as a fix."
+
 ## Step 3: read the plan
 
 The reply starts with the status block, then the plan. For example:
@@ -87,7 +92,7 @@ dev crew raci backend
 In the conversation you see the commands the tech lead runs to record the plan. They look like this:
 
 ```bash
-dev progress start "Unit converter" --estimate 1h30m --plan "package=30m [backend]; tests=20m after package [testing]; \
+dev progress start "Unit converter" --size feature --estimate 1h30m --plan "package=30m [backend]; tests=20m after package [testing]; \
   ci=15m after tests [cicd]; docs=15m after package [docs]; review=20m after tests, docs [review]; \
   ci-review=10m after ci [security]; release=15m after review, ci-review [release]"
 dev progress assign package --to Tank --scope "src/**,pyproject.toml" --activity backend
@@ -107,19 +112,22 @@ description, for example `Backend engineer (Tank): package`. While the crew work
 - **Each member works in its own lane.** A lane has its own step, its own active time, and its own scope: an edit
   outside it gets advice, so two members keep to separate files. Each member also gets its own scratch folder
   for temporary files.
+- **Tests come first.** Before the code, the member writes tests that fail because the behavior is missing, and
+  `dev test red` records it. The reviewer reads that record.
 - **Each member records its step.** When it finishes, a member runs `dev progress step "…" --step package --check
   "<evidence>"`, for example the tests it ran. The step closes on that evidence, and the steps after it become ready.
   On a long step, it posts `dev progress note` with partial evidence.
 - **Members ask, the tech lead answers.** A member with a question runs `dev crew ask`, and the tech lead answers
-  with `dev crew answer`. A choice that is yours, such as whether `convert` rounds to two decimals, comes to you in
-  Claude Code's question dialog: the options, the recommended one first. Click one; the member goes on with your answer.
+  with `dev crew answer`. In auto, he takes technical choices, and the next update tells you those you will notice, such as whether `convert`
+  rounds to two decimals. A choice of taste or one only you may take comes to you in Claude Code's question dialog: the
+  options, the recommended one first. Click one; the member goes on with your answer.
 - **Every report is checked.** A member's report must start with its own status block and pass the crew gates: it
   ran the proofs its procedure names, loaded its skills, left no unfinished work, and wrote tests that can fail. A
   report that misses one goes back to the member once.
 - **The tech lead waits without polling.** Before he ends a turn while members work, he arms one wait,
   `dev watch --wait`, which wakes him for their questions, finished steps, and CI results.
 
-You get a progress update after each finished step. To see the whole run at once, run this in the second window:
+You get an update when there is something to open, decide, or know. To see the whole run at once, run this in the second window:
 
 ```bash
 dev crew graph --latest
@@ -172,7 +180,7 @@ The Release engineer takes the release step. devkit ships with one push and one 
 
 devkit holds none of these actions for your approval: the agents act with your permissions. In guided mode, the tech
 lead asks you before the release as a decision, for example `D2 · Release v26.11.0 now?`, and goes on with your
-answer; in auto, he goes on and reports it. Protect `main` on GitHub (required pull requests and checks) when you want
+answer. In auto, "ship it" in your request is that answer; without it, publishing waits for you. Protect `main` on GitHub (required pull requests and checks) when you want
 a gate that holds whatever runs on your Mac.
 
 Follow CI from your second window while it runs:

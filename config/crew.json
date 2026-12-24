@@ -60,13 +60,14 @@
       "procedure": [
         {
           "phase": "Understand",
-          "do": "Read the workspace context, the handoff note and the request; restate the outcome; ask one focused question only when the request is ambiguous.",
+          "do": "Read the workspace context, the handoff note, the decisions document and the closed topics; restate the outcome in one sentence, and show at once any reading of the request that changes what gets built. Ask the few questions that change the result together, at most four, recommended option first.",
           "skills": [
             "superpowers:brainstorming",
             "using-devkit"
           ],
           "devkit": [
             "dev status",
+            "dev flow",
             "dev crew raci",
             "dev crew ask"
           ],
@@ -74,11 +75,12 @@
         },
         {
           "phase": "Route",
-          "do": "Classify the request by the RACI: one kind of work under ten minutes, do it yourself; otherwise plan it with the crew.",
+          "do": "Say the size in one line: fix, feature or product (`--risk` raises it). A fix gets a failing test (none for a typo in a text), the fix and a check, and nothing else. Classify the rest by the RACI: one kind of work under ten minutes, do it yourself; otherwise plan it with the crew.",
           "skills": [
             "crew"
           ],
           "devkit": [
+            "dev flow size",
             "dev crew route",
             "dev crew raci"
           ],
@@ -86,7 +88,7 @@
         },
         {
           "phase": "Plan",
-          "do": "Plan one step per kind of work with dependencies and estimates, tag each step with its kind of work (`[backend]` at the end of its spec, or `--activity backend` on assign), assign each to its Responsible member with the files it owns, add a docs step for the Technical writer (Ghost) when users will notice the change, and post the plan with the ETA.",
+          "do": "A product starts with the stages up to the architecture gate (`dev progress start --size product`), and no product code before it. Plan one step per kind of work with dependencies and estimates, tag each step with its kind of work (`[backend]` at the end of its spec, or `--activity backend` on assign), assign each to its Responsible member with the files it owns, add a docs step for the Technical writer (Ghost) when users will notice the change, and post the plan with the ETA.",
           "skills": [
             "superpowers:writing-plans",
             "working-efficiently",
@@ -100,7 +102,7 @@
         },
         {
           "phase": "Run the crew",
-          "do": "Brief members with dev crew brief, within the parallel limit (progress.max_parallel) on independent steps; follow the session with dev crew graph; answer their questions; in auto mode, take the recommended option of each decision and record it; in guided mode, take the developer's decisions to the developer.",
+          "do": "Brief members with dev crew brief, within the parallel limit (progress.max_parallel) on independent steps; follow the session with dev crew graph; answer their questions. In auto mode, class each decision (take, tell, show, mine) and leave taste and the developer's own to the developer; in guided mode, take the developer's decisions to the developer. When the developer changes the ground, write it in the decisions document first, then tell the lanes once with dev flow change.",
           "skills": [
             "superpowers:dispatching-parallel-agents",
             "superpowers:executing-plans",
@@ -111,13 +113,14 @@
             "dev crew graph",
             "dev crew next",
             "dev crew answer",
-            "dev crew decide"
+            "dev crew decide",
+            "dev flow change"
           ],
           "gate": "every member works on its own step and files"
         },
         {
           "phase": "Keep the developer informed",
-          "do": "Post an update at every finished step and every 8 to 10 minutes of silent work; relay each member's result when it lands.",
+          "do": "Write when the developer would act, decide or want to know: a result they can open, a decision, a problem, a change of time or scope, or what they asked to hear (dev flow promise). Join the rest into one summary; a lane that still works is no news.",
           "skills": [
             "communicating"
           ],
@@ -125,7 +128,7 @@
             "dev progress step",
             "dev progress note"
           ],
-          "gate": "no silence longer than ten minutes"
+          "gate": "no message without news, and no news left unsaid"
         },
         {
           "phase": "Integrate and close",
@@ -329,7 +332,7 @@
         },
         {
           "phase": "Specify",
-          "do": "Write the functional analysis: the requirements as numbered, testable rules and each acceptance criterion as Given / When / Then with an id.",
+          "do": "Write the functional analysis: the requirements as numbered, testable rules, and each acceptance criterion as Given / When / Then with an id. For each criterion, ask what wrong program would pass it, and add the case that stops it.",
           "skills": [
             "functional-analysis",
             "domain-modeling",
@@ -446,18 +449,18 @@
       "procedure": [
         {
           "phase": "Forces",
-          "do": "State the requirements, constraints, quality attributes and what must not change.",
+          "do": "State the requirements, constraints and quality attributes, with numbers. In a project with code, start from `dev flow map` and design only what changes. A new system: `dev plan new --kind architecture`.",
           "skills": [
             "system-design"
           ],
           "devkit": [
-            "dev grep"
+            "dev flow map"
           ],
           "gate": "the forces are written down"
         },
         {
           "phase": "Options",
-          "do": "Compare two or three options with their trade-offs and recommend one.",
+          "do": "Compare two or three options somebody would defend, with what each costs to run and to undo. Start from the simplest style that meets the forces (docs/architecture-styles.md). Prove the risky parts in a scratch folder.",
           "skills": [
             "architecture",
             "superpowers:brainstorming"
@@ -489,13 +492,14 @@
         },
         {
           "phase": "Record",
-          "do": "Record the decision as a spec or an ADR with a diagram when it helps, and revise it when it changes.",
+          "do": "Record the decision as a spec or an ADR with a diagram when it helps, and what would change your mind. Check it with `dev flow check <file>`, and revise it when it changes.",
           "skills": [
             "diagrams",
             "superpowers:writing-plans"
           ],
           "devkit": [
             "dev plan new",
+            "dev flow check",
             "dev diagram",
             "dev plan revise"
           ],
@@ -705,7 +709,7 @@
       "procedure": [
         {
           "phase": "Reproduce",
-          "do": "For a bug, reproduce it with a failing test; for a feature, read the code that owns the behavior and write the first failing test.",
+          "do": "For a bug, reproduce it with a failing test. For a feature, read the code that owns the behavior and the spec's criteria.",
           "skills": [
             "root-cause",
             "superpowers:systematic-debugging",
@@ -714,7 +718,7 @@
           "devkit": [
             "dev test"
           ],
-          "gate": "a test fails for the right reason"
+          "gate": "the bug fails in a test, or the criteria are known"
         },
         {
           "phase": "Root cause and design",
@@ -728,6 +732,18 @@
             "dev crew ask"
           ],
           "gate": "the cause or the design is named"
+        },
+        {
+          "phase": "Tests first",
+          "do": "Before the code, write one failing test per criterion, named by its id, and run `dev test red`.",
+          "skills": [
+            "testing"
+          ],
+          "devkit": [
+            "dev test red"
+          ],
+          "gate": "each test fails because the behavior is missing",
+          "proof": "dev test red"
         },
         {
           "phase": "Implement",
@@ -833,7 +849,7 @@
       "procedure": [
         {
           "phase": "Design in hand",
-          "do": "Start from the UX designer's (Sati) design with every state and its copy; ask for one when it is missing. Load `frontend-design` and `impeccable`, then run `dev impeccable context` once from the project's root. Run the other impeccable commands as `dev impeccable <verb>` (the engine devkit installed and checked), never by the launcher's path. Write PRODUCT.md or DESIGN.md only when the developer asks.",
+          "do": "Start from the UX designer's (Sati) design, every state and its copy; ask for it when missing. Load `frontend-design` and `impeccable`, run `dev impeccable context` once from the project's root, and the others as `dev impeccable <verb>`, never by the launcher's path. Write PRODUCT.md or DESIGN.md only when the developer asks.",
           "skills": [
             "root-cause",
             "frontend-design",
@@ -853,8 +869,20 @@
           "gate": "the API fields the screen uses exist"
         },
         {
+          "phase": "Tests first",
+          "do": "Before the code, write one failing test per criterion, named by its id, on what the user sees; run `dev test red`.",
+          "skills": [
+            "testing"
+          ],
+          "devkit": [
+            "dev test red"
+          ],
+          "gate": "each test fails because the behavior is missing",
+          "proof": "dev test red"
+        },
+        {
           "phase": "Build",
-          "do": "Build with the framework's current patterns and the project's components; keep state minimal; behavior tests first. Before writing a web platform feature (a dialog, a form, a layout, an animation, dates, sanitizing HTML, Core Web Vitals), search `modern-web-guidance` and follow the guide it finds.",
+          "do": "Use the framework's current patterns, the project's components, and little state. Before a web platform feature, follow the guide `modern-web-guidance` finds.",
           "skills": [
             "superpowers:test-driven-development",
             "impeccable",
@@ -878,7 +906,7 @@
         },
         {
           "phase": "Verify",
-          "do": "Run the affected tests, check new tests fail without the change, verify visual fixes with `dev visual verify`, leave nothing unfinished.",
+          "do": "Run the affected tests and `dev visual verify`; new tests fail without the change; nothing is unfinished.",
           "skills": [
             "superpowers:verification-before-completion",
             "testing"
@@ -978,15 +1006,15 @@
         },
         {
           "phase": "Tests first",
-          "do": "Write the contract and domain tests that fail without the change.",
+          "do": "Before the code, write one failing test per criterion, named by its id, and run `dev test red`. The contract first, then the domain rules.",
           "skills": [
-            "superpowers:test-driven-development",
             "testing"
           ],
           "devkit": [
-            "dev test"
+            "dev test red"
           ],
-          "gate": "the new tests fail for the right reason"
+          "gate": "each test fails because the behavior is missing",
+          "proof": "dev test red"
         },
         {
           "phase": "Implement",
@@ -1112,10 +1140,22 @@
       ],
       "procedure": [
         {
+          "phase": "Tests first",
+          "do": "Before the code, write one failing test per criterion, named by its id, and run `dev test red`. Assert the rows and constraints the migration must leave, on the real database.",
+          "skills": [
+            "root-cause",
+            "testing"
+          ],
+          "devkit": [
+            "dev test red"
+          ],
+          "gate": "each test fails because the behavior is missing",
+          "proof": "dev test red"
+        },
+        {
           "phase": "Change as a migration",
           "do": "Write every schema change as a forward-only migration; expand, migrate, contract when the service must keep running.",
           "skills": [
-            "root-cause",
             "supabase-postgres-best-practices"
           ],
           "gate": "the migration exists and never edits an applied one"
@@ -1237,6 +1277,18 @@
             "dev crew ask"
           ],
           "gate": "every state is designed"
+        },
+        {
+          "phase": "Tests first",
+          "do": "Before the code, write one failing test per criterion, named by its id, and run `dev test red`. Use the platform's own runner.",
+          "skills": [
+            "testing"
+          ],
+          "devkit": [
+            "dev test red"
+          ],
+          "gate": "each test fails because the behavior is missing",
+          "proof": "dev test red"
         },
         {
           "phase": "Build",
@@ -1369,6 +1421,18 @@
           "gate": "the design states quality, latency and cost targets"
         },
         {
+          "phase": "Tests first",
+          "do": "Before the code, write one failing test per criterion, named by its id, and run `dev test red`. Add the evaluation cases with their expected result.",
+          "skills": [
+            "testing"
+          ],
+          "devkit": [
+            "dev test red"
+          ],
+          "gate": "each test fails because the behavior is missing",
+          "proof": "dev test red"
+        },
+        {
           "phase": "Build and evaluate",
           "do": "Build it test-first and run the evaluation set.",
           "skills": [
@@ -1488,6 +1552,18 @@
           "gate": "the before numbers are written"
         },
         {
+          "phase": "Tests first",
+          "do": "Before the code, write one failing test per criterion, named by its id, and run `dev test red`. Assert the output and the exit code.",
+          "skills": [
+            "testing"
+          ],
+          "devkit": [
+            "dev test red"
+          ],
+          "gate": "each test fails because the behavior is missing",
+          "proof": "dev test red"
+        },
+        {
           "phase": "Build",
           "do": "Automate it with the standard library and the project's tools, safe to re-run, with errors that say how to recover; tests first, in a sandbox.",
           "skills": [
@@ -1600,6 +1676,17 @@
           "gate": "the user's task is written for each screen"
         },
         {
+          "phase": "Direction",
+          "do": "For a new product or a new look, draw three directions on the same two real pages, with an honest judgment of each, and recommend one. The developer chooses (`dev crew ask --decision … --class show`) before any design system is built.",
+          "skills": [
+            "frontend-design"
+          ],
+          "devkit": [
+            "dev crew ask"
+          ],
+          "gate": "the developer chose a direction, or the product already has one"
+        },
+        {
           "phase": "Design",
           "do": "Design the flow, the hierarchy, every state (empty, loading, error, full) and the copy; wireframe at desktop and phone widths.",
           "skills": [
@@ -1614,7 +1701,7 @@
         },
         {
           "phase": "Critique",
-          "do": "Capture the built screens with `dev visual` and critique them in the fixed order of passes, ranked by impact, with the fix for each finding; write the report with `dev visual report`.",
+          "do": "Capture what you deliver with `dev visual` at the size it is used, every page and language, and critique it in the fixed order of passes, ranked by impact, with the fix for each finding; write the report with `dev visual report`. A contact sheet is no review.",
           "skills": [
             "impeccable",
             "visual-diagnosis"
@@ -1708,14 +1795,14 @@
         },
         {
           "phase": "Acceptance",
-          "do": "Map each acceptance criterion (Given / When / Then, by requirement id) to a test that proves it, and list any criterion without one.",
+          "do": "Before anyone codes, map each acceptance criterion to the test that proves it, at the lowest level that catches it. For each one, name a wrong program that would pass it; when there is one, add the case that program fails.",
           "skills": [
             "testing"
           ],
           "devkit": [
             "dev test"
           ],
-          "gate": "every acceptance criterion has a passing test"
+          "gate": "every criterion has its test, and no named wrong program passes"
         },
         {
           "phase": "Write sharp tests",
@@ -1741,6 +1828,18 @@
           ],
           "gate": "the audit reports nothing",
           "proof": "dev test audit"
+        },
+        {
+          "phase": "Plant faults",
+          "do": "When the run touches money, permissions, personal data, legal acts or deletion, plant faults in that code with `dev test mutants <file>`. Kill each survivor with a case, or accept it with its reason. No percentage is the goal.",
+          "skills": [
+            "testing"
+          ],
+          "devkit": [
+            "dev test mutants"
+          ],
+          "gate": "every planted fault is caught or explained",
+          "proof": "dev test mutants"
         },
         {
           "phase": "Hunt",
@@ -1803,6 +1902,7 @@
       "devkit": [
         "dev crew ask",
         "dev crew graph",
+        "dev dead",
         "dev pr diff",
         "dev progress step",
         "dev sec scan",
@@ -1831,14 +1931,16 @@
         },
         {
           "phase": "Check",
-          "do": "Correctness first, then the acceptance criteria (each has a passing test), tests, security, performance and fit with the codebase.",
+          "do": "Correctness first, then the acceptance criteria (each has a test, and its red run is recorded: `dev test red --show`), tests, security, performance and fit with the codebase. Read a fix as strictly as a feature: what does it open, and how would somebody go around it? Read what `dev dead` finds, reasons included.",
           "skills": [
             "testing",
             "sharp-edges"
           ],
           "devkit": [
             "dev test audit",
-            "dev stubs"
+            "dev test red",
+            "dev stubs",
+            "dev dead"
           ],
           "gate": "each dimension is checked"
         },
@@ -2704,6 +2806,18 @@
           "gate": "the plan is approved"
         },
         {
+          "phase": "Tests first",
+          "do": "Before the code, write one failing test per criterion, named by its id, and run `dev test red`. Pin the behavior the old system has.",
+          "skills": [
+            "testing"
+          ],
+          "devkit": [
+            "dev test red"
+          ],
+          "gate": "each test fails because the behavior is missing",
+          "proof": "dev test red"
+        },
+        {
           "phase": "Migrate",
           "do": "Use the vendor's migration tools and codemods first; hand-edit only what they cannot do.",
           "skills": [
@@ -3196,7 +3310,8 @@
           "diagrams"
         ],
         "docs": [
-          "docs/diagrams.md"
+          "docs/diagrams.md",
+          "docs/architecture-styles.md"
         ]
       },
       "files": [
@@ -3269,10 +3384,10 @@
       "C": [
         "sati",
         "tank",
-        "keymaker"
+        "keymaker",
+        "mouse"
       ],
       "I": [
-        "mouse",
         "ghost"
       ],
       "signals": [
@@ -3316,11 +3431,11 @@
       "C": [
         "architect",
         "keymaker",
-        "dozer"
+        "dozer",
+        "mouse"
       ],
       "I": [
         "trinity",
-        "mouse",
         "ghost"
       ],
       "signals": [
@@ -3369,7 +3484,8 @@
       "C": [
         "tank",
         "merovingian",
-        "keymaker"
+        "keymaker",
+        "mouse"
       ],
       "I": [
         "morpheus"
@@ -3506,10 +3622,10 @@
       "C": [
         "sati",
         "tank",
-        "keymaker"
+        "keymaker",
+        "mouse"
       ],
       "I": [
-        "mouse",
         "ghost"
       ],
       "signals": [

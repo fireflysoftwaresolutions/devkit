@@ -8,7 +8,8 @@ through the [`visual-diagnosis` skill](../plugin/skills/visual-diagnosis/SKILL.m
 
 [How it works](#how-it-works) · [Before you start](#before-you-start) · [Review one screen](#review-one-screen) ·
 [Review a flow or a product](#review-a-flow-or-a-product) · [Fix and verify](#fix-and-verify-a-finding) ·
-[Decks and pictures](#review-a-deck-a-pdf-or-a-picture-someone-sent) · [Reference](#reference)
+[Decks and pictures](#review-a-deck-a-pdf-or-a-picture-someone-sent) ·
+[Check a file](#check-a-drawing-a-page-or-a-deck-before-you-hand-it-over) · [Reference](#reference)
 
 ## How it works
 
@@ -183,13 +184,20 @@ dev visual capture http://127.0.0.1:4200/invoices --state "export failed" \
 
 The steps are `goto`, `click`, `fill`, `select`, `check`, `hover`, `press`, `scroll`, and `wait`, with Playwright
 locators, plus `route <glob> <status>|abort|hold` for error and loading states. Sign in with
-`--storage-state <file>`; the record names the file, never its content. Freeze a live clock with
-`--clock <ISO time>`.
+`--storage-state <file>`: a path relative to the folder you are in, or to the project's root. The record names the
+file by its path in the project, never its content. Freeze a live clock with `--clock <ISO time>`.
+
+At a width under 768 px the browser is a touch screen, as a phone is: `(hover: none)` and `(pointer: coarse)` rules
+apply, and the record says `touch: true`.
 
 Before the full-page picture, devkit scrolls through the page so that lazy images and content shown on scroll load,
-waits up to 5 s for those images to decode, and scrolls back to where the steps left the page. One capture, with
-its steps and checks, takes at most 90 s, and its picture is at most 16,384 CSS px high: a taller page is cut there,
-in the picture and the description, and the record keeps the page's full height.
+waits up to 5 s for those images to decode, and scrolls back to where the steps left the page. A bar that sticks to
+the window would then cover a piece of the page that a reader sees as soon as they scroll on, so devkit puts it back
+in its place first, for the picture and the checks alike: a `position: sticky` bar where it stands in the flow, and
+a `position: fixed` bar at the top of the page. The bars of an open dialog or overlay stay where they are.
+
+One capture, with its steps and checks, takes at most 90 s, and its picture is at most 16,384 CSS px high: a taller
+page is cut there, in the picture and the description, and the record keeps the page's full height.
 
 A recipe runs again on `capture --again` and `verify`, and records sync from your teammates, so a replay reads the
 storage-state file and a document only from inside the project you run it in: a relative path is the project's, and
@@ -223,6 +231,13 @@ project, for example `e2e/.auth/clerk.json`.
      and names what it measured. When the anchor was found by its old position only, a check that no longer fires
      there does not verify the finding: the element may have moved with its defect, so the finding keeps its status
      and waits for a reviewer.
+   - When a step of the recipe acts on something that is gone (the button moved to another page), the fix cannot be
+     shown on that recipe. Capture the screen as it is now, and a reviewer accepts the fix on that capture:
+     `dev visual verify VF-… --accept --on VC-… --why "…"`. devkit refuses a capture taken before the fix, an
+     experiment, one the finding's check did not run on, and one where that check still fires on the element. The
+     capture shows the finding's own route; when the fix moved the screen, the reviewer names the new one with
+     `--route "/org/people"`, and the finding's history and the report show both. An app that is down, or a page
+     that does not load, never opens this way.
    - A finding from judgment, or one whose anchor was found by its old position only, waits for a reviewer, who sees
      the before and after crops side by side; a finding on a picture someone sent waits for a reviewer who looks at
      the screen again. When the picture before is on another Mac, the message asks the reviewer to look at the new
@@ -237,7 +252,11 @@ project, for example `e2e/.auth/clerk.json`.
      the picture is on (`studio (m-0000beef)`). A judgment finding then waits for a reviewer who looks at the new
      capture and accepts it with `dev visual verify VF-… --accept --why "…"`.
    - A structure finding is decided by `dev visual map check`: verify first walks again the journey its signal is
-     on, with a capture of each step, or crawls the map again from its start screen, then checks.
+     on, with a capture of each step, or crawls the map again from its start screen, then checks. The walk uses the
+     address, sign-in file, widths, themes, and emulation its earlier captures record; the crawl uses the options of
+     the map's last crawl (sign-in file, steps, depth, `--avoid`, and `--exclude`).
+   - Before it starts a browser, verify asks the app once for its first byte. An app that refuses the connection, or
+     sends nothing in 30 s, is reported at once for every finding on it.
    - When the recapture fails because the app is down or a step finds nothing, the finding keeps its status, and
      its verification records the error and the commit, which the report shows under **Could not verify**. Fix the
      cause and verify again.
@@ -262,7 +281,11 @@ project, for example `e2e/.auth/clerk.json`.
    the rounding of the boxes. An element that moved by the same offset as its nearest matched ancestor is not
    listed, and neither is one inside an element that appeared or disappeared.
 
-3. To close a finding without a fix (an open, fixing, reopened, or fixed one), give the reason. `wontfix` on a P0
+3. When a reviewer finds that a fix does not hold, or a verified problem comes back, send the finding back:
+   `dev visual finding set VF-… --status open --why "…"`. It becomes `reopened` and loses its verification, so the
+   next fix needs new evidence; its history names the capture of the earlier one.
+
+4. To close a finding without a fix (an open, fixing, reopened, or fixed one), give the reason. `wontfix` on a P0
    or P1 finding needs a recorded decision of the Product owner:
 
    ```bash
@@ -300,12 +323,50 @@ command to capture the same recipe on their Mac. To show them the pictures thems
 the pictures that a finding (or, with `VA-…`, an audit) uses into the handoff repository as WebP files: at most 400 KB
 each and 8 MB an audit. It refuses a capture of a remote host and a picture that no longer matches its record.
 
+## Check a drawing, a page, or a deck before you hand it over
+
+`dev visual check <file>` draws an SVG or a local HTML file at the size it is used at and fails (exit 1) on what a
+reader would see wrong. It opens no audit and records nothing, so run it on every drawing, page, or deck you made
+before you call it ready:
+
+```bash
+dev visual check docs/images/flow.svg                       # at its own size
+dev visual check docs/images/flow.svg --viewport 830x600    # as wide as the page that shows it
+dev visual check docs/images                                # every SVG and HTML file of the folder
+dev visual check deck.html --viewport 1920x1080 --next "press ArrowRight"
+```
+
+```text
+✗ docs/images/flow.svg · 640×320 · 1 problem
+  #1 near-miss-alignment  4 px off its row · at 240,44 120×60
+  not checked: contrast, so text may be unreadable on its color
+```
+
+A deck that shows one slide at a time needs `--next`, the step that shows the next slide: devkit checks each state
+until a step changes nothing, and says how many states it saw (`12 states seen`): compare that with the number of
+slides. Slides that no state showed are a problem of their own (`not-shown`), and so is a single state of a file that
+shows signs of more: a key that decks use (Right, Page Down, Space) changes what is shown, a counter reads `1 / 12`,
+or a button is named Next. A deck drawn on a canvas, or one that moves on only by a click elsewhere, shows no such
+sign, so read the count.
+
+An HTML file asks no other host for anything: devkit stops each request, such as a web font or a script's fetch, and
+lists it (`blocked-part`), since the file was checked without it. `--remote` lets them through. An SVG must be
+well-formed XML in the SVG namespace, or devkit refuses it, as a browser would not draw it.
+
+Contrast is not checked, and each result says so. `--do` runs steps before the check, `--theme dark` checks the dark theme, and
+`--only clipped-text,short-connector` runs the checks you name. [File checks](#file-checks) lists the ones that fail
+a file. For a diagram made from a spec, run `dev diagram check` on the spec too: it checks contrast, type size, and
+edges that cross. A PDF gets its checks as a capture: `dev visual screen deck.pdf`.
+
 ## Reference
 
 ### Commands
 
 Every command takes `-p <owner/repo>`; the default is the current project. `capture` uses the audit open in this
-session, or the one `--audit` names.
+session, or the one `--audit` names. A capture taken into the wrong audit moves with `--move`; one that should not
+exist goes with `--remove`, which is refused while a finding, a walk, or a later capture rests on it, and once it holds
+a judgment, a pass, or a triaged signal. The histories of the audits keep who did it and why. A move that another
+command interrupts is finished by running it again.
 
 ```text
 # start an audit of a scope (each of the five commands opens one when none is open, then captures)
@@ -342,7 +403,11 @@ dev visual capture <url|file> [--state "<name>"] [--node <id>] [--viewport WxH .
                  [--vision deuteranopia|protanopia|tritanopia|achromatopsia|blurred] [--pages 1-12]
                  [--mask "<selector>" ...] [--css "<rules>"] [--remote] [--no-check] [--audit VA-…]
 dev visual capture --again VC-…            the same recipe, now, on the working tree
+dev visual capture VC-… --remove --why "…"               take a stray capture out of its audit
+dev visual capture VC-… --move --audit VA-… --why "…"    put a capture, with its findings, into another audit
 dev visual check <VC-…|VA-…> [--only <check,...>] [--remote]   run the checks again on a capture's recipe, or each of an audit's
+dev visual check <file.svg|file.html|folder> [--viewport WxH ...] [--theme light|dark] [--do "<step>" ...]
+                 [--next "<step>"] [--only <check,...>] [--remote]        check a file before you hand it over
 dev visual signal ls [VC-…|VA-…] [--untriaged]
 dev visual signal dismiss (VC-…#<n> | --check <check> [--rule <rule>] [--audit VA-…]) --why "<reason>" [--model <id>|human]
 dev visual pass <VC-…|VA-…> <pass> (--clean "<what was checked>" | --na "<reason>" | --covered-by VF-…)
@@ -355,10 +420,10 @@ dev visual finding add [<VC-…>] (--element E<n> | --mark <n> | --selector "<cs
                  --evidence "<observed vs expected>" --fix "…" [--guide <modern-web-guidance id>] [--root VF-…]
 dev visual finding ls [--status open] [--severity P0,P1] [--pass <pass>] [--audit VA-…] [--json]
 dev visual finding show VF-… [--json]
-dev visual finding set VF-… (--status fixing|fixed --why "…" [--commit <sha>] | --severity P1 --why "…" | --root VF-…)
+dev visual finding set VF-… (--status fixing|fixed|open --why "…" [--commit <sha>] | --severity P1 --why "…" | --root VF-…)
 dev visual finding close VF-… --as wontfix|duplicate|not-a-problem --why "…" [--of VF-…] [--decision D<n>]
 dev visual finding task VF-…               a work item that links to the finding
-dev visual verify <VF-…|VA-…> [--accept --why "…"] [--remote]
+dev visual verify <VF-…|VA-…> [--accept [--on VC-… [--route "<new route>"]] --why "…"] [--remote]
 dev visual compare <VC-before> <VC-after>
 dev visual report [VA-…] [--md] [--open]
 dev visual share <VF-…|VA-…>
@@ -414,11 +479,11 @@ redacted name of its element.
 
 | Check | What fires it | Pass | Rule |
 | --- | --- | --- | --- |
-| `overlap` | Two visible text or control boxes cross by more than 2 px in both directions, neither holds the other, and neither is `position: fixed` or visually hidden (clipped to nothing, as screen-reader-only text is); `aria-hidden` decorations are left out. Text is compared one line box at a time, so the box around the lines of wrapped inline text crosses nothing on its own | `layout` | `wcag:2.5.8` when the first box is a control, otherwise `nielsen:8` |
+| `overlap` | Two visible text or control boxes, as far as the boxes that clip or scroll them show them, cross by more than 2 px in both directions, neither holds the other, and neither is `position: fixed` or visually hidden (clipped to nothing, as screen-reader-only text is); `aria-hidden` decorations are left out. Text is compared one line box at a time, so the box around the lines of wrapped inline text crosses nothing on its own | `layout` | `wcag:2.5.8` when the first box is a control, otherwise `nielsen:8` |
 | `page-overflow` | The document is wider than the viewport; the anchor is the outermost element that reaches furthest past its right edge | `responsive` | `wcag:1.4.10` |
 | `element-overflow` | Content spills more than 1 px out of a box with `overflow: visible` and crosses a sibling | `layout` | `nielsen:8` |
 | `truncation` | Text cut by `text-overflow: ellipsis` or a line clamp; form controls are left out. The signal keeps the full text, at most 120 characters, after redaction | `content` | `nielsen:6` |
-| `tap-target` | Advice at widths under 768 px: a control under 44×44 CSS px. A link inside a sentence is exempt, and a control with a label counts with the label's box | `accessibility` | `platform:touch-target-44` |
+| `tap-target` | Advice at widths under 768 px: a control under 44×44 CSS px. A link inside a sentence is exempt, and a control with a label counts with the label's box. A small control passes when a 44×44 square around its center takes the tap for it, as with a `::after` stretched over its card; when a smaller area does, the signal gives that area too | `accessibility` | `platform:touch-target-44` |
 | `min-text-size` | Text under 12 px; at widths under 768 px, body text (paragraphs, list items, table cells, quotes) under 16 px, as advice | `typography` | `ds:min-text-size` |
 | `layout-shift` | Cumulative layout shift over 0.1 during the load and the steps (the largest window of shifts less than 1 s apart, at most 5 s long, none right after input), anchored on the element that moved the most | `states` | `nielsen:1` |
 | `broken-image` | An image whose load ended without a picture | `content` | `nielsen:9` |
@@ -432,6 +497,25 @@ redacted name of its element.
 
 Advice signals (`tap-target`, body text under 16 px on a phone, and the results axe cannot decide) are
 recommendations: the `visual-diagnosis` skill rates a finding from one P3 at most.
+
+### File checks
+
+`dev visual check <file>` fails on `truncation`, `overlap`, `element-overflow`, `page-overflow`,
+`near-miss-alignment`, and `broken-image` of the screen checks, and on these, which measure what is drawn in HTML and
+SVG alike. "Almost" is more than 1 px and less than 8 px. Captures do not run them.
+
+| Check | What fires it | Rule |
+| --- | --- | --- |
+| `clipped-text` | Text that a clipping box, the slide, or the drawing's edge cuts by more than 1 px, or that runs out of the box it is written in. Text a reader can scroll to is left out | `ds:clipped-text` |
+| `near-miss-alignment` | A box almost on the line of its neighbor in a row (by top, middle, or bottom) or a column (by left, center, or right) | `ds:near-miss-alignment` |
+| `near-miss-size` | A box almost as wide or as high as its neighbor. A box as large as its own words need, such as a chip or a button, is left out | `ds:near-miss-size` |
+| `short-connector` | A line whose end, with its arrowhead, stops more than 1.5 px before the box it points at: at most 24 px before it with an arrowhead, 12 px without | `ds:short-connector` |
+| `not-shown` | Slides or panels beside the one that shows, hidden or moved out of the window, or one state seen of a file that shows signs of more, so nothing checked them | `ds:not-shown` |
+| `missing-part` | A part that is not there, or, in an SVG, another file it refers to instead of holding it (an SVG shown as an image loads none), or an id it does not hold | — |
+| `blocked-part` | A part an HTML file asks of another host, stopped without `--remote` | — |
+
+A box a reader does not see, such as the plain ground a label clears on its line, is no box. A box with no neighbor
+in its row or column has nothing to be compared with, so look at it yourself.
 
 ### Document checks
 
@@ -496,11 +580,11 @@ and why:
 | — | `finding add` | `open` |
 | `open`, `reopened` | `finding set --status fixing` | `fixing` |
 | `open`, `fixing`, `reopened` | `finding set --status fixed --commit` | `fixed` |
-| `open`, `fixing`, `fixed`, `reopened`, `verified` | `verify`: the check no longer fires, or `--accept` on a `fixed` finding that only a reviewer can judge (a judgment finding, a finding on an external picture, or one whose element was found by its old position only) | `verified` |
+| `open`, `fixing`, `fixed`, `reopened`, `verified` | `verify`: the check no longer fires, or `--accept` on a `fixed` finding that only a reviewer can judge (a judgment finding, a finding on an external picture, one whose element was found by its old position only, or, with `--on`, one whose recipe can no longer run) | `verified` |
 | `fixed`, `verified` | `verify`: the check still fires | `reopened` |
 | `open`, `fixing`, `reopened` | `verify`: the check still fires | unchanged |
 | `open`, `fixing`, `fixed`, `reopened` | `finding close --as …` | `wontfix`, `duplicate`, `not-a-problem` |
-| any closed state | `finding set --status open --why` | `reopened` |
+| `fixed`, `verified`, any closed state | `finding set --status open --why` | `reopened`, without its verification |
 
 ### Where records and pictures live
 
@@ -644,6 +728,12 @@ runs, and a marker inside the text is printed escaped (`<\<`), so the block ends
 | `The capture took longer than 90 s, the bound for one capture … Nothing was recorded.` | The steps and checks of one capture take at most 90 s. Use fewer steps, or wait for what the page shows instead of a fixed time |
 | `VF-… is still there: overlap fires again on VC-…. Status: reopened.` | The fix did not remove what the check measured, which the command prints below the line as data. Look at the difference picture the command printed, fix again, then verify again |
 | `VF-…  verified · overlap no longer fires on VC-… · nothing compared: the picture before was taken on studio (m-0000beef) and is not on this Mac` | The check decided on a new capture of the recipe here; the pictures were not compared, since the one before is on the Mac named. To see the difference too, run `dev visual verify VF-…` on that Mac |
+| `The storage state e2e/clerk.json is not a file in …` | The sign-in file is neither in the folder you are in nor at that path in the project. Save the sign-in state there, then run the command again |
+| `Could not verify VF-…: http://127.0.0.1:4200 did not answer (connection refused). Start the app, then verify again.` | The recipe's app is down, so no browser was started. Start it, then verify again |
+| `VF-…'s recipe can still run, as far as devkit knows, …` | `--accept --on` is for a finding whose recipe can no longer run. Run `dev visual verify VF-…` first; it says when the way is open |
+| `VC-… shows /about, not /members.` | `--accept --on` takes a capture of the finding's own screen. When the fix moved the screen there, add `--route "/about"` |
+| `VC-… is not removed: somebody reviewed it, and it holds 1 judgment, …` | Move it instead: `dev visual capture VC-… --move --audit VA-… --why "…"` |
+| `VC-… is not removed: VF-… rests on it.` | A finding, a walk, or a later capture uses it. A finding's capture can move with it: `dev visual capture VC-… --move --audit VA-… --why "…"` |
 | `Could not verify VF-…: … Status: fixed.` | The recapture or the comparison failed; the finding is unchanged. Fix what the message names (start the app, fix the step), then verify again |
 | `… are captures of different recipes (viewport differ)` | `dev visual compare` takes two captures of one recipe. Capture the recipe again with `dev visual capture --again VC-…` and compare those |
 | `The map changed to v5 on studio (m-0000beef).` | Another Mac changed the map; the message names it by the name its presence publishes, with its machine id, or as `another Mac (m-…)`. Run the command again |

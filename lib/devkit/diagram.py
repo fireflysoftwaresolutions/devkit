@@ -200,9 +200,6 @@ class Rect:
     def moved(self, dx, dy):
         return Rect(self.x + dx, self.y + dy, self.w, self.h)
 
-    def tup(self):
-        return (round(self.x, 1), round(self.y, 1), round(self.w, 1), round(self.h, 1))
-
 
 def seg_hits_rect(a, b, r: Rect, inset=2.0) -> bool:
     """Axis-aligned segment a→b crosses the rectangle interior (shrunk by inset)."""
@@ -238,6 +235,7 @@ class Model:
         self.reserved = []    # (Rect, what) kicker, legend, caption
         self.focal = 0
         self.primary_edges = []
+        self.unknown = []     # (node id, shape) shapes the engine does not draw
         self.wrapped = []     # (owner, lines, max_lines, max_w, widths)
         self.W = self.H = 0
 
@@ -339,11 +337,15 @@ def _arrow(pts, colour, width, kind="filled"):
 
 # --------------------------------------------------------------------------- flow layout (flow, state, c4)
 
+DOT_INSET = 2  # px between a start dot and the box it is laid out in
 SIDES = {"right": (1, 0), "left": (-1, 0), "bottom": (0, 1), "top": (0, -1)}
 C4_TYPES = {"person": ("actor", "neutral", "Person"), "system": ("box", "neutral", "Software system"),
             "container": ("box", "neutral", "Container"), "component": ("box", "neutral", "Component"),
             "external": ("box", "steel", "External system"), "database": ("store", "slate", "Database"),
             "queue": ("pill", "olive", "Queue")}
+
+
+SHAPES = ("box", "pill", "note", "store", "decision", "actor")
 
 
 def _node_box(n, cw, kind):
@@ -432,11 +434,14 @@ def _draw_node(cv: Canvas, n, r: Rect, lines, subs, kind):
     fam_name = "focal" if n.get("emphasis") else n.get("family", "neutral")
     fam = t["families"].get(fam_name, t["families"]["neutral"])
     shape = n.get("shape", "pill" if kind == "state" else "box")
+    if shape not in SHAPES:
+        cv.m.unknown.append((n["id"], shape))
+        shape = "box"  # text on no shape at all would sit on the canvas in the colors of a box
     sw = 2 if n.get("emphasis") else 1.5
     dash = ' stroke-dasharray="6 4"' if n.get("dashed") else ""
     L = cv.front
     if n.get("initial"):
-        L.append(f'<circle cx="{r.cx:.1f}" cy="{r.cy:.1f}" r="10" fill="{t["text"]}"/>')
+        L.append(f'<circle cx="{r.cx:.1f}" cy="{r.cy:.1f}" r="{r.w / 2 - DOT_INSET:.0f}" fill="{t["text"]}"/>')
         cv.m.marks.append(("initial state", t["text"], t["bg"]))
         return
     if n.get("final"):
@@ -662,6 +667,7 @@ def layout_flow(spec, cv: Canvas, kind="flow"):
         for k, (ed, end, _) in enumerate(lst):
             off = (k - (n - 1) / 2) * step
             ed["off" + end] = off
+    starts = {n["id"] for n in nodes if n.get("initial")}
     for ed in edges:
         e = ed["e"]
         a, b = ends[e["from"]], ends[e["to"]]
@@ -687,6 +693,9 @@ def layout_flow(spec, cv: Canvas, kind="flow"):
             else:
                 x = (max(a.x, b.x) + min(a.x2, b.x2)) / 2
                 p0, q0 = (x, p0[1]), (x, q0[1])
+        # a start dot is drawn 2 px inside its box, so its lines begin (or end) at the dot
+        p0, q0 = (tuple(c - DOT_INSET * k for c, k in zip(p, SIDES[side])) if nid in starts else p
+                  for p, side, nid in ((p0, ed["s0"], e["from"]), (q0, ed["s1"], e["to"])))
         via = [((v[0] + 0.5) * cw, (v[1] + 0.5) * ch) for v in e.get("via", [])] or None
         ed["pts"] = _route(p0, ed["s0"], q0, ed["s1"], via)
     # record in model
@@ -1166,6 +1175,17 @@ def _connected_components(pairs):
     return len({find(x) for x in parent})
 
 
+def _leads_in(pts, r: Rect) -> bool:
+    """Whether the last leg of a line comes from outside the box it ends on: an arrowhead's length back from its end,
+    the line is at least half of that away from the box."""
+    (x0, y0), (x1, y1) = pts[-2], pts[-1]
+    leg = math.hypot(x1 - x0, y1 - y0)
+    if leg < 0.5:
+        return False
+    x, y = x1 - (x1 - x0) / leg * 8, y1 - (y1 - y0) / leg * 8
+    return math.hypot(max(r.x - x, 0, x - r.x2), max(r.y - y, 0, y - r.y2)) >= 4
+
+
 def validate(m: Model, theme: str = "light") -> list:
     """Problems in a laid-out model. Each problem: '<code>: <message>'."""
     P = []
@@ -1173,6 +1193,8 @@ def validate(m: Model, theme: str = "light") -> list:
         P.append("a11y: missing title (spec.title)")
     if not m.desc:
         P.append("a11y: missing description (spec.desc)")
+    for nid, shape in m.unknown:
+        P.append(f"shape: node {nid} asks for “{shape}”, drawn as a box: use one of {', '.join(SHAPES)}")
     canvas = Rect(0, 0, m.W, m.H)
     live = Rect(MARGIN - 8, KICKER_Y - 8, m.W - 2 * MARGIN + 16, m.H - KICKER_Y - MARGIN + 16)
     nodes = list(m.nodes.items())
@@ -1196,7 +1218,17 @@ def validate(m: Model, theme: str = "light") -> list:
         label_lines = len(lines)
         if label_lines > max_lines * 2 or any(w > max_w + 0.5 for w in widths):
             P.append(f"overflow: text of {owner} does not fit its box")
+    ends = {**{gid: g[0] for gid, g in m.groups.items()}, **m.nodes}
     for eid, fa, ta, pts, colour, width in m.edges:
+        if m.kind != "sequence" and fa in ends and ta in ends:  # a message runs between lifelines, not boxes
+            loose = [nid for nid, (x, y) in ((fa, pts[0]), (ta, pts[-1]))
+                     if not ends[nid].grow(1).contains(Rect(x, y, 0, 0))]
+            if loose:
+                P.append(f"edge: {eid} does not touch {' or '.join(loose)}: a straight edge needs its ends in line, so "
+                         "take `route` out or move a node")
+            if not loose and len(pts) > 1 and not ends[ta].contains(ends[fa]) and not _leads_in(pts, ends[ta]):
+                P.append(f"edge: {eid} has no line into its arrowhead: it runs along the edge of {ta}, so move its "
+                         "last `via` point away from the box, or take `via` out")
         for nid, r in m.nodes.items():
             if nid in (fa, ta):
                 continue
@@ -1262,19 +1294,60 @@ def load(spec_or_path):
 
 
 def check(spec_or_path, themes=("light", "dark")) -> list:
-    """Validate a spec in every theme. -> problems (empty list = clean)."""
+    """Validate a spec in every theme, and the SVG it renders to by check_svg's rules. -> problems (empty list =
+    clean)."""
     spec = load(spec_or_path)
     out = []
     for th in themes:
         try:
-            _, m = build(spec, th)
+            svg, m = build(spec, th)
         except (KeyError, ValueError) as e:
             return [f"spec: {e}"]
-        out += [f"[{th}] {p}" if p.startswith("contrast") else p for p in validate(m, th)]
+        found = [f"[{th}] {p}" if p.startswith("contrast") else p for p in validate(m, th)]
+        # what the check of the rendered file would refuse, unless the model's rule of that name said it already
+        said = {p.replace(f"[{th}] ", "").split(":")[0] for p in found}
+        out += found + [f"[{th}] rendered {p}" for p in check_svg_text(svg) if p.split(":")[0] not in said]
     return sorted(set(out), key=out.index)
 
 
 _NUM = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+_PATH_TOKEN = re.compile(r"[A-Za-z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+_PATH_ARGS = {"M": 2, "L": 2, "T": 2, "H": 1, "V": 1, "C": 6, "S": 4, "Q": 4, "A": 7}  # numbers one command takes
+
+
+def _path_points(d: str) -> tuple:
+    """The x and the y values a path goes through, control points included, in absolute coordinates. An arc counts by
+    where it ends: its radii, angle and flags are no points."""
+    tokens, xs, ys = _PATH_TOKEN.findall(d), [], []
+    x = y = x0 = y0 = 0.0
+    cmd, k = "", 0
+    while k < len(tokens):
+        if tokens[k].isalpha():
+            cmd, k = tokens[k], k + 1
+            if cmd in "Zz":
+                x, y = x0, y0
+            continue
+        n = _PATH_ARGS.get(cmd.upper())
+        if not n or k + n > len(tokens):
+            break
+        v, k = [float(t) for t in tokens[k:k + n]], k + n
+        dx, dy = (x, y) if cmd.islower() else (0.0, 0.0)
+        kind = cmd.upper()
+        if kind == "H":
+            points = [(v[0] + dx, y)]
+        elif kind == "V":
+            points = [(x, v[0] + dy)]
+        else:
+            v = v[5:] if kind == "A" else v
+            points = [(a + dx, b + dy) for a, b in zip(v[0::2], v[1::2])]
+        x, y = points[-1]
+        if kind == "M":
+            x0, y0, cmd = x, y, "l" if cmd == "m" else "L"  # more pairs after a move draw lines
+        xs += [p[0] for p in points]
+        ys += [p[1] for p in points]
+    return xs, ys
 
 
 def _shape_bbox(tag, el):
@@ -1285,10 +1358,11 @@ def _shape_bbox(tag, el):
         if tag == "circle":
             cx, cy, r = float(el.get("cx", 0)), float(el.get("cy", 0)), float(el.get("r", 0))
             return Rect(cx - r, cy - r, 2 * r, 2 * r)
-        nums = [float(n) for n in _NUM.findall(el.get("d") or el.get("points") or "")]
-        if tag == "path":  # drop arc radii/flags is overkill; extents of all numbers are a safe over-estimate
-            pass
-        xs, ys = nums[0::2], nums[1::2]
+        if tag == "path":
+            xs, ys = _path_points(el.get("d") or "")
+        else:
+            nums = [float(n) for n in _NUM.findall(el.get("points") or "")]
+            xs, ys = nums[0::2], nums[1::2]
         if xs and ys:
             return Rect(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
     except (TypeError, ValueError):
@@ -1299,8 +1373,12 @@ def _shape_bbox(tag, el):
 def check_svg(path) -> list:
     """Checks for any SVG file: viewBox, title, no scripts/external refs, type size, and text contrast measured
     against the filled shape painted underneath each text (painter's order, translate() transforms)."""
+    return check_svg_text(Path(path).read_text(errors="ignore"))
+
+
+def check_svg_text(raw: str) -> list:
+    """check_svg's rules on an SVG's text."""
     P = []
-    raw = Path(path).read_text(errors="ignore")
     if "<!DOCTYPE" in raw or "<!ENTITY" in raw:
         return ["svg: DOCTYPE/ENTITY declarations are not allowed (entity expansion risk)"]
     try:

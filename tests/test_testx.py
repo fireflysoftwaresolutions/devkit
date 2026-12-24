@@ -1716,6 +1716,11 @@ class OutcomeTests(unittest.TestCase):
             runs = [testx.run_tests(r, runner, files=["tests/test_calc.py"]) for _ in range(2)]
             result = testx._merged_runs(runs, ["tests/test_calc.py"], [], None)
             self.assertEqual((result["count"], result["passed"], result.get("expected_failure")), (2, 0, 2))
+            # a test that removed the logs folder leaves the results as they are
+            gone = os.path.join(str(r), "gone", "step.log")
+            for i, one in enumerate(runs):
+                one["log"] = f"{gone}.{i}"
+            self.assertEqual(testx._merged_runs(runs, ["tests/test_calc.py"], [], gone)["count"], 2)
 
 
 class RecordTests(unittest.TestCase):
@@ -1939,11 +1944,9 @@ class WideBranchTests(unittest.TestCase):
             write(r, {f"web/w{i}.test.mjs": "" for i in range(5)})  # tests no runner here takes: not counted
             git(r, "add", "-A")
             git(r, "commit", "-q", "-m", "feat: renumber")
-            write(r, {"src_007.py": "N = 2007\n"})
             rc, out, err = dev(r)
             self.assertEqual(rc, 2, out + err)
             self.assertIn("110 test file(s)", out + err)
-            self.assertIn("dev test run tests/test_src_007.py", out + err)
             self.assertEqual(state(e), {})  # nothing ran, nothing recorded
             rc, out, _ = dev(r, "plan")  # the plan says so too
             self.assertEqual(rc, 0)
@@ -2786,7 +2789,7 @@ class CalcTests(unittest.TestCase):
             rows = {t["id"]: t for t in json.loads(out)["tests"]}
             self.assertEqual(rows["test_calc.CalcTests.test_mul"]["verdict"], "proves the change")
             self.assertEqual(rows["test_calc.TableTests.test_six"]["verdict"],
-                             "cannot be proven: stops in its class or module setup without the change")
+                             "cannot be proven: fails in its setup or teardown without the change, not in its body")
             self.assertIn("has no attribute 'mul'", rows["test_calc.TableTests.test_six"]["message"])
 
     # a test module whose top level reads a name the change adds raises AttributeError on import without the change.

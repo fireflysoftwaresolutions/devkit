@@ -37,6 +37,9 @@ BUGS = core.STATE / "bugs"
 CRASHES = core.STATE / "crashes"
 SOURCE = core.DEVKIT_HOME  # the devkit copy that runs; frames under its lib/devkit are devkit's own
 KINDS = ("crash", "hook", "guard", "command")
+# The kinds automatic capture reports. A `command` misbehaves without an error, so only its reporter's words tell it,
+# and an automatic report carries none: file_report queues the titled report itself, with nothing captured beside it
+AUTOMATIC_KINDS = tuple(k for k in KINDS if k != "command")
 IMPACT = {"blocked": 3.0, "detoured": 1.0, "minor": 0.3}
 LOCAL = "<local>"
 MAX_FRAMES = 5
@@ -83,17 +86,35 @@ def devkit_frames(tb, *, cached_only=False) -> tuple:
     """The devkit frames of a traceback as `module.function`, innermost first, at most five. Frames whose file is not
     under lib/devkit are left out. In a source checkout, a frame whose function the latest release did not have is
     `<local>`, so a developer's own code is never named."""
+    codes = []
+    while tb is not None:
+        codes.append(tb.tb_frame.f_code)
+        tb = tb.tb_next
+    return _named_frames(codes[::-1], cached_only)
+
+
+def stack_frames(frame, *, cached_only=True) -> tuple:
+    """The devkit frames of a live stack from `frame` outward (the frame a signal interrupted), innermost first, at
+    most five, named as devkit_frames names a traceback's."""
+    codes = []
+    while frame is not None and len(codes) < 256:
+        codes.append(frame.f_code)
+        frame = frame.f_back
+    return _named_frames(codes, cached_only)
+
+
+def _named_frames(codes, cached_only) -> tuple:
+    """`module.function` (or `<local>`) of the code objects under lib/devkit among `codes`, innermost first."""
     lib = os.path.realpath(SOURCE / "lib" / "devkit") + os.sep
     found = []
-    while tb is not None:
-        code = tb.tb_frame.f_code
+    for code in codes:
         path = os.path.realpath(code.co_filename)
         if path.startswith(lib) and path.endswith(".py"):
             rel = path[len(lib):-3].replace(os.sep, "/")
             module = rel[:-len("/__init__")] if rel.endswith("/__init__") else rel
             found.append((module.replace("/", "."), code.co_name, f"lib/devkit/{rel}.py"))
-        tb = tb.tb_next
-    found = found[::-1][:MAX_FRAMES]
+        if len(found) == MAX_FRAMES:
+            break
     checkout = install_channel() == "checkout"
     out = []
     for module, name, rel in found:
@@ -184,17 +205,6 @@ def _create(path: Path, text: str, mode: int = 0o600) -> bool:
 LOCK_WAIT = 2.0  # seconds a hook or a command waits for another process's write of the same bug file
 
 
-def _append_locked(path: Path, obj) -> bool:
-    """_append_line under the file's lock (core.file_lock), for a log that a trim rewrites under the same lock: a
-    line is never written into a copy the trim is about to replace. False when the lock stays busy for LOCK_WAIT
-    seconds or the write fails."""
-    try:
-        with core.file_lock(path, LOCK_WAIT) as got:
-            return got and _append_line(path, obj)
-    except OSError:
-        return False
-
-
 def _append_line(path: Path, obj) -> bool:
     """Append one JSON line with a single write under O_APPEND, so lines from concurrent writers never interleave."""
     data = (json.dumps(obj, separators=(",", ":"), sort_keys=True) + "\n").encode("utf-8")
@@ -238,23 +248,6 @@ def _tail_records(path: Path, limit: int = _TAIL_BYTES, has: bytes = b"") -> lis
 
 # --------------------------------------------------------------------------- this machine and its occurrences
 
-def install_id() -> str:
-    """A random id for this machine's devkit, created once (0600). It never leaves the machine as such."""
-    path = BUGS / "install-id"
-    try:
-        value = path.read_text().strip()
-        if re.fullmatch(r"[0-9a-f]{32}", value):
-            return value
-    except OSError:
-        pass
-    value = _hex(16)
-    if path.exists():  # unreadable or damaged: replace it whole
-        _write_text(path, value + "\n")
-        return value
-    if not _create(path, value + "\n"):  # another process created it first: theirs wins
-        return path.read_text().strip()
-    return value
-
 
 def _write_text(path: Path, text: str, mode: int = 0o600):
     """Replace `path` with `text` atomically (a temporary file of its own, then a rename), private to the owner.
@@ -275,15 +268,18 @@ def _write_text(path: Path, text: str, mode: int = 0o600):
 
 def record_occurrence(kind: str, fp: str, *, impact: str = "blocked", command: str = "", event: str = "",
                       refusal_id: str = "", word: str = "", exc_class: str = "", frames: tuple = (),
-                      session: str = "", text: str = "", security: bool = False) -> dict:
+                      session: str = "", text: str = "", security: bool = False, duration="") -> dict:
     """Record one hit of `fp` on this machine with a fresh one-time code, in BUGS/occurrences.jsonl. `text`: the raw
-    error message, read only to tell a security failure (is_security), never kept. -> the record, with `saved` False
-    when the state folder could not be written or the log's lock was not free within 0.1 s, the budget a hook can
-    spend (the code then matches nothing)."""
+    error message, read only to tell a security failure (is_security), never kept. `duration`: the seconds a run took,
+    when known (a report names only its range). -> the record, with `saved` False when the state folder could not be
+    written or the log's lock was not free within 0.1 s, the budget a hook can spend (the code then matches
+    nothing)."""
     rec = {"ts": round(time.time(), 3), "kind": kind, "fingerprint": fp,
            "code": _code(), "impact": impact, "session": session,
            "version": core.VERSION, "command": command, "event": event, "refusal_id": refusal_id, "word": word,
            "exc_class": exc_class, "frames": list(frames)}
+    if duration != "":
+        rec["duration"] = duration
     rec["security"] = bool(security) or is_security(rec, text)
     deadline = time.monotonic() + 0.1
     try:
@@ -442,11 +438,13 @@ def capture_report(occ: dict) -> dict:
     result = {"status": "invalid", "fingerprint": ""}
     if occ.get("_authority") is not _CAPTURE_AUTHORITY or getattr(_CAPTURING, "active", False):
         return result
+    if occ.get("kind") == "command":  # told only in its reporter's words: file_report queues those, titled
+        return {**result, "status": "manual"}
     _CAPTURING.active = True
     try:
         payload = _automatic_payload(occ)
         result["fingerprint"] = payload["fingerprint"]
-        if len(json.dumps(payload).encode()) > _AUTOMATIC_LIMIT or payload["kind"] not in KINDS:
+        if len(json.dumps(payload).encode()) > _AUTOMATIC_LIMIT or payload["kind"] not in AUTOMATIC_KINDS:
             return result
         private = bool(occ.get("security"))
         destination = "private" if private else "public"
@@ -1612,11 +1610,6 @@ def parse_record(body: str):
     return rec
 
 
-def render_payload(payload: dict) -> str:
-    """A client payload as the body of an issue or comment: one escaped JSON block."""
-    return _json_block(payload)
-
-
 def parse_payload(body: str):
     """The payload of an issue or comment body: exactly one JSON block with devkit_bug; else None. The caller
     still validates it."""
@@ -1663,30 +1656,13 @@ def bug_titles() -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _stdlib_module(top: str) -> bool:
-    """Whether `top` is a module of Python's standard library: sys.stdlib_module_names (Python 3.10 and later), else
-    a module built into the interpreter or one that lives in the standard library's folder, outside site-packages."""
-    names = getattr(sys, "stdlib_module_names", None)
-    if names is not None:
-        return top in names
-    if top in sys.builtin_module_names:
-        return True
-    import importlib.util
-    import sysconfig
-    try:
-        origin = str(getattr(importlib.util.find_spec(top), "origin", "") or "")
-    except (ImportError, ValueError):
-        return False
-    return origin.startswith(sysconfig.get_paths()["stdlib"]) and "site-packages" not in origin
-
-
 def stdlib_namespaces() -> list:
     """The standard-library modules devkit's source imports, each by its literal name, never by a computed one:
     readable text may name the exception classes they define (_known_classes). tests/test_bugs_render.py fails when
     devkit's source imports a module this list leaves out. tomllib joins on Python 3.11 and later."""
     import __future__, _thread, argparse, ast, base64, bisect, builtins, calendar, collections  # noqa: E401
     import configparser, contextlib, contextvars, copy, csv, ctypes, dataclasses, datetime, difflib, fcntl, filecmp  # noqa: E401
-    import fnmatch, functools, getpass, glob, gzip, hashlib, hmac, html, importlib, io, itertools, json  # noqa: E401
+    import fnmatch, functools, gc, getpass, glob, gzip, hashlib, hmac, html, importlib, io, itertools, json  # noqa: E401
     import marshal, math, os, pathlib, platform, plistlib, posixpath, pty, py_compile, random, re  # noqa: E401
     import secrets, select, selectors, shlex, shutil, signal, socket, stat, statistics, string, struct  # noqa: E401
     import subprocess, sys  # noqa: E401
@@ -3087,6 +3063,12 @@ def _flush_automatic(client, now):
                 continue
             if item["state"] in _SETTLED:
                 continue
+            if item["payload"]["kind"] not in AUTOMATIC_KINDS:  # the copy devkit 26.11.19 to 26.12.0 queued
+                # beside a titled report: no description, so nothing to act on; the titled report goes on its own
+                item.update(state="expired", error_code="no_description")
+                _write_json(path, item)
+                counts["retired"] += 1
+                continue
             stem = _digest([item["payload"]["fingerprint"], item["destination"], item["payload"]["version"]])
             canonical = box / (stem + ".json")
             if path != canonical and not item.get("send_intent"):
@@ -3602,7 +3584,7 @@ TRIM_WAIT = 30.0  # seconds `dev sleep` waits to trim a bug log; then it waits f
 
 def _trim_occurrences(cut: float) -> int:
     """Remove the occurrences older than `cut` (and torn lines). The read and the rewrite hold the log's lock, which
-    every append takes too (_append_locked), so an occurrence recorded meanwhile is never left in the replaced copy;
+    every append takes too, so an occurrence recorded meanwhile is never left in the replaced copy;
     the log is replaced whole. -> how many lines left it (0 when another process kept the lock)."""
     path = BUGS / "occurrences.jsonl"
     with core.file_lock(path, TRIM_WAIT) as got:
@@ -3852,12 +3834,24 @@ def hook_started(event: str, session: str) -> None:
 
 def hook_session(event: str, session: str) -> None:
     """The running start mark of `event` names its session, once the hook has read it from its payload: a run then
-    killed at its limit is recorded for that session (stale_hooks). Rewritten whole: a temporary file renamed over
-    it."""
+    killed at its limit is recorded for that session (stale_hooks)."""
+    if session:
+        _mark_again(event, session=str(session)[:200])
+
+
+def hook_killed(event: str, elapsed: float, frame) -> None:
+    """The agent stopped this run at its time limit (a SIGTERM): the start mark keeps the seconds it ran and devkit's
+    frames where it was (`phase`), for the timeout report stale_hooks makes on a later run."""
+    _mark_again(event, elapsed=round(max(0.0, float(elapsed)), 1), phase=list(stack_frames(frame)))
+
+
+def _mark_again(event: str, **facts) -> None:
+    """Rewrite this run's start mark with `facts` added, whole: a temporary file renamed over it. Nothing when the run
+    has no mark or the mark says them already."""
     path, mark = _RUNNING.get(event), _MARKS.get(event)
-    if path is None or mark is None or not session or mark.get("session") == session:
+    if path is None or mark is None or {**mark, **facts} == mark:
         return
-    mark = dict(mark, session=str(session)[:200])
+    mark = {**mark, **facts}
     tmp = path.with_name(f".{path.name}.{_hex(4)}.tmp")
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -3991,7 +3985,9 @@ def _alive(pid) -> bool:
 
 def stale_hooks(now: float = None) -> list:
     """The start marks older than their event's time limit (plus HOOK_GRACE): each is removed and recorded once as
-    a `hook` occurrence for that event, with no exception class (a timeout). -> the marks."""
+    a `hook` occurrence for that event, with no exception class (a timeout). A run the agent stopped with SIGTERM
+    left how long it ran and devkit's frames where it was (hook_killed): the report carries them as its duration and
+    its frames; else its frame is the event's handler. -> the marks."""
     now = time.time() if now is None else now
     d = BUGS / "hooks-running"
     found = []
@@ -4016,9 +4012,11 @@ def stale_hooks(now: float = None) -> list:
             f.unlink()
         except FileNotFoundError:
             continue  # another hook run took it first: it records it
-        frames = (f"hooks.{_handler(event)}",)
+        phase, elapsed = mark.get("phase"), mark.get("elapsed")
+        frames = tuple(_frames(phase)) if isinstance(phase, list) and phase else (f"hooks.{_handler(event)}",)
+        ran = elapsed if isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool) and elapsed >= 0 else ""
         record_occurrence("hook", fingerprint("hook", frames=frames), impact="minor", event=event, frames=frames,
-                          session=str(mark.get("session") or ""))
+                          session=str(mark.get("session") or ""), duration=ran)
         found.append({**mark, "event": event})
     return found
 
@@ -4396,17 +4394,33 @@ def file_detour(fp: str, steps: list, session: str) -> dict:
             "consent": _awaits_consent(item), "sending": _send_soon(item), "why": why}
 
 
-def file_report(fp: str = "", *, title: str = "", security: bool = False, session: str = "",
+def _command_named(*texts) -> str:
+    """The first `dev` command that free text names, as devkit's parser names it (_public_command), or "": it fills the
+    title the registry shows, which free text never does."""
+    for m in re.finditer(r"(?<![\w./-])dev ((?:[a-z][\w-]*)(?: [a-z][\w-]*)?)", "\n".join(texts)):
+        found = _public_command(m.group(1))
+        if found:
+            return found
+    return ""
+
+
+def file_report(fp: str = "", *, title: str = "", body: str = "", security: bool = False, session: str = "",
                 agent: str = "") -> dict:
     """File a bug, or vote on a known one, with impact `blocked`. `fp`: a fingerprint this machine recorded;
-    `title`: a command that misbehaves without an error (free text, scrubbed here). A report of a security failure,
+    `title`: a command that misbehaves without an error; `body`: what happened, at most MAX_TEXT characters (both free
+    text, scrubbed here). A `dev` command they name becomes the report's command, so the registry's title says which
+    one it is (_command_named). A report of a security failure,
     or with `security`, goes only to private vulnerability reporting. While bugs.sync and the developer's consent to
     the current text cover it, the item goes out without review and the send starts at once (_send_soon); otherwise
     it waits for the developer. A report that repeats one already queued, the same way and with its title (and its
     fingerprint, unless it has only a title), adds nothing: the result is that report's, with `duplicate`
     (_queued_report). -> _filed's dict; ValueError says what to name instead, and then nothing is recorded or
     queued."""
-    occ = None
+    occ, said = None, "\n".join(x for x in (title, body) if x)
+    detail = scrub_text(body, deny_words())[0].strip() if body else ""
+    if len(detail) > MAX_TEXT:
+        raise ValueError(f"the description has {len(detail)} characters and a report holds {MAX_TEXT}: say what you "
+                         "ran, what you expected and what happened")
     if fp:
         if not _fits(fp, _FP_RE):
             raise ValueError("a fingerprint is 12 lowercase hex characters (`dev bug ls --local` lists them)")
@@ -4414,17 +4428,20 @@ def file_report(fp: str = "", *, title: str = "", security: bool = False, sessio
     elif title:  # routed as the queue will route it: the flag, or the text as filed and as cleaned (_security)
         text = scrub_text(title, deny_words())[0][:MAX_TEXT]
         same = _queued_report({"payload": {"type": "report", "kind": "command", "title": text},
-                               "security": security or is_security({}, title)})
+                               "security": security or is_security({}, said)})
         if same is not None:  # one issue per bug: nothing recorded, so no automatic report opens another
             return _filed(same, duplicate=True, sending=False)
         fp = _hex(6)  # a misbehavior without an error has nothing to hash: its own new bug
-        occ = record_occurrence("command", fp, session=session, security=security, text=title)
+        occ = record_occurrence("command", fp, command=_command_named(title, body), session=session, security=security,
+                                text=said)
     else:
         raise ValueError("name what failed: `dev bug report <fingerprint>` (`dev bug ls --local` lists them), or "
                          "`--title \"…\"` for a command that misbehaves without an error")
     version = _public_version(core.VERSION)
     known = fp in load_cache()["bugs"]
     if known and not security:
+        if detail:
+            raise ValueError(f"devkit bug {fp} is known, and a vote holds no description: run it again without --body")
         payload = {"devkit_bug": SCHEMA_VERSION, "type": "vote", "fingerprint": fp, "version": version,
                    "impact": "blocked", "window": _day(time.time())}
     elif occ is None:
@@ -4435,10 +4452,12 @@ def file_report(fp: str = "", *, title: str = "", security: bool = False, sessio
                    **build_report({**occ, "impact": "blocked", "agent": agent})}
         if title:
             payload["title"] = scrub_text(title, deny_words())[0][:MAX_TEXT]
+        if detail:
+            payload["text"] = detail
     problems = validate_payload(payload)
     if problems:
         raise ValueError("the report does not pass devkit's checks: " + "; ".join(problems))
-    private = bool(security or (occ and is_security(occ)))
+    private = bool(security or (occ and is_security(occ, said)))
     item_id, new = _enqueue({"payload": payload, **({"security": True} if private else {})})
     item = _load_item(item_id) or {"id": item_id, "payload": payload}
     return _filed(item, duplicate=not new, sending=new and _send_soon(item))

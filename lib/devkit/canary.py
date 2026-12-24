@@ -28,7 +28,6 @@ MARKER = "[Firefly> DevKit]"
 # The marker, optionally wrapped in ** or backticks. The legacy `DevKit ·` (before 26.11.0) is still accepted, so
 # sessions that loaded the older instructions are not reported as misses.
 _MARK = r"(?:\[\s*firefly\s*>\s*devkit(?:\s*·\s*[^\]\n]{1,80})?\s*\]|devkit\b)"  # crew: [Firefly> DevKit · Neo]
-CREW_RE = re.compile(r"^[*`_\s]*\[\s*firefly\s*>\s*devkit\s*·\s*([^\]\n]{1,80}?)\s*\]", re.I)
 MARKER_RE = re.compile(r"^[*`_\s]*" + _MARK, re.I)
 LOG = STATE / "canary.jsonl"
 # The event a Codex rollout opens each turn with: task_started (0.166 and later; a spawned agent's turn has no user
@@ -423,10 +422,10 @@ def you_reason(you: str) -> str:
     """What to do instead of a You bullet that asks the developer to approve or decide while the run follows auto."""
     shown = you if len(you) <= 90 else you[:89].rstrip() + "…"
     return (f"devkit: your status block's You bullet asks the developer to approve or decide (\"{shown}\") while the "
-            "work is in auto mode, where nothing waits for them: take the recommended option, record it with "
-            "`dev crew ask --decision \"…\" --options \"A: … | B: …\" --recommend A`, go on, and list it in the final "
-            "report so they can change it (`dev crew decide`). Keep in You only an action on their machine or "
-            "account, and a decision that approves a step.")
+            "work is in auto mode and no decision waits for them. Record it with `dev crew ask --decision \"…\" --options "
+            "\"A: … | B: …\" --recommend A --class take|tell|show|mine`: take and tell are taken at once, and the final "
+            "report lists them so they can change one (`dev crew decide`); show and mine wait, and belong in You. "
+            "Otherwise keep there only an action on their machine or account, and a decision that approves a step.")
 
 
 def you_gate(agent: str, data: dict, sess: dict) -> str:

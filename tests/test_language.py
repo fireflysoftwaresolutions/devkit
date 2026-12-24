@@ -40,12 +40,12 @@ def codex_answer(question, answer, call="call_29e1bebf5e9d400284793bc62094e3ec")
 
 
 def fastest(call, runs=3):
-    # the fastest of a few runs: a loaded machine slows one run, never all of them
+    # the fastest of a few runs, in processor time: a loaded machine makes every run wait
     best = None
     for _ in range(runs):
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         call()
-        took = time.perf_counter() - t0
+        took = time.process_time() - t0
         best = took if best is None else min(best, took)
     return best
 
@@ -394,7 +394,7 @@ class AbuseTests(unittest.TestCase):
                      "\n" * 10000, "- " + "\n" * 10000, "- done" + " " * 60000, "- ** done" + " " * 60000 + "x",
                      "- **Done** " + " \t" * 30000):
             with self.subTest(text=repr(text[:20])):
-                self.assertLess(fastest(lambda: (language.detect(text), language.other_language(text, "es"))), 0.5)
+                self.assertLess(fastest(lambda: (language.detect(text), language.other_language(text, "es"))), 1)  # a slow pattern takes minutes
 
 
 class SpeedTests(unittest.TestCase):

@@ -55,6 +55,8 @@ commit them). Specs under a `diagrams/` folder render to the sibling `images/dia
 | --- | --- |
 | `overlap` | nodes closer than 8 px, groups overlapping without nesting, a node straddling a group |
 | `overflow` | text that does not fit its box (boxes grow; a fixed `width` can still be too small) |
+| `shape` | a node shape the engine does not draw (it draws `box`, `pill`, `note`, `store`, `decision`, and `actor`) |
+| `edge` | an edge that does not touch the nodes it connects: `route: "straight"` between nodes that are not in line |
 | `crossing` | an edge through a node it does not connect, through a label, or through a group title |
 | `label` | edge labels colliding with each other, with nodes, group titles, the kicker, legend, or caption |
 | `contrast` | text below 4.5:1 (3:1 for large text) or meaningful marks below 3:1, in either theme |
@@ -62,6 +64,9 @@ commit them). Specs under a `diagrams/` folder render to the sibling `images/dia
 | `bounds` | anything outside the live area |
 | `a11y` | missing `title` or `desc` |
 | `amber` | more than one focal element (one `emphasis` node or one `primary` path) |
+
+The check of a spec also renders it in both themes and applies the checks of an SVG file, so a spec that passes never
+gives an SVG that fails.
 
 `dev diagram check` on an SVG file (any SVG, not only devkit's) checks the viewBox, `<title>`, scripts, and external
 references, type size, and text contrast against the shape painted underneath each text.
@@ -100,7 +105,12 @@ system-font fallback never overflows a box.
 
 | Spec | Shows | Used in |
 | --- | --- | --- |
-| `docs/diagrams/architecture.json` | How devkit fits together | README |
+| `docs/diagrams/architecture-context.json` | devkit and what surrounds it (C4 context) | README, [Architecture](architecture.md) |
+| `docs/diagrams/architecture-containers.json` | What runs and what is stored on one Mac (C4 containers) | [Concepts](concepts.md), [Architecture](architecture.md) |
+| `docs/diagrams/architecture-components.json` | The modules of `lib/devkit` by responsibility (C4 components) | [Architecture](architecture.md) |
+| `docs/diagrams/architecture-session-start.json` | A session starts | [Architecture](architecture.md) |
+| `docs/diagrams/architecture-crew-member.json` | A crew member is launched, works, and reports | [Architecture](architecture.md) |
+| `docs/diagrams/architecture-install.json` | devkit is updated and installed | [Architecture](architecture.md) |
 | `docs/diagrams/lifecycle-map.json` | From plan to operate: the command and skill at each stage | README, [Concepts](concepts.md) |
 | `docs/diagrams/session-lifecycle.json` | A session with devkit, hook by hook | [Concepts](concepts.md) |
 | `docs/diagrams/work-hierarchy.json` | Portfolio, initiatives, projects, and their records | [Concepts](concepts.md), [Initiatives](initiatives.md) |

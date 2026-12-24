@@ -851,6 +851,26 @@ class InitTests(unittest.TestCase):
             ("retry-masks-flakiness", "job `docs` re-runs failing tests"),
             ("unpinned-tool", "`npm install -g markdownlint-cli2` installs whatever version is newest")])
 
+    # The value of an option (`--python 3.12`) was taken for the tool, so a pinned tool was reported, and a pinned
+    # `--with` package hid a tool without a version.
+    def test_uv_and_pipx_options_are_not_the_tool_they_install(self):
+        def unpinned(command):
+            text = (f"name: ci\non: [pull_request]\njobs:\n  docs:\n    runs-on: ubuntu-latest\n    steps:\n"
+                    f"      - run: {command}\n")
+            rep = run_audit(repo({".github/workflows/ci.yml": text}))
+            return [f["fix"].split("`")[1] for f in rep["findings"] if f["id"] == "unpinned-tool"]
+        for command in ("uv tool install --python 3.12 ruff==0.14.0", "uv tool install -q ruff@0.14.0",
+                        "uvx -p 3.12 --from 'ruff==0.14.0' ruff check .", "uv tool install .",
+                        'uvx "ruff@${RUFF}" check .', "uv tool install git+https://example.com/lockers/cli@v2",
+                        "pipx install --python python3.12 ruff==0.14.0"):
+            with self.subTest(command=command):
+                self.assertEqual(unpinned(command), [])
+        for command in ("uv tool install --python 3.12 ruff", "uvx --with mkdocs-material==9.5.0 mkdocs build",
+                        "uvx --from ruff ruff check .", "uv tool install git+https://example.com/lockers/cli"):
+            with self.subTest(command=command):
+                self.assertEqual(len(unpinned(command)), 1)
+        self.assertEqual(unpinned("uvx --with mkdocs-material==9.5.0 mkdocs build"), ["mkdocs@<version>"])
+
     # dev ci init put the reporter flags after `npm run test --`, so they followed the files of a script such as
     # `node --test test/*.test.js`; node reads its options only before the first file, and wrote no JUnit file
     def test_a_node_test_script_gets_the_reporter_flags_before_its_files(self):

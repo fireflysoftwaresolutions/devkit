@@ -248,11 +248,8 @@ def _record_text(path):
     devkit writes such a file, and only a process of this user could plant a deep value in it, which could rewrite
     the state anyway. Every other file, a link into the handoff repository among them, is read as before and gets the
     full check. Message records (messaging-v2) never come here: load_bounded checks them in full."""
-    from . import core
     p = _absolute(Path(path))
-    root, real = _trusted_root(p)
-    resolved = os.path.realpath(p) if root is not None else ""
-    if root is not None and _inside(resolved, str(real)) and not _inside(resolved, os.path.realpath(core.HANDOFF)):
+    if _private(p):
         try:
             with _directory(p.parent) as directory:
                 fd = _open_leaf(directory, p.name, os.O_RDONLY)
@@ -264,6 +261,15 @@ def _record_text(path):
                 raw = stream.read()
             return raw, stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022
     return Path(path).read_bytes(), False
+
+
+def _private(path) -> bool:
+    """Is `path` under the state root, links resolved, and never in the handoff repository?"""
+    from . import core
+    p = _absolute(Path(path))
+    root, real = _trusted_root(p)
+    resolved = os.path.realpath(p) if root is not None else ""
+    return root is not None and _inside(resolved, str(real)) and not _inside(resolved, os.path.realpath(core.HANDOFF))
 
 
 def _inside(path: str, folder: str) -> bool:
@@ -445,7 +451,9 @@ def touch(path, *, times=None):
 
 
 def load_bounded(path, maximum):
-    """A strict bounded read: corruption and capacity never masquerade as absence."""
+    """A strict bounded read: corruption and capacity never masquerade as absence. A record outside the message store
+    that only this user may write, under the state root, skips the walk to the nesting limit, as _record_text's do:
+    a run is read inside its session's lock at every hook, and the walk took longer than the parse."""
     try:
         with _directory(Path(path).parent) as directory:
             fd = _open_leaf(directory, Path(path).name, os.O_RDONLY)
@@ -459,8 +467,9 @@ def load_bounded(path, maximum):
         raw = stream.read() if maximum is None else stream.read(maximum + 1)
     if maximum is not None and len(raw) > maximum:
         raise StateBusy("capacity: existing state exceeds the read limit; retained unchanged", code=2)
+    trusted = "messaging-v2" not in Path(path).parts and not info.st_mode & 0o022 and _private(path)
     try:
-        doc = _parse(raw)
+        doc = _parse(raw, trusted)
         if not isinstance(doc, dict):
             raise ValueError()
         return doc

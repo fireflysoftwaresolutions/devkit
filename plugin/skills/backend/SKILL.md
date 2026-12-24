@@ -1,6 +1,6 @@
 ---
 name: backend
-description: Backend engineering checklists for Java/Spring, Python, PHP, Node, .NET, Go, Rust and Ruby services—API contract design, domain layering, database migrations, testing strategy with Testcontainers, resilience, security and operability. Use when designing or changing an API, a database schema, a service's domain logic, integration with external systems, or when reviewing backend code.
+description: "Checklists for backend services in Java/Spring, Python, PHP, Node, .NET, Go, Rust and Ruby: API contract, domain layering, migrations, integration tests, resilience, security, operability. Use when designing, changing or reviewing an API, a database schema, domain logic or an integration."
 ---
 
 # Backend methodology

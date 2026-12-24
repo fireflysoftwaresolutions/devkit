@@ -1,6 +1,6 @@
 ---
 name: learning-loop
-description: Learn from mistakes so they do not repeat or pile up across projects. Record a blameless lesson (a rule-shaped title, what happened with evidence, root cause, fix, prevention, detection) after fixing a bug, a revert, a CI failure, a `dev` command refusal you hit twice, or a correction from the developer; count a repeat on the existing lesson instead of writing a second one; follow the lessons devkit recalls before the work; turn recurring lessons into automation (a test, lint rule, lesson rule, required skill or CI check). Anchor each lesson on files, commands, kinds of work, error signatures and stack, so devkit recalls it from what the work does, in any language. A defect in devkit itself goes to the bug registry (`dev bug report`), not to a lesson. Uses `dev lesson add|anchor|ls|recur|prevent|supersede|retire|scan|review|lint|eval` and `dev bug report`.
+description: Record a blameless lesson so a mistake does not repeat, and turn recurring lessons into a test, lint or CI check (`dev lesson`). Use after fixing a bug, a revert, a CI failure, a `dev` refusal you hit twice or a correction from the developer. A defect in devkit itself goes to `dev bug report`.
 ---
 
 # Learning loop

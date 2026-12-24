@@ -26,6 +26,10 @@ one word. Its first word is literal, so every rule names a program. An output pa
 case. A synced file therefore cannot make devkit backtrack or run code, and a file or rule that fails validation is
 ignored and listed in PROBLEMS, so a teammate's bad rule never breaks a hook.
 
+devkit also ships three rules of its own (SHELL_RULES), for shell mistakes every project repeats and command words
+cannot tell from correct use: a wait loop on `pgrep -f`, a kill by command-line pattern, and a list in an unquoted zsh
+variable. They warn the same way, after the team's own rules, and no lesson has to be recorded for them.
+
 The text an agent reads comes from the lesson itself, at the moment the rule fires: a lesson that is held by the
 screen, superseded, retired or gone turns its rule off.
 
@@ -603,7 +607,8 @@ def propose(lesson: dict, match: str = "", error: str = "") -> dict:
         pat = _pattern_words(match)
         if not any(runs(pat, words(t)) for t in _mistake_texts(lesson)):
             raise ValueError(f"the pattern matches none of {lid}'s recorded commands (its command anchors or its "
-                             f"evidence); record the command that went wrong first")
+                             f"evidence); record the command that went wrong first: dev lesson anchor {lid} "
+                             f"--command \"<command words>\" --why \"…\"")
         refused = probe_refused(match)
         if refused:
             raise ValueError(f"the pattern would match `{refused}`; a rule never matches devkit, git status or "
@@ -621,7 +626,8 @@ def propose(lesson: dict, match: str = "", error: str = "") -> dict:
         secs = lesson.get("sections") or {}
         seen = lessons.anchors(lesson)["errors"] + [secs.get("Evidence") or "", secs.get("What happened") or ""]
         if not any(error.casefold() in str(s).casefold() for s in seen):
-            raise ValueError(f"the error text appears in none of {lid}'s error anchors or evidence")
+            raise ValueError(f"the error text appears in none of {lid}'s error anchors or evidence; record it first: "
+                             f"dev lesson anchor {lid} --error \"<output text>\" --why \"…\"")
     if not _text_of(lesson):
         raise ValueError(f"{lid}'s title or prevention is held by the screen; a rule would show nothing")
     rid = rule_id(scope, lid, kind, pattern)
@@ -650,9 +656,150 @@ def scopes_for(project: str = "", initiatives=()) -> list:
     return [s for s in [project] + [f"initiatives/{i}" for i in initiatives or ()] + ["global"] if s]
 
 
-def problems_text(limit: int = 3) -> str:
-    """PROBLEMS as one line, for a log or a listing."""
-    return "; ".join(PROBLEMS[:limit]) + (f" (+{len(PROBLEMS) - limit} more)" if len(PROBLEMS) > limit else "")
+# --------------------------------------------------------------------------- devkit's own shell rules
+
+_KEYWORDS = frozenset(("while", "until", "do", "if", "then", "elif", "else", "!", "time", "{", "for"))
+_BY_LINE = re.compile(r"-[A-Za-z]*f[A-Za-z]*|--full")  # pgrep and pkill: match the whole command line
+_OWN_CHILDREN = re.compile(r"-[Pgs].*|--(?:parent|pgroup|session)(?:=.*)?")  # pkill: only these processes' own
+_QUOTED_PGREP = re.compile(r"(?:\$\(|`)\s*pgrep\s+(?:-\S+\s+)*(?:-[A-Za-z]*f[A-Za-z]*|--full)\s+([^)`]*)")
+_LISTS_FILES = re.compile(r"(?:git\s+(?:diff|show|log)\b.*--name-only|git\s+ls-files|ls|find|"
+                          r"(?:grep|rg)\s.*(?:-\w*l|--files))\b")
+_NAME = r"[A-Za-z_]\w*"
+# Programs that only print or test a value: one argument or several makes no difference worth a warning
+_ONLY_SHOWS = frozenset(("echo", "printf", "[", "[[", "test", "export", "local", "readonly", "typeset", "return",
+                         "case"))
+
+
+def _by_line(argv, program: str) -> bool:
+    return bool(argv) and os.path.basename(argv[0]) == program and any(_BY_LINE.fullmatch(w) for w in argv[1:])
+
+
+def _program(argv) -> list:
+    """A segment's words from its program on, without the shell keywords before it."""
+    k = 0
+    while k < len(argv) and argv[k] in _KEYWORDS:
+        k += 1
+    return argv[k:]
+
+
+def _waits_on_itself(command: str, segs: list) -> bool:
+    """A `while` or `until` loop that asks `pgrep -f` for a plain pattern: a shell whose command line holds the pattern,
+    the loop's own among them, matches it. A pattern with a bracketed character (`[u]nittest`) matches no such
+    shell."""
+    depth = 0
+    for argv, *_ in segs:
+        depth += bool(argv) and argv[0] in ("while", "until")
+        run = _program(argv)
+        if depth and _by_line(run, "pgrep") and not any("[" in w for w in run[1:]):
+            return True
+        if depth and any("[" not in m.group(1) for w in argv for m in _QUOTED_PGREP.finditer(w)):
+            return True
+        depth -= bool(argv) and argv[0] == "done" and depth > 0
+    return False
+
+
+def _kills_by_pattern(command: str, segs: list) -> bool:
+    """`pkill -f`, `kill $(pgrep -f …)` or `pgrep -f … | xargs kill`: every process of this Mac whose command line holds
+    the pattern ends, another session's too. A kill limited to a parent, group or session of its own is fine."""
+    if not re.search(r"pkill|pgrep", command):
+        return False
+    from .shellparse import shell_calls
+    calls = [argv for argv, _ in shell_calls(command, os.getcwd()) or () if argv]
+    if any(_by_line(a, "pkill") and not any(_OWN_CHILDREN.fullmatch(w) for w in a[1:]) for a in calls):
+        return True
+    for (argv, _, op, _), (after, *_) in zip(segs, segs[1:]):
+        if _by_line(_program(argv), "pgrep") and op == "|" and after[:1] == ["xargs"] and "kill" in after:
+            return True
+        if _program(argv)[:1] == ["kill"] and argv[-1].endswith("$") and _by_line(after, "pgrep"):
+            return True
+    return any(a[0] == "kill" and _QUOTED_PGREP.search(" ".join(a)) for a in calls)
+
+
+def _bare_variables(text: str) -> list:
+    """(name, offset) of each `$NAME` or `${NAME}` that stands alone as an unquoted word of a shell text."""
+    out, stack, i = [], [""], 0  # the quote or substitution each character is in: "", '"' or "$("
+    while i < len(text):
+        c, top = text[i], stack[-1]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'" and top != '"':
+            i = text.find("'", i + 1)
+            if i < 0:
+                break
+        elif c == '"':
+            stack.pop() if top == '"' else stack.append('"')
+        elif text.startswith("$(", i):
+            stack.append("$(")
+            i += 1
+        elif c == ")" and top == "$(":
+            stack.pop()
+        elif c == "$" and top != '"' and (i == 0 or text[i - 1].isspace()):
+            m = re.compile(rf"\$(?:({_NAME})|\{{({_NAME})\}})(?=[\s;&|)]|$)").match(text, i)
+            if m:
+                out.append((m.group(1) or m.group(2), i))
+        i += 1
+    return out
+
+
+def _splits_nothing(command: str, segs: list) -> bool:
+    """In zsh, a list kept in a variable and used without quotes: `F="a.py b.py"; ruff check $F` passes one argument, as
+    zsh does not split a variable at spaces. Only a variable this command itself gives several words, or a list of
+    files, counts."""
+    if os.path.basename(os.environ.get("SHELL") or "") != "zsh" or \
+            re.search(r"(?i)\bsh_?word_?split\b|\bemulate\b", command):
+        return False
+    lists = set()
+    for k, (argv, *_) in enumerate(segs):
+        for w in _program(argv):
+            m = re.fullmatch(rf"({_NAME})=(.*)", w, re.S)
+            if not m:
+                continue
+            value = m.group(2)
+            after = " ".join(segs[k + 1][0]) if value == "$" and k + 1 < len(segs) else ""
+            inner = re.match(r"\$\((.*)\)$", value, re.S)
+            if _LISTS_FILES.match(after or (inner.group(1).strip() if inner else "")) or \
+                    (len(value.split()) > 1 and "$(" not in value and "`" not in value):
+                lists.add(m.group(1))
+    from .shellparse import strip_heredocs
+    text = strip_heredocs(command) if lists else ""
+    for name, at in _bare_variables(text):
+        before = re.split(r"[;&|\n(]", text[:at])[-1].split()
+        run = _program(before) if before[:1] != ["for"] else before
+        if name in lists and run and run[0] not in _ONLY_SHOWS and not re.match(rf"{_NAME}=", run[0]):
+            return True
+    return False
+
+
+SHELL_RULE_CHARS = 8_000  # a longer command is a script, and reading it would use up LESSON_RULE_BUDGET
+SHELL_RULES = (
+    ("wait on pgrep -f", _waits_on_itself,
+     "a wait loop on `pgrep -f` may never end: the pattern also matches a shell whose command line holds it",
+     "wait for the background task's notification or for the last line of its output; if you need pgrep, put one "
+     "character in brackets (`[u]nittest`)"),
+    ("kill by pattern", _kills_by_pattern,
+     "a kill by command-line pattern ends every process that matches, another lane's or session's run too",
+     "keep the process id when you start it (`cmd & pid=$!`) and kill that id, or use `pkill -P <parent id>`"),
+    ("unsplit zsh list", _splits_nothing,
+     "zsh does not split an unquoted variable: a list in `$VAR` arrives as one argument",
+     "use an array (`files=(a.py b.py); cmd $files`), or `${=VAR}` to split at spaces, or name the paths"),
+)
+
+
+def shell_rule(command: str):
+    """The first of devkit's own shell rules a command hits, as a rule like the ones load() gives (no lesson, its text in
+    `text`), or None. Reads the command only; a command that cannot be read hits none."""
+    text = str(command or "")
+    if len(text) > SHELL_RULE_CHARS or not re.search(r"pgrep|pkill|\$", text):
+        return None
+    from .shellparse import split_commands
+    segs = split_commands(text, ops=True)
+    for name, hits, title, prevention in SHELL_RULES if segs else ():
+        if hits(text, segs):
+            return {"id": rule_id("devkit", "", "call", name), "lesson": "", "kind": "call", "match": name,
+                    "mode": "warn", "scope": "devkit",
+                    "text": f"devkit's own rules: {title} — prevention: {prevention}"}
+    return None
 
 
 # --------------------------------------------------------------------------- matching a tool call
@@ -710,7 +857,11 @@ def _lesson_rule_lookup(commands: list, cwd) -> dict:
                 if r is not None:
                     mode, rule = m, r
                     break
-            box["out"] = {"mode": mode, "rule": rule, "problems": problems, "text": describe(rule) if rule else ""}
+            text = describe(rule) if rule else ""
+            if rule is None:
+                rule = next(filter(None, map(shell_rule, commands)), None)
+                mode, text = ("warn", rule["text"]) if rule else ("", "")
+            box["out"] = {"mode": mode, "rule": rule, "problems": problems, "text": text}
         except BaseException as e:  # noqa: B036 (the thread reports every failure to the caller)
             box["error"] = e
 
@@ -794,6 +945,8 @@ def lesson_rule_hit(session: str, agent: str, reads_context: bool = True) -> dic
     try:
         from . import lessonevents
         record_hit(rule["id"], False)
+        if not rule["lesson"]:  # devkit's own rule: the call's context says it, and there is no lesson to count
+            return {"rule": rule["id"], "lesson": "", "mode": "warn", "missed": False, "shown": False}
         if reads_context:
             lessonevents.record("shown", rule["lesson"], "call", agent, session)
     except Exception as e:

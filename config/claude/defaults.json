@@ -1,0 +1,6 @@
+{
+  "_comment": "Claude Code settings devkit writes into ~/.claude/settings.json only while the person has no value of their own (setup.claude_defaults); a value of theirs stays, and `dev config lock` never holds these. skillListingBudgetFraction: the share of the context window the skill list may take. Claude Code's own default, 0.01, hides the descriptions of about half the skills devkit installs; 0.015 costs about 15,000 more characters in every session. See docs/skills-and-plugins.md, What the skill list costs.",
+  "settings": {
+    "skillListingBudgetFraction": 0.015
+  }
+}

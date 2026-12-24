@@ -24,6 +24,9 @@ rule that applies (speaker):
 6. otherwise devkit does not know (`unknown`), and a command that needs to know refuses. A session found only by
    recency (an agent's command whose process no session record holds) always ends here or at a member.
 
+A wait whose call went out without its token, because the session record was busy when the hook stamped it, is named
+by the pin its shell wrote all the same (rule 0d, _shell_pinned): this process runs in that very shell.
+
 A wait (consumer) reads the ledger more strictly: a call counts only when it typed this very `dev` command, nothing
 more, so the tech lead's `dev watch --wait` never becomes a member's because the member's open
 `dev watch --wait --timeout 9` holds the same words; and when two members' open calls typed it alike, it is neither's
@@ -62,6 +65,8 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field, replace
+
+from .refusal import Refusal  # imports nothing: identity stays free of devkit's heavier modules at import time
 
 LANE_VAR = "DEVKIT_FROM_AGENT"  # a crew member's lane call, stamped by the PreToolUse hook
 SPEAKER_VAR = "DEVKIT_SPEAKER"  # "main": the main session's own `dev watch` or `dev session` call, stamped likewise
@@ -127,8 +132,10 @@ class Speaker:
                 "verified": self.verified}
 
 
-class IdentityError(ValueError):
-    """devkit refuses: the speaker is not who this command needs, or devkit cannot tell who it is."""
+class IdentityError(Refusal, ValueError):
+    """devkit refuses: the speaker is not who this command needs, or devkit cannot tell who it is. A refusal
+    (core.Refusal): a command that does not catch it still refuses with the reason, never a crash; and a ValueError,
+    which the handlers around its callers catch."""
 
 
 @dataclass(frozen=True)
@@ -287,6 +294,11 @@ def _find(cwd=None, argv=None, now=None, exact: bool = False, settle: bool = Tru
                       members)
     if text is not None and (changes or exact):  # a wait takes one caller's events: checked like a state change
         return _Found(Speaker(agent, sid, "", "unknown", False, text.why), agent, how, (), "")
+    if token is None and text is None and exact:  # rule 0d: a wait whose call went out without its token
+        shell = _shell_pinned(agent, sid, args, now)
+        if shell:
+            return _Found(Speaker(agent, sid, shell[0], "text-pinned", True), agent, how, (shell[1],), shell[0],
+                          (shell[0],) if shell[0] != "main" else ())
     if token is None and agent == "codex":  # rule 0b: the Codex thread that runs the command
         thread = _thread_rule(agent, sid, args, changes, now)
         if thread:
@@ -1558,8 +1570,10 @@ def _verify(agent: str, sid: str, value: str, now, args=()) -> _Verdict:
     entry, kept = _read_entry(sid, tid), False
     if entry is not None and entry.get("closed"):  # its call closed; only its record could not be written
         entry = None
-    if entry is None and tid in closed and not state_changing(args):
-        # a background call closes as soon as it starts: its kept record names its caller for its reads and waits
+    if entry is None and (tid in closed or tid in opened) and not state_changing(args):
+        # a background call closes as soon as it starts: its kept record names its caller for its reads and waits. The
+        # hook takes the call off the ledger before the session record lists it as closed, and with many lanes that
+        # record is busy: until then (or for good, when the write is dropped) the call is still listed as opened
         entry = next((e for e in _kept_background(sid, now or time.time()) if str(e.get("tool_use_id")) == tid), None)
         kept = entry is not None
     if entry is None:
@@ -1929,6 +1943,30 @@ def _types(entry: dict, args: list) -> bool:
     return _is_exactly(entry, args)
 
 
+def _shell_pinned(agent: str, sid: str, args: list, now):
+    """Rule 0d, for a wait only: the session record was busy when the hook stamped this call, so it went out without
+    its token, and its shell still wrote its pin (hooks._pin_only). The call that typed this very command, open or
+    kept as a background call, names its caller when this process runs in the pinned shell, by the checks a token's pin
+    passes (_pinned), under that call's own agent process. -> (caller, tool_use_id), or None."""
+    from . import core, progress
+    if os.environ.get(CALL_VAR) or os.environ.get(LANE_VAR):
+        return None
+    now = now or time.time()
+    chain = _chain()
+    pids = [p for p, _ in chain]
+    agents = [p for p, line in chain if core.is_agent_process(line, p)]
+    for e in [*progress.open_calls(sid, now), *_kept_background(sid, now)]:
+        owner, tid = e.get("agent_pid"), str(e.get("tool_use_id") or "")
+        if e.get("pin_by") != "shell" or str(e.get("session")) != str(sid) or str(e.get("agent")) != str(agent) \
+                or not isinstance(owner, int) or agents[:1] != [owner] or not _typed_exactly(e, args):
+            continue
+        if agent == "claude" and str(e.get("host_thread") or "") != (os.environ.get(THREAD_VAR) or "").strip():
+            continue
+        if not isinstance(_pinned(sid, tid, e, pids[:pids.index(owner)], tuple(pids)), _Verdict):
+            return str(e.get("caller") or "main")[:80], tid
+    return None
+
+
 def _text_resolved(agent: str, sid: str, args: list, changes: bool, now, strict: bool = False):
     """Rule 0c, once per process (_RESOLVED): the text pin's verdict, None when no text call of this session types
     this command (the other rules then apply). `strict`: a wait, checked like a state change. A failure is audited, as
@@ -2293,8 +2331,7 @@ def _audit_identity(action: str, v: _Verdict, agent: str, sid: str, args, outcom
 # --------------------------------------------------------------------------- this Mac
 # macOS changes the hostname with the network (`mac-158`, `Mac-158.lan`, `andress-mbp-2` in one day), so devkit names
 # a Mac by a random id created once in its local state (STATE/machine.json, 0600) and keeps the hostname as a label
-# for display only. The id is independent of the bug registry's install id (bugs.install_id), which never leaves the
-# Mac, while this one is published in the handoff; it holds nothing about the hardware or the person.
+# for display only. The id is published in the handoff; it holds nothing about the hardware or the person.
 #
 # Records written before the id existed name the Mac by its hostname of the time (`ana@mac-158`). The record keeps
 # each hostname this Mac carried with the periods it carried it (aliases): seeded once from this Mac's own audit

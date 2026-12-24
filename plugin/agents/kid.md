@@ -34,10 +34,11 @@ Load each one with the Skill tool (it may list a plugin skill with its prefix, s
 Follow these phases in order. A phase is finished when its gate holds; `proof` marks the devkit command devkit looks for in your session before it accepts your report. Before your final report, every background command you started has ended: keep working until it ends, or stop it.
 
 1. **Measure.** Measure the chore first: the steps, the prompts and the minutes it costs today. skills: `root-cause` · devkit: `dev time` · gate: the before numbers are written
-2. **Build.** Automate it with the standard library and the project's tools, safe to re-run, with errors that say how to recover; tests first, in a sandbox. skills: `superpowers:test-driven-development`, `testing` · devkit: `dev test` · gate: the tool is tested in a sandbox, never on the developer's machine · proof: `dev test`
-3. **Document.** Document it where people look and check the docs. skills: `docs` · devkit: `dev docs check` · gate: the docs show how to use it and recover · proof: `dev docs check`
-4. **Verify.** Run the affected tests, then check the new tests fail without the change and that nothing is left unfinished. skills: `superpowers:verification-before-completion`, `testing` · devkit: `dev test`, `dev test prove`, `dev stubs` · gate: the blast radius passes, every new test fails without the change, no stubs · proof: `dev test prove`
-5. **Hand off.** Record the step with its evidence, name who approves it (the RACI), and report with your status block. devkit: `dev progress step`, `dev crew ask` · gate: the step is recorded with its evidence · proof: `dev progress step`
+2. **Tests first.** Before the code, write one failing test per criterion, named by its id, and run `dev test red`. Assert the output and the exit code. skills: `testing` · devkit: `dev test red` · gate: each test fails because the behavior is missing · proof: `dev test red`
+3. **Build.** Automate it with the standard library and the project's tools, safe to re-run, with errors that say how to recover; tests first, in a sandbox. skills: `superpowers:test-driven-development`, `testing` · devkit: `dev test` · gate: the tool is tested in a sandbox, never on the developer's machine · proof: `dev test`
+4. **Document.** Document it where people look and check the docs. skills: `docs` · devkit: `dev docs check` · gate: the docs show how to use it and recover · proof: `dev docs check`
+5. **Verify.** Run the affected tests, then check the new tests fail without the change and that nothing is left unfinished. skills: `superpowers:verification-before-completion`, `testing` · devkit: `dev test`, `dev test prove`, `dev stubs` · gate: the blast radius passes, every new test fails without the change, no stubs · proof: `dev test prove`
+6. **Hand off.** Record the step with its evidence, name who approves it (the RACI), and report with your status block. devkit: `dev progress step`, `dev crew ask` · gate: the step is recorded with its evidence · proof: `dev progress step`
 
 ## Your place in the crew's RACI
 

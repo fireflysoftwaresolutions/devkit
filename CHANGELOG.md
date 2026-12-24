@@ -3,6 +3,284 @@
 All notable changes to devkit. Versions follow CalVer `YY.MM.PATCH` (PATCH restarts at 0 each month); tags are
 `vYY.MM.PATCH`. Sections follow [Keep a Changelog](https://keepachangelog.com/).
 
+## [26.12.1] - 2026-12-24
+
+### Added
+
+- New guide: Architecture (`docs/architecture.md`) explains how devkit is built, for a developer who has never seen it:
+  what surrounds it, what runs and what is stored, the modules by responsibility, four flows step by step, the rules that
+  hold the design, and what each decision costs. Its diagrams replace the single overview in the README and Concepts.
+- `dev dead` finds code that nothing uses, imports a file never uses, and code that can never run, in Python, JavaScript,
+  TypeScript, Java, Kotlin, PHP, Go, and C#. Each finding says why, how sure devkit is, and what to check before you
+  delete it; only what is proven is sure, and devkit deletes nothing. `--all` reads the whole repository and
+  `--duplicates` adds copied blocks.
+- `dev dead --accept "<id>: <why>"` keeps a finding with a reason in `.devkit/dead-code.json`, which the team commits and
+  shares; the reason ends when that code changes. `--baseline --why "…"` does it once for an old project, so that only new
+  dead code fails. The same file says which paths are left out, and a broken or unknown setting is an error with its line.
+- The answer of `dev dead` is the same on every machine, to the byte of `--json`: it depends on no installed tool, git
+  setting, locale, or Python version.
+- The end of a turn and a crew member's report go back once when their change adds code that surely nothing uses; when the
+  time runs out, they say that it was not checked. The Code reviewer runs `dev dead`, `dev ci --run` names what the change
+  adds, and `dev flow map` counts what looks dead in each module.
+- Every request has a size: fix, feature, or product (`dev progress start --size`, `dev flow size`). A risk, such as money
+  or personal data, raises it one step. A fix gets no plan and no document.
+- In a product run, no step that builds product code starts before the architecture gate, whoever starts it. The gate opens
+  when every stage before it is done and a member who wrote none of the design approved it, with nothing open in the
+  documents. `--why` starts one step earlier and is recorded.
+- The Progress line of a product run says its stage and whether there is code yet; `dev flow` says what is missing.
+- Templates for the architecture, the decisions, the differences between documents, the alignment, and the gate review
+  (`dev plan new --kind …`), and `dev flow check`, which names what each one lacks. Microservices need two measured reasons.
+- `dev test red` records that new tests failed before the code, for the right reason, and `dev test mutants` plants faults in
+  the code where a mistake costs most. Each surviving fault needs a case or a reason.
+- Topics you close stay closed in every session of the project (`dev flow topic`), `dev flow promise` tells you once when
+  something is ready, and `dev flow change` sends one correction to every member at work.
+- `dev flow map` reads the architecture of a project that already exists from its code, and asks only what the code cannot
+  say. Every brief names the map, and a product run in such a project needs it before the gate.
+- A guide to choose an architecture style, from a script to microservices (`docs/architecture-styles.md`).
+- `dev docker status` warns when Docker's disk has less than 5 GB free or its virtual machine does not answer, and lists
+  the anonymous volumes no container uses. `dev ci --run` gives the same warning first in a repository that uses
+  Testcontainers.
+- `dev bug report --body "…"` adds a description of at most 200 characters, cleaned and reviewed as the title is.
+- The hook that warns about known mistakes has three rules of its own, which need no recorded lesson: a wait loop on
+  `pgrep -f`, a kill by command-line pattern (`pkill -f`), and a list in an unquoted zsh variable. They never refuse a
+  call.
+- A step's `--scope` takes exclusions: `identity/**,!identity/tokens.py` leaves that file to another member. `assign`,
+  `delegate`, the edit advice, `dev crew owner`, `dev commit`, and `dev test` in a lane honor them.
+- A proof that ran inside a pipe, a redirect, a compound command, or a time limit wrapper counts for the crew gates:
+  the `dev` command records its own exit code and result. A run that was killed leaves no record and still does not
+  count. The audit trail names each proof met this way, and the reviewer is told to run it again.
+- `dev progress show` lists the plan's steps by state or name, with what each waits for, and `--json` for a script.
+- `dev ext ls` lists the plugins Claude Code loads from your claude.ai account, with the layer `account`. They ran in
+  every session with their hooks and servers, and devkit did not show them.
+- `dev doctor` warns when one Claude Code plugin repeats another's skills, such as a synced copy of a plugin you also
+  installed, and prints the command that turns the copy off.
+- `dev docker volumes` lists the anonymous volumes no container uses, which crashed test runs leave behind, and
+  `dev docker volumes --delete` deletes them. Only you can run it, in your own terminal: it shows the list and waits
+  until you type the confirmation. A named volume is never touched, a Docker on another machine is refused, and an
+  agent is told to give you the command.
+- `dev team` and `dev doctor` say when another Mac on the same handoff repository runs an older devkit. Nothing is
+  refused.
+- `dev test prove --only <file>…` undoes only the changed files you name and keeps every other change, so a branch with
+  a new module can prove one later change.
+- `dev test prove --timeout <minutes>`: each run has a time limit, 10 minutes by default and at most ten times the run
+  with your change for the run without it. At the limit, every process of the run stops, and devkit names the test that
+  was running. Before, a test that hung without your change hung the command.
+- `dev visual check <file>` checks an SVG or a local HTML page or slide deck at the size it is used at, before you
+  hand it over. It fails on text that is cut off or runs out of its box, boxes of a row or column that almost line up
+  or almost match in size, lines that stop short of the box they point at, parts that are missing, and slides that
+  never showed. `--next` walks a deck slide by slide, and the result says how many states were seen. It refuses an SVG
+  a browser would not draw, asks other hosts for nothing without `--remote`, says that contrast is not checked, and
+  keeps no record.
+- `dev visual capture VC-… --remove` takes a stray capture out of its audit, and `--move --audit VA-…` puts it,
+  with its findings, into the right one. The audits' histories say who did it and why. A capture that somebody
+  reviewed is not removed.
+- `dev visual verify VF-… --accept --on VC-…` lets a reviewer accept a fix on another capture when the fix removed or
+  moved what the finding's own recipe acts on. A capture of another route needs that route named with `--route`.
+- `dev diagram check` reports an edge that runs along its target's box, so its arrowhead has no line into it.
+
+### Changed
+
+- Auto mode judges first. In a feature or product run, each decision has a class: technical ones are taken, those you will
+  notice are taken and told, and taste, money, publishing, accounts, deletion, and legal risk wait for you.
+- Every member who writes code starts from a failing test, and the QA engineer is consulted before the code.
+- The tech lead writes to you when there is news. The reminder after a silence no longer asks for "still working" messages.
+- A feature or product run that grows by half gets a new estimate by itself, and the next update says so.
+- A decision for the developer takes a question of up to 600 characters and options of up to 300 each. The question
+  dialog and the lists show the start of a long option, and the whole text stands beside it and in `dev crew read D3`.
+- A file that changes during a reviewer's command is credited to the call that names it. A file no call names is the
+  reviewer's, and ends its report unverified, only when its command can write and no other agent was at work; the
+  notice says how to clear a file the developer edited by hand. Otherwise its writer is unknown: the tech lead hears of
+  it once, and the reviewer is not blamed.
+- devkit's skill descriptions are half as long. Claude Code drops descriptions when its skill list is full, so many of
+  devkit's skills, `crew` and `handoff` among them, could show to Claude as a name only.
+- Claude Code's skill list gets more room: devkit sets `skillListingBudgetFraction` to `0.015` when you have no value of
+  your own, so Claude sees when to use every devkit skill. It costs about 15,000 more characters in every session; set
+  `0.01`, or delete the key, for Claude Code's own limit: devkit does not put a deleted one back. `dev doctor` and
+  `dev config diff` show it.
+- A session start tells each extension change in full once, all of them, and later sessions only count it with
+  `dev ext ls`. A new or different change is told in full again, and nothing is accepted for you.
+- A plugin of Anthropic's official marketplace that Claude Code updated itself is a warning in `dev doctor`, no longer a
+  failure. Files that are not the marketplace's still fail.
+- Claude no longer runs devkit's slash commands by itself, and they take no room in its skill list. You type them as
+  before.
+- When a plugin was updated outside devkit, which Claude Code and Codex do on their own, `dev install` and
+  `dev update` in your terminal ask once, at the end, whether to accept it. Your yes is also the acknowledgment, so
+  session starts and `dev status` no longer ask for `dev ext ack` after every update. An agent's install is listed for
+  you as before.
+- `dev sync` asks GitHub its two questions about each repository at the same time, at most eight at once.
+- On a branch that reaches 50 or more test files, plain `dev test` runs the tests your uncommitted changes reach and
+  says how many it left out (`partial` in `--json`), instead of starting nothing. With nothing uncommitted it still
+  exits with `2`, and names the command for your last commit.
+- `dev test prove` counts only a failure inside a test's body as proof. A test whose fixture, `setUp` or teardown fails
+  without the change, or that is skipped without it, is listed as "cannot be proven." Before, the failing fixture
+  counted as proof, and the skip made the command exit with `1`.
+- Captures under 768 px wide emulate a touch screen, so `(hover: none)` and `(pointer: coarse)` rules apply.
+- After a scroll step, a full-page capture shows a sticky or fixed bar in its place at the top instead of over the
+  middle of the page, and the checks no longer blame the content under it. A finding whose picture before was taken
+  with the bar in the middle shows that change once as a changed region.
+- `dev visual finding set VF-… --status open` also sends a fixed or verified finding back. The next fix then needs new
+  evidence before a reviewer can accept it.
+
+### Removed
+
+- Functions, constants, and imports inside devkit that nothing used.
+
+### Fixed
+
+- `dev progress start` and `dev progress add` print the steps that are ready to launch in parallel, each with its member and
+  command. The list was written for 26.11.28 and no command printed it.
+- A short answer, or the name of an option the agent offered, no longer changes the language of the replies.
+- `dev sync` names a folder with a `.git` of its own that the handoff repository cannot back up, instead of saving an empty
+  link and reporting success. A second sync says who holds the first one and that it did nothing.
+- The hourly sync and the nightly cleanup measure only sizes older than a day, so they end within their time limit.
+- Listing tags (`git tag -l`) no longer asks for the release skills.
+- `dev test prove` no longer crashes in a repository that holds another repository.
+- `dev sec scan` says that a scanner did not finish, and stops it, instead of calling its cut output invalid.
+- A crew member owes `dev ci --run` only in a repository that has a pipeline.
+- `dev install` on a Mac whose handoff folder already holds files joins the team's repository without deleting anything of
+  it. It committed the folder as it was, which removed for everybody each file this Mac lacked.
+- `dev install` refuses a public handoff repository, and changes nothing when the repository cannot be read.
+- `dev ci --run` reads a workflow value written over several lines (`>-`, `|`) as YAML does. A folded variable reached
+  the step as the literal text `>-`, and a folded `if:` blocked the evidence.
+- `dev ci --run` no longer runs a job that waits for a job GitHub skips, through any number of jobs, and plans nothing
+  for a workflow that only a tag or a closed pull request starts.
+- `dev ci --run` no longer skips a job quietly because its `if:` holds a word such as `release` or `github.ref`. A
+  condition that can be true on a pull request runs, or blocks the evidence when devkit cannot tell.
+- `dev ci --run --resume` keeps a passed test suite that no changed file can reach also when its command goes through
+  `uv run` options, a package script, or `-m`/`-k`, or when the change is in a folder the suite does not collect. It
+  names the changed file that makes a step run again.
+- `dev diagram check` fails a straight edge between nodes that are not in line. It passed a line that touched neither
+  node. It also refuses a node shape the engine does not draw, and anything the check of the rendered file refuses.
+- The check of an SVG file finds the fill under a text inside a shape drawn with arcs or relative commands. It refused
+  the text of an emphasized `store` node in the dark theme, which is easy to read.
+- `dev docs check` no longer asks for a `<title>` in the icons of an interface: SVGs outside the documentation folders
+  that no page shows. Every other rule still applies to them.
+- `dev lesson prevent` takes several lesson ids at once; it read them as one title and found no lesson. When a rule
+  needs a recorded command or error first, the refusal names the command that records it.
+- `dev ci audit` reads the options of `uv tool install`, `uvx`, and `pipx`: it reported a pinned tool after
+  `--python 3.12`, and missed one without a version after `--with <package>==…`.
+- `dev ci --run` no longer runs `uv tool install` and `pipx install` steps on your Mac.
+- `dev sec scan` lists each scanner's findings worst first and says how many it leaves out. It cut the list without a
+  word, and an error could be among the hidden ones.
+- devkit's own security gate gives the same verdict on a busy machine: it repeats the rules that ran out of Semgrep's
+  fixed time, on their files, and fails only for a function that no scan finished.
+- `dev sec scan docs` scans the folder `docs`. Without `./` it was read as a project's name.
+- The registry's title of a `dev bug report --title` report names the `dev` command the text is about.
+- `dev ci --run` no longer stops with an unhandled `FileNotFoundError` when a step removes its
+  log file, the logs folder, or the folder for `$GITHUB_OUTPUT`. The folders are made again
+  before the next step, and a log that is gone reads as empty text.
+- A reviewer resumed with SendMessage takes its review again even when a later step assigned to it can't start yet. When
+  another lane runs that review meanwhile, the refusal names the command that records the verdict.
+- With many crew lanes, devkit's commands and hooks wait less for each other: a hook that changes nothing takes no lock
+  and writes nothing, and a run's messages are written only when they change.
+- The tech lead's notice and a step's history say why a crew member's report did not pass the crew gates: the missing
+  proof, a Check that is not ✓, or gates that did not judge it.
+- A reviewer's request for changes counts under a report whose Check is ✗ or ⚠, and takes back the approval it gave
+  earlier. A ✓ it gives one step there counts when every proof holds.
+- A review whose own last record is not ✓, or a step the reviewer sent back by name, is no longer approved by the ✓ of
+  the report.
+- On a branch too wide for plain `dev test`, `dev test run <test files>` meets the crew gate when it covers the test
+  files the member changed, and the gate says so. A partial `dev test` does not meet it alone.
+- A `Waived proof: dev ci --run — <why>` line reaches the gate when it is bold or numbered, and when the tech lead
+  sends it to the member in a message.
+- A step given to a crew member who works in two or more lanes joins none of them by itself: it waits for a launch
+  that names it, or for the lane whose member closes it by name.
+- A launch whose description names two steps equally, or none while several wait, takes no step, and the tech lead gets
+  the line that says which it does. Before, it took the oldest one.
+- `dev crew brief --step` holds its step for the launch it starts, and a launch takes the step it names from a lane that
+  the step had only joined from the queue.
+- A member's `dev progress step` without `--step` no longer closes a step that joined its lane after its earlier work.
+- After a compaction gives the conversation a new session id, or it goes back to its first one, a new
+  `dev watch --wait` waits instead of ending at once with exit 3.
+- `dev progress assign --scope "+a,-b"` adds and removes globs of the scope a step has. The overlap notice between two
+  steps of one member no longer names finished or waiting steps.
+- A step a member closed stays closed when it goes on to a step without a scope on the same files.
+- `dev progress step` and `note` print only the running steps and lanes of a plan with more than 40 steps, and the
+  Agents line marks a lane that ended.
+- The tech lead hears when a member's command has not started (it may wait for a permission) or has no process left.
+- The tech lead is told before a launch for a step another lane already runs, and when a review still waits for work
+  the same member approved in a later one.
+- `dev progress begin` starts a working member's step in that member's lane, so the member can close it.
+- A member can read a long crew message from a command that carries only its call token, such as a loop or a pipe.
+- A message a member's lane ended without reading reaches the lane that takes its step next, and its sender is told.
+- `dev crew ask --decision` takes `--why`, shown beside the question, and the help of `ask` and `answer` gives the
+  limits.
+- The tech lead hears at most every 15 minutes that a reading member's lane may have changed files.
+- The tech lead's `dev watch --wait` in the background knows its caller while many crew lanes keep the session's record
+  busy.
+- An update no longer asks you to install the Claude Desktop extension again when only its version number changed.
+- The extension's instructions no longer tell a session in Claude Desktop's Code tab that it is a chat.
+- With Claude Code or Codex turned off in `dev setup`, `dev config` no longer lists every skill as removed from that
+  agent, and `dev config repair` no longer reinstalls every skill at each session start.
+- `dev bug report --title` sends one report, yours. It also sent an automatic copy without your description, and
+  every such copy landed on one bug nobody could act on. A copy still waiting on your Mac is dropped, not sent.
+- A Stop or a PostToolUse hook no longer runs into its time limit on a long turn: the check for required skills reads
+  each part of the transcript once, matches a repeated command once, and gives up after 4 seconds.
+- A hook that the agent stops at its time limit is reported with how long it ran and where it was, not only by name.
+- A disk-size measurement stopped halfway keeps the sizes it had measured, so the next run does not start from zero.
+- The installer can be run again after a first download that stopped halfway. It downloads devkit beside its folder and
+  moves it into place when it is complete; a folder that an earlier installer left without its files is replaced.
+  Before, the next run said the folder was "a git checkout, but not of devkit" and stopped.
+- `dev install` that cannot write its copy (a full disk, a folder without permission) says so and names the version
+  that stays installed, instead of ending as a devkit crash. When the copy being replaced cannot be replaced, the old one
+  comes back; the same release installed again leaves its copy in place, so running hooks never miss it.
+- Two `dev install` runs at once no longer write over each other: the second changes nothing and says why.
+- An update no longer removes the copy that a running session's hooks still use. After three updates, every hook of a
+  session that was never restarted failed.
+- `dev install --version` of a release with no copy on this Mac says how to install it.
+- An update without network no longer takes your skills away. When a skill's source cannot be reached, or one of its
+  files cannot be copied, the skill stays as installed before, and `dev install` names it with the reason. It used to
+  unlink every skill of that source and report `✓ 0 skills linked`.
+- Without network, `dev install` tries the skills' host once, not once for each of its 45 sources, and says so in one
+  line.
+- `dev install` and `dev update` end with the truth: whether devkit is installed, each thing that did not finish, with
+  its reason, and the running sessions to restart. When something did not finish, the exit code is `3`, no longer `0`.
+  A plugin that could not be installed is no longer counted as installed.
+- `dev doctor` says when the last install stopped before its last step. It no longer crashes when `gh auth status`
+  answers in one line.
+- Claude Code's MCP servers that did not change are left alone at each update, and one whose new version cannot be added
+  comes back as it was.
+- The impeccable engine's offer to sign in to its account service is off in Claude Code, Codex, and `dev impeccable`.
+- `dev ext update` and `dev ext outdated <name>` can review a skill whose repository has no license file at its root,
+  such as Angular's and Vercel's: they read the license from the skill's own `SKILL.md` or license file. A skill with
+  no license, or not the recorded one, is still refused, with where devkit looked.
+- A scheduled job no longer stays unloaded after an update when launchd was still removing the old one: devkit waits
+  for it, tries five times, and says so with the reason when the job is still not loaded.
+- `dev install` keeps the three newest Claude Desktop bundles it packed and removes older ones, which piled up.
+- The Claude Desktop extension's help no longer says that devkit's repository is private. Claude Desktop asks you to
+  install the extension once for this; later updates ask only when the extension itself changed.
+- `dev test prove` no longer takes a failure around a test for proof in Jest, Vitest, Playwright, Node, and JUnit
+  (`beforeEach`, `@BeforeEach`, and their relatives), in a unittest cleanup, or in a `TestCase` that pytest runs.
+- `dev test prove` lists a test as "cannot be proven" when the process it starts cannot import what the change adds,
+  whatever the other tests of the run imported.
+- `dev test` and `dev test prove` work in a uv workspace, or any repository whose root configures pytest for its
+  packages: the tests run from that folder, a parametrized or untracked test is matched to its result, and
+  `dev test run --failed` reruns the failures it recorded. Before, every test read "did not run," or its path was
+  doubled (`packages/a/packages/a/tests/…`) and the failure was forgotten.
+- `dev test --all` passes in a repository whose root folder has no test outside its packages.
+- `dev test prove` lists a test file that gave no result, instead of leaving it out.
+- `dev test prove` says how to prove a later change to a module that the branch adds: `--since <ref>`.
+- `dev test prove` runs the copy's sources in a project installed in editable mode (uv, hatchling, setuptools), also in
+  the child processes and console scripts that a test starts, and a package that the change adds is gone from the run
+  without the change. Before, that run imported the new package from your checkout, and one such import, or one child
+  with an environment of its own, left every test unproven.
+- `dev test prove` no longer changes your `.venv` when the project's tests are declared as `uv run pytest`: `uv run`
+  synced the linked environment with the temporary copy.
+- A document that code names only in a comment no longer selects that code's tests.
+- `dev test` stops the processes its tests leave running, and its runner when it is interrupted or stopped.
+- A relative `--storage-state` path works in `dev visual journey walk` and `dev visual map crawl`, and a missing
+  sign-in file is named instead of advising to install the tools.
+- Records name a sign-in file by its path in the project, and `dev visual verify` no longer refuses to compare two
+  captures of one recipe because one of them holds the full path.
+- `dev visual verify` walks a journey again at the address and with the sign-in file, widths, and emulation of its
+  earlier walk, and crawls a map again with the options of its last crawl.
+- `dev visual verify` reports an app that is down at once, for all the findings on it, instead of trying a browser for
+  each one.
+- `tap-target` measures the area that takes the tap, so a link stretched over its card passes.
+- `overlap` leaves out text that is scrolled or clipped out of view, and `element-overflow` and `near-miss-alignment`
+  no longer read the shapes of an inline SVG as page blocks.
+- The line from a start dot in a state diagram begins at the dot, not 2 px away from it.
+
 ## [26.12.0] - 2026-12-15
 
 ### Added

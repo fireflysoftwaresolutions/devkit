@@ -351,7 +351,7 @@ Who is working on what: one entry per developer and machine that published prese
 `user@<machine id>`, such as `ana@m-0a1b2c3d`, never by its hostname, which often names the person, and a Mac
 renamed by macOS shows once (see
 [Teams and machines › Machine identity](teams.md#machine-identity)). Each machine publishes its own presence file
-when it syncs.
+when it syncs. A line under a machine says when it runs an older devkit than this Mac.
 
 A presence file is another person's text. `dev team`, and `dev progress` when it lists another machine's run, print
 each of its fields as plain text on its own row: control characters (terminal escape sequences, carriage returns,
@@ -359,25 +359,44 @@ DEL) and bidirectional controls are removed, and a tab or line break becomes a s
 such as `]0;owned`, is the visible rest of an escape sequence that was removed. To see the file as written, read
 `presence/<user>@<machine id>.json` in the handoff repository.
 
-### `dev progress [start | step | add | assign | begin | reopen | skip | block | done | history | time]`
+### `dev flow [map | size | check | decisions | change | promise | topic]`
+
+How much process this session's run needs, the stage it is in, and what the crew must remember. See
+[The crew › How work flows](crew.md#how-work-flows).
+
+| Command | Effect |
+| --- | --- |
+| `dev flow` | The run's size and stage, what the architecture gate still misses, and each step of code that began before it |
+| `dev flow map [--age]` | Writes the architecture of an existing project as its code shows it, in `plans/<project>/architecture-as-found.md`, and lists the questions the code cannot answer. Another run reads the code again and keeps the answers. `--age` only says how many commits the map is behind; exits 1 without a map |
+| `dev flow size <fix\|feature\|product> --why "…" [--risk <list>]` | Changes the size, with the reason in the run's history. From then on a product run holds steps of code that have not started |
+| `dev flow check <file>…` | What a map, decisions, architecture, differences, alignment, or gate document lacks, read from the fields and tables of devkit's templates. Exits 1 when something does |
+| `dev flow decisions <file>` | Names the run's decisions document. Later briefs name it, and the gate needs it |
+| `dev flow change "<how you understood it>" [--steps <a,b>]` | Sends one correction to each member at work, or to those on the steps named. Refused until the decisions document's text changed |
+| `dev flow promise "<what is ready>" --step <step>` | Tells the developer once, when the step ends with a ✓; when a review follows the step, when that review does |
+| `dev flow topic` | The topics the developer closed in this project |
+| `dev flow topic close "<topic>" --words "<a, b>" --said "<their words>"` | Closes a topic: `dev crew ask --decision` refuses a question or an option with one of the words, whole and in any case, in every session of the project |
+| `dev flow topic reopen <id> --why "<their words>"` | Opens it again; the file keeps both lines |
+
+### `dev progress [start | step | add | assign | begin | reopen | skip | block | done | show | history | time]`
 
 Live progress of long agent work, with active time, a critical-path ETA and a plan that stays true. See
 [Progress and communication](progress-and-communication.md).
 
 | Command | Effect |
 | --- | --- |
-| `dev progress start "<goal>" [--plan "a=30m; b=1h after a [backend]; c"] [--estimate 2h] [--steps N] [--mode guided\|auto] [--replace --why "…"]` | Starts a run for the current session. While the session's run is live, a second start is refused: finish it with `dev progress done`, or replace it with `--replace --why "…"`, which keeps the reason in the new run. Each plan step can carry an estimate, the steps it waits for, and its kind of work in brackets: an id from `dev crew raci`, which decides the RACI check and the approver ([The crew › Kinds of work](crew.md#kinds-of-work-and-the-raci)); an unknown id is refused. Steps without an estimate share what `--estimate` leaves. `--mode` sets who takes the developer's decisions ([The crew](crew.md#guided-or-automatic)). Prints how long similar runs took here |
+| `dev progress start "<goal>" [--plan "a=30m; b=1h after a [backend]; c"] [--estimate 2h] [--steps N] [--mode guided\|auto] [--size fix\|feature\|product] [--risk <list>] [--replace --why "…"]` | Starts a run for the current session. While the session's run is live, a second start is refused: finish it with `dev progress done`, or replace it with `--replace --why "…"`, which keeps the reason in the new run. Each plan step can carry an estimate, the steps it waits for, and its kind of work in brackets: an id from `dev crew raci`, which decides the RACI check and the approver ([The crew › Kinds of work](crew.md#kinds-of-work-and-the-raci)); an unknown id is refused. Steps without an estimate share what `--estimate` leaves. `--mode` sets who takes the developer's decisions ([The crew](crew.md#guided-or-automatic)). `--size` sets how much process the work gets, and `--risk` (money, permissions, personal-data, legal, deletion, public-contract) raises it one step ([The crew › How work flows](crew.md#how-work-flows)); a run that replaces another keeps its size. In a product run, each step declares its kind of work, and without `--plan` the plan is the stages up to the architecture gate. Prints how long similar runs took here |
 | `dev progress step "<what finished>" --check "<evidence>" [--step <n or name>] [--next "…"] [--force]` | Closes the running step (or the one named) with its evidence, and prints the update, which is the status block with the plan under it, then the exact change made. Refused when the description does not match the step, a crew member still owns it, or its dependencies are open; `--no-check` when there is nothing to verify. The tech lead's step closes done whatever its Check says, `⚠` and `✗` included, and the Check is kept in the step's history (`dev progress history`). A crew member's `--step <its step> --check "…"` closes that step at once, by the rules of its end: done with a ✓ Check, otherwise unverified. Without `--step`, a member's record closes its lane's only running step; with two or more running it is refused, and with none it prints ⚠ and closes no step. The member works on, and the line shows ✓ only when a step's state changed: it says which step closed, names a step that joined the lane, or says why nothing changed. A review step stays running and ends with the member's report, done only when the crew gates pass it. A member's `--step` on a step its lane does not hold, on a step still queued for its lane, or on its own step without `--check` exits 2, records nothing, and says what to do |
 | `dev progress step "<what finished>" --check "<evidence>" --approves "api, screens"` | The step's Check is also its verdict on the finished steps it names: `✓` approves them, `✗` or `⚠` sends them back. Refused, whole, when a named step is not done (an unverified one excepted, below), has no kind of work, was done by the same member in any of its versions, or is approved by someone else in the RACI. A `✓` on a step that ended unverified also closes it, and the command says why it was unverified; a `✗` or `⚠` on one is refused, and the tech lead reopens it. A verdict given before the step last ended unverified closes and approves nothing. The tech lead's verdict counts at once. A crew member's is checked at once and counts at the end of its lane, only when the crew gates pass its report without a finding ([The crew › Kinds of work](crew.md#kinds-of-work-and-the-raci)) |
 | `dev progress note "<what is happening>" [--next "…"] [--step <n or name> --check "<evidence>"]` | An update while a step is still running: recorded and printed as the status block (Check `–` the step is still running), and no step changes state. From a crew member, it stays in its lane. `--step` with `--check` keeps partial evidence on a step that is not finished: the step stays as it is, and the crew gates count it as the member's recorded step. A crew member's goes on a step its lane holds; for another step it stays in its lane |
 | `dev progress add "<name>=<estimate> [after …] [<id>]" [--why "…"]` | Adds a step found during the work; add it when it starts. `[<id>]` declares its kind of work, as in a plan. Each quoted spec is a step (`dev progress add "a=5h [security]" "b=2h [testing]"` adds two), and so is each part between `;`; a step name that still holds an estimate (`a=5h b`) is refused. From a crew member, the step goes to its own lane |
-| `dev progress assign <step> --to <member> [--scope "<globs>"] [--activity ID] [--why "…"]` | Hands a step to a crew member; its time is that member's, and an edit outside the scope gets advice in the member's context. A working lane of that member that runs no other step takes it at once, a member resumed with `SendMessage` included, so the lane gets the step's scope and its report closes it. Otherwise the step keeps its assignment and waits: the first lane of the member that frees takes it, oldest assignment first, with its scope; `--to "<launch description>"` binds it to one lane; when that lane has already ended, the tech lead gets a notice: the step waits for that lane's resume, or the member's next launch takes it. `--activity` declares the step's kind of work (an id from `dev crew raci`, such as `backend` or `ux`), so the RACI check and the approver do not depend on the language of the step's name. Refused when the crew's RACI does not make that member Responsible for the step's kind of work, unless `--why` gives the reason, which is recorded. A review step is refused, with no `--why` override, for a member whose lane ran a step it follows, directly or through other work and across reopens, and for a label that names no crew member |
-| `dev progress begin <step>` | Starts a step in parallel with the running one; the tech lead's next `dev progress step` without `--step` closes that step or nothing. Refused for a step that is already done or skipped, with the line that adds your evidence to it (`dev progress note "…" --step "<step>" --check "…"`, or `dev progress confirm` when its dependencies were reopened) and the `dev progress reopen` line that works on it again; refused too while its dependencies are open, and while the step waits for a decision the developer has not answered, with the `dev crew decide <id> "<answer>"` and `dev crew withdraw <id> --why "…"` lines; the decision and the step stay as they were. A member's blocked step goes back as an answer returns it: to its lane when that lane is free, else first in that lane's or its member's queue |
+| `dev progress assign <step> --to <member> [--scope "<globs>"] [--activity ID] [--why "…"]` | Hands a step to a crew member; its time is that member's, and an edit outside the scope gets advice in the member's context. A working lane of that member that runs no other step takes it at once, a member resumed with `SendMessage` included, so the lane gets the step's scope and its report closes it. Otherwise the step keeps its assignment and waits: the member's one working lane takes it when it frees, oldest assignment first, with its scope. With two or more working lanes, none takes it by itself; `--to "<launch description>"` binds it to one lane; when that lane has already ended, the tech lead gets a notice: the step waits for that lane's resume, or the member's next launch takes it. A `--scope` whose entries all start with `+` or `-` (`"+docs/api.md,-lib/old/**"`) changes the scope the step has. A glob that starts with `!` leaves files out (`"identity/**,!identity/tokens.py"`). `--activity` declares the step's kind of work (an id from `dev crew raci`, such as `backend` or `ux`), so the RACI check and the approver do not depend on the language of the step's name. Refused when the crew's RACI does not make that member Responsible for the step's kind of work, unless `--why` gives the reason, which is recorded. A review step is refused, with no `--why` override, for a member whose lane ran a step it follows, directly or through other work and across reopens, and for a label that names no crew member |
+| `dev progress begin <step>` | Starts a step in parallel with the running one. A step of a member who works starts in that member's free lane, and is refused when none takes it; any other is the tech lead's, until a launch of its member names it; the tech lead's next `dev progress step` without `--step` closes that step or nothing. Refused for a step that is already done or skipped, with the line that adds your evidence to it (`dev progress note "…" --step "<step>" --check "…"`, or `dev progress confirm` when its dependencies were reopened) and the `dev progress reopen` line that works on it again; refused too while its dependencies are open, and while the step waits for a decision the developer has not answered, with the `dev crew decide <id> "<answer>"` and `dev crew withdraw <id> --why "…"` lines; the decision and the step stay as they were. A member's blocked step goes back as an answer returns it: to its lane when that lane is free, else first in that lane's or its member's queue |
 | `… --verbose` on `add`, `assign`, `begin`, `reopen`, `skip` and `confirm` | Prints the whole plan after the change. Without it, these commands print the steps the change touched and one line with the run's progress |
 | `dev progress reopen <step> --why "…"` · `dev progress skip <step> --why "…"` · `dev progress confirm <step> --why "…"` | Undoes a wrong close, skips a step on purpose, or confirms a step whose dependencies were reopened and closed again. A reopened step keeps who did its work, and the `--approves` verdicts members still hold on it are dropped, with a notice to each member still at work. The steps that used it get a recheck flag ([Work states › Steps](work-states.md#steps)) |
 | `dev progress block "<why>" [--next "<what is needed>"]` | The run is blocked; prints the update and sends a desktop notification |
 | `dev progress done "<outcome>" [--why "…"]` | The run is finished; refused while steps are pending, decisions wait, or an Accountable member has not approved the work they own. `--why` ends it without that approval and records the reason. Records the active time against the estimate and sends a desktop notification. The messages to you that nobody acknowledged close with the run, so they stop coming back, and it names them; `dev crew read` still shows each one |
-| `dev progress history` | Every step change: when, from → to, by whom (the tech lead (Morpheus), a crew member, devkit), why |
+| `dev progress show [--state <state>]… [--step <text>] [--json]` | The plan's steps with their number, state, owner, and what each waits for; only those in a state, or whose name holds a text. `--json` gives a script every field, so nobody reads the state files |
+| `dev progress history [--step <text>]` | Every step change: when, from → to, by whom (the tech lead (Morpheus), a crew member, devkit), why |
 | `dev progress` | Every run of the last 12 hours on this Mac, this session's run first and then the others, newest first, and the runs of other machines from their presence |
 | `dev progress time [--days N] [-p PROJECT]` | Same as `dev time` |
 
@@ -456,7 +475,7 @@ devkit's specialist agents. See [The crew](crew.md).
 | `dev crew inbox [--all] [--cursor TOKEN] [--json]` | Paged preview index with stable references; no acknowledgment |
 | `dev crew read REF [--cursor TOKEN] [--json]` | Redacted body pages, each serialized to at most 6,144 bytes; follow `next_cursor` until `complete`. Includes digest, generation, total bytes, offset, and optional answer reference |
 | `dev crew ack REF --sha256 DIGEST --generation N` | Acknowledges the exact fully read body; never answers or approves |
-| `dev crew ask --decision "<question>" --options "A: <choice> \| B: <choice>" --recommend A [--approves "api, screens"]` | A decision point: a question under 300 characters, 2 to 4 options each with its letter, and the recommended one (refused otherwise, with the corrected command). Auto records the recommendation as automatic; guided waits for the developer's answer ([The crew › Guided or automatic](crew.md#guided-or-automatic)). `--approves` names the finished steps the developer's answer approves, checked against the plan |
+| `dev crew ask --decision "<question>" --options "A: <choice> \| B: <choice>" --recommend A [--class take\|tell\|show\|mine] [--why "<reason>"] [--approves "api, screens"]` | A decision point. `--class` says who takes it, and a feature or product run requires it: auto takes `take` and `tell`, and leaves `show` and `mine` to the developer. A question about a topic the developer closed is refused. The shape: a question of at most 600 characters, 2 to 4 options of at most 300 characters each with its letter, and the recommended one (refused otherwise, with the corrected command). Auto records the recommendation as automatic; guided waits for the developer's answer ([The crew › Guided or automatic](crew.md#guided-or-automatic)). `--why` (at most 600 characters) is shown beside the question. `--approves` names the finished steps the developer's answer approves, checked against the plan |
 | `dev crew mode [guided\|auto\|inherit]` · `dev crew decide <id> "<answer>"` · `dev crew decisions [--pending] [--ask [<id>…] [--json]]` | Shows effective mode and origin, sets a run override, or restores configuration inheritance. Default is auto. `decide` records the developer's answer in its own session. `decisions` shows who answered each one; `--ask` formats pending decisions as question dialog calls. See [The crew](crew.md#how-the-tech-lead-asks-you) |
 | `dev crew sync [--check]` | Regenerates the Claude Code agents from `config/crew.json` |
 
@@ -477,7 +496,7 @@ start of one, or words of a title.
 | `dev lesson [--search WORDS] [--all] [ls]` | The lessons of this scope, of the initiatives whose README lists the project, and the global ones, strongest first. A warning says when the handoff repository has stopped syncing, so lessons from other machines may be missing. `--search` keeps those with the words in the title or any section, archived lessons included (marked `·archived`), and `--all` lists every scope and retired lessons. Both options belong to `dev lesson` itself: put them before `ls`, or leave `ls` out, because after `ls` they are refused |
 | `dev lesson show <lesson>` | All fields, sections, the author, and the history; archived lessons too |
 | `dev lesson recur <lesson> [--evidence "…"] [--why "…"]` | It happened again: counts the repeat, adds the evidence, reopens a prevented or retired lesson, and brings an archived one back. The third occurrence, and every third after it, creates one work item to automate it |
-| `dev lesson prevent <lesson> --by test\|lint\|type\|skill\|ci\|rule\|doc --ref "…" --why "…"` | Records a prevention proposal; only current validated evidence can suppress recall. Docs, skills, and warnings remain advisory |
+| `dev lesson prevent <lesson>… --by test\|lint\|type\|skill\|ci\|rule\|doc --ref "…" --why "…"` | Records a prevention proposal, for one lesson or for each of several ids; only current validated evidence can suppress recall. Docs, skills, and warnings remain advisory |
 | `dev lesson prevent <lesson> --by rule --match "<command words>"\|--error "<text>" --why "…"` | Proposes a lesson rule, kept in `lessons/rules/<scope>.json`; its `LR-…` id becomes the lesson's prevention. It is accepted only when it matches the lesson's recorded mistake and no command that succeeded here in the last 14 days, and never matches `dev`, `git status`, or the file tools. A rule only warns: the pre-tool hook adds the lesson to each matching call's context, and a repeat after the warning (a miss) is counted. A rule file that says `block`, written by an earlier release, loads as `warn` |
 | `dev lesson supersede <old> --by <new> --why "…"` | Marks a lesson as replaced by a newer one, so only the newer one is recalled. The newer one must be open, not held, and not superseded itself |
 | `dev lesson retire <lesson> --why "…"` | It no longer applies |
@@ -509,7 +528,7 @@ project data, and hotfix rankings. The guide is [The bug registry](bug-registry.
 | `dev bug` or `dev bug ls [--open\|--fixed\|--kind KIND\|--mine\|--local]` | The bugs in the cache, ranked, with votes, impact, detour status, and fix version. `--local` lists the failures recorded on this Mac |
 | `dev bug show <number\|fingerprint>` | One bug: versions, votes, detours with their trust, related lessons. In an agent session, only the registry's bot-written fields; proposed detours as a count |
 | `dev bug search <words\|fingerprint>` | Bugs by generated title or fingerprint |
-| `dev bug report [fingerprint] [--title "…"] [--security]` | Files a bug, or votes on a known one; `--security` holds the report for private vulnerability reporting |
+| `dev bug report [fingerprint] [--title "…"] [--body "…"] [--security]` | Files a bug, or votes on a known one; `--body` says what you ran, expected and got, in at most 200 characters; `--security` holds the report for private vulnerability reporting |
 | `dev bug detour <fingerprint> --hint "<name> <slot>=<value> …"\|--dev "<subcommand>"\|--text "…"` | Records a detour of one to five steps, each flag one step in order, once the session ledger shows it worked. A `--dev` step names a subcommand and its flags, with no value except a number for a numeric flag or one of a flag's listed choices (`watch --wait --for me --timeout 9`), with or without the leading `dev` (`--dev "dev push"` is `--dev "push"`); a hint's `dev` slot takes it either way too (`--hint "from-root dev=dev progress step"` records `progress step`). Free text that names something of this Mac is refused, and so is a step with a URL or one of `\|`, `>`, `<`, `;`, `&&`, `$(`, or a backtick |
 | `dev bug top [--task]` | Up to 10 open bugs by score, each with its reason, and the five highest as the suggested hotfix scope; `--task` adds those five as work items with their issue links |
 | `dev bug sync` | Refreshes the cache and sends the outbox; the hourly sync job does the same |
@@ -908,8 +927,9 @@ dev delivery apply -i platform --set release_train="bom → parent → services,
 
 ### `dev sec scan [<query>] [--history] [--config RULES] [-v]`
 
-Scans the current repository (or `<query>`) for security problems. A `<query>` that is a folder outside any checkout,
-such as `.`, scans that folder; a project that is not on this Mac is refused with the `dev clone` command that brings
+Scans the current repository (or `<query>`) for security problems. A `<query>` that names a folder (`.`, `docs`,
+`~/exports/lockers`) scans the checkout that holds it, or the folder itself outside any checkout; a folder here wins
+over a project of the same name, and the first line of the scan says what it reads. A project that is not on this Mac is refused with the `dev clone` command that brings
 it. Each scanner is optional; a missing one is reported with its install command and skipped. A skipped scanner
 provides no coverage for its checks.
 
@@ -938,7 +958,8 @@ not read as literal data, the scan says why. Only a scan of a checkout's top fol
 | Trivy | High and critical vulnerabilities, misconfiguration (Dockerfile, Terraform, Kubernetes) and secrets; telemetry and version checks are off; `node_modules`, `.venv`, `venv`, `vendor`, `dist`, `build`, `target`, `.git`, `.worktrees`, and `.next` are skipped at any depth |
 | zizmor | GitHub Actions workflows: template injection, untrusted triggers, unpinned actions, broad permissions (runs offline, medium severity and up) |
 
-`-v` lists up to 60 findings per scanner instead of 8.
+Each scanner's findings are listed worst first, 8 of them, or 60 with `-v`, and the last line says how many more there
+are.
 
 OSV's no-packages exit is accepted without JSON output and shown as `no lockfiles`; it does not establish dependency
 coverage. Valid empty reports are accepted, including Trivy's report with a schema version and no results.
@@ -958,6 +979,11 @@ Reads the Markdown and SVG files git shows (tracked, or untracked and not ignore
 A folder you name in `<paths>` is read by the same rule, its SVG files included; a file you name goes to the
 checkers of its kind as it is. A gitignored folder of generated Markdown is not read. The repository's own
 configuration files win over devkit's defaults.
+
+An SVG that is part of an interface, such as an icon, needs no `<title>`: the page that shows it names it or hides it.
+devkit takes an SVG for one when it is outside a `docs`, `doc`, or `documentation` folder, holds no text, has no diagram
+spec of its name, and no Markdown file names it. Every other rule (scripts, external references, `viewBox`) still
+applies to it, and an SVG you name in `<paths>` is held to every rule.
 
 | Option | Effect |
 | --- | --- |
@@ -1221,10 +1247,12 @@ first error line, and the path to the full log.
 
 | Command | Effect |
 | --- | --- |
-| `dev test` | Last failures first; if they pass, the affected tests. On a branch 100 or more files from its base whose changes reach 50 or more test files, it starts none of them and names the tests of the files you touched now (`dev test --affected` runs them all) |
+| `dev test` | Last failures first; if they pass, the affected tests. On a branch 100 or more files from its base whose changes reach 50 or more test files, it runs only those your uncommitted changes reach and says what it left out (`partial` in `--json`); with nothing uncommitted it starts none and names the command for your last commit (`dev test --affected` runs them all) |
 | `dev test run [<paths>…] [--failed \| --affected \| --all]` | These test files, directories, or runner ids; or only the last failures, only the affected tests, or the full suite. With none of them, what `dev test` runs, and it starts a wide branch's selection too |
 | `dev test plan [--all]` | What would run and why (changed file → tests), with the time estimate; runs nothing. `--all`: the whole suite, its full-run time, and the slowest files |
-| `dev test prove [<tests>…] [--runs N]` | For each new or changed test, in a temporary copy: it passes `N` times with your change (default 5) and fails with the production files, the changed test helpers and fixtures, and the changed helper code of a Python test module (outside its tests), restored from the base. Each case of a parametrized test has its own row. A test proves the change only by its own failure, never by another test's error. Verdicts: proves the change, does not test the change, flaky, fails with the change, did not run without the change, and cannot be proven when, without the change, it imports a file the change adds or stops at an import or in its class or module setup, before any assertion. A test no runner here can run, or a named file that is no test, is listed as not proven with the reason |
+| `dev test red [<tests>…] [--since REF] [--show]` | Before the code: runs the new or changed tests as the tree is now, and passes only when each one fails on an assertion, or because a module or name of the project does not exist yet. A test that passes, a typo in a package's name, a syntax error, and a broken setup are refused. Records the tests with the commit; `--show` lists the records |
+| `dev test mutants <file>… [--tests <file>…] [--lines A-B] [--max N] [--accept "<id>: <why>"]` | Plants one small fault at a time in a copy of the tree (an operator, a whole number, a result) and runs the tests that reach the file. Exits 1 while a fault survives without a reason, or when faults were left out (80 per file by default). `--accept` keeps a reason until that line changes. Python follows the syntax tree; other languages change operators and numbers, and a fault that does not compile is not counted |
+| `dev test prove [<tests>…] [--runs N] [--since REF] [--only <file>…] [--timeout MIN]` | For each new or changed test, in a temporary copy: it passes `N` times with your change (default 5) and fails with the production files, the changed test helpers and fixtures, and the changed helper code of a Python test module (outside its tests), restored from the base. Each case of a parametrized test has its own row. A test proves the change only by its own failure, never by another test's error. Verdicts: proves the change, does not test the change, flaky, fails with the change, did not run without the change, and cannot be proven when, without the change, it imports a file the change adds, stops at an import, fails in its setup or teardown (a fixture, `setUp`, a `beforeEach`, a class or module setup) rather than in its body, starts a process that cannot import a changed module, is skipped, or reaches the time limit. `--only` undoes only these changed files, or the ones in these folders, and keeps every other change; put the tests before it. `--timeout` is the minutes each run may take (default 10; the run without the change, at most ten times the longest run with it). A test no runner here can run, or a named file that is no test, is listed as not proven with the reason |
 | `dev test audit [<paths>…] [--changed] [--min-severity low\|medium\|high] [--rule RULE]` | Tests that cannot fail: no or trivial assertions, empty bodies, swallowed failures, skips without a reason, sleeps, and more. `--changed`: only test files changed on this branch, staged, unstaged, or untracked. Default severity shown: medium and up. `--rule` repeats |
 
 In a crew lane, `dev test`, `dev test plan`, and `dev test prove` without named tests take only the changed files
@@ -1252,9 +1280,9 @@ first three, and says that `dev test run <test files>` runs them (`outside_lane`
 
 Exit codes: `0` when the tests pass or nothing needs to run, `1` when a test fails, and `2` when a selection ran no
 test at all (a mistyped path, a filter that matches nothing), no runner fits, or plain `dev test` did not start a wide
-branch's selection. `dev test prove` exits `0` when every test that ran proves the change (a test skipped in every run is listed as
-skipped, neither proven nor failing), `1` when one does not, and `2` when none could be proven or no test is left that
-a runner here can run; `dev test audit` exits `1` on a high finding.
+branch's selection. `dev test prove` exits `0` when a test proves the change and none fails to (a skipped test and one
+that cannot be proven are listed and change nothing), `1` when a test passes without the change, fails with it, is flaky,
+or did not run, and `2` when none could be proven or no test is left that a runner here can run; `dev test audit` exits `1` on a high finding.
 
 `dev test prove --isolated-imports [test files] --runs N [--since REF] [--json]` uses the current Python's
 isolated direct-unittest path for eligible prevention receipts. Ordinary `prove` keeps causal output but writes
@@ -1274,6 +1302,25 @@ tracked file. Exit 1 when it finds something.
 The same check runs in the Stop hook (the files a development turn edited), which sends the turn back once, and in the
 pre-tool hook before `git commit` and `dev commit` (what the commit takes), which adds a warning to the call and lets
 it run.
+
+### `dev dead [<paths>…] [--changed | --all] [--duplicates] [--json]`
+
+Dead code: definitions nothing uses, unused imports, code that can never run, and files nobody imports. By default it
+checks what this branch's change adds or leaves without a last use, against the same base as `dev test`, and exits 1
+when a sure finding has no reason, and 2 when it could not check, such as with a broken configuration. It never deletes
+anything, and has no time limit. [Dead and duplicated code](dead-code.md) explains the kinds
+and how sure each one is.
+
+| Option | What it does |
+| --- | --- |
+| `<paths>…` | Limits the answer to these files and folders |
+| `--changed` | What this branch's change adds (the default) |
+| `--all` | The whole repository; it reports and never fails |
+| `--duplicates` | Also blocks of code copied from elsewhere |
+| `--accept "<id>: <why>"` | Keeps a finding with its reason in `.devkit/dead-code.json`, which you commit; repeat it for more |
+| `--baseline --why "…"` | Accepts all that exists today, without what your current change adds |
+| `--prune` | Takes out the accepted findings whose code changed or is gone |
+| `--json` | The findings, the accepted ones, the ended ones, and what was left out or could not be read, for scripts; the same bytes on every machine |
 
 ### `dev visual <command> … [-p PROJECT]`
 
@@ -1303,16 +1350,17 @@ do, and exits 1 having written nothing; a usage error exits 2.
 | `dev visual map attach` | Attaches captures and findings to their nodes; `--choose VC-…=<node>` settles a capture that matches more than one node |
 | `dev visual map check` | The structure signals (orphans, dead ends, journeys over budget, lost context, …), kept on the audit |
 | `dev visual map draw` | The map and journey diagrams, each passing `dev diagram check`; SVGs in the local store |
-| `dev visual capture` | Captures into the session's audit (or `--audit`): every viewport and theme of its matrix; `--again VC-…` takes the same recipe again |
+| `dev visual capture` | Captures into the session's audit (or `--audit`): every viewport and theme of its matrix; `--again VC-…` takes the same recipe again; `--remove` takes a stray capture out of its audit, and `--move` puts one, with its findings, into the audit `--audit` names |
+| `dev visual check <file>` | Draws an SVG or a local HTML page or deck, or each of a folder, at the size it is used at, and exits 1 on text that is cut off, boxes that almost line up or almost match, lines that stop short of their box, parts it does not get, and slides that were not shown; asks other hosts for nothing without `--remote`, does not check contrast, and keeps no record |
 | `dev visual check` | Runs the checks again on a capture's recipe, or on each capture of an audit (`--only` some of them): a signal found again keeps its number and triage, and a new one takes the capture's next number |
 | `dev visual signal ls` · `dev visual signal dismiss` | The checks' signals, and a dismissal with its reason and the model that judged it; `--check` dismisses every untriaged signal of one check (and `--rule`) in the audit at once |
 | `dev visual pass` | Records a pass `--clean` with what was checked, `--na` with the reason, or `--covered-by` a finding on the same recipe at another width or theme |
 | `dev visual describe` · `dev visual marks` · `dev visual judge` | The description as text with element ids; the tiles and the set-of-marks copy; a judgment with marks |
 | `dev visual finding add` | One problem pinned to an element (`--element`, `--mark`, `--selector`), a `--region`, a signal (`--from`), or a map element, with its rule, severity, fix, and modern-web-guidance id (`--guide`) |
 | `dev visual finding ls` · `dev visual finding show` | The findings that match the filters; one finding with its anchor and history |
-| `dev visual finding set` · `dev visual finding close` | Fixing or fixed, a new severity, or a root; closed as `wontfix`, `duplicate`, or `not-a-problem` with the reason |
+| `dev visual finding set` · `dev visual finding close` | Fixing or fixed, `open` to send a fixed or verified finding back, a new severity, or a root; closed as `wontfix`, `duplicate`, or `not-a-problem` with the reason |
 | `dev visual finding task` | A work item that links to the finding (`visual:VF-…`), and the finding to it |
-| `dev visual verify` · `dev visual compare` | The recipe again after a fix, compared with the picture before; two captures compared |
+| `dev visual verify` · `dev visual compare` | The recipe again after a fix, compared with the picture before (`--accept --on VC-…` for a fix whose recipe can no longer run, with `--route` when its screen moved); two captures compared |
 | `dev visual report` | The audit's HTML report in the local store (`--open` opens it), or `--md` for a pull request |
 | `dev visual share` | Copies the pictures a finding or audit uses into the handoff repository as WebP: 400 KB each, 8 MB an audit |
 | `dev visual ls` | The project's audits: their open findings by severity, and the signals not triaged yet |
@@ -1357,7 +1405,9 @@ dev visual map check [--audit VA-…]
 dev visual map draw [--journey J:<slug>] [--section "<prefix>"]
 
 dev visual capture (<url|file> | --again VC-…) [capture options]
+dev visual capture VC-… (--remove | --move --audit VA-…) --why "…"
 dev visual check <VC-…|VA-…> [--only <check,…>] [--remote]
+dev visual check <file.svg|file.html|folder> [--viewport WxH …] [--theme light|dark] [--do "<step>" …] [--next "<step>"] [--only <check,…>] [--remote]
 dev visual signal ls [VC-…|VA-…] [--untriaged]
 dev visual signal dismiss (<VC-…#n|VA-…#n> | --check <check> [--rule <rule>] [--audit VA-…]) --why "<reason>"
                  [--model <id>|human]
@@ -1374,7 +1424,7 @@ dev visual finding show VF-… [--json]
 dev visual finding set VF-… (--status fixing|fixed|open --why "…" [--commit <sha>] | --severity P1 --why "…" | --root VF-…)
 dev visual finding close VF-… --as wontfix|duplicate|not-a-problem --why "…" [--of VF-…] [--decision D<n>]
 dev visual finding task VF-…
-dev visual verify <VF-…|VA-…> [--accept --why "…"] [--remote]
+dev visual verify <VF-…|VA-…> [--accept [--on VC-… [--route "<new route>"]] --why "…"] [--remote]
 dev visual compare <VC-before> <VC-after>
 dev visual report [VA-…] [--md] [--open]
 dev visual share <VF-…|VA-…>
@@ -1583,7 +1633,7 @@ that the branch map shows as not backed up, with the checks of `dev backup` and 
 private repository; a public one asks first, through `dev backup`), and it never asks. A push that is rejected because another machine pushed first is rebased and
 tried once more; a push that still fails is recorded in the audit trail and shown in "Needs attention" until a push succeeds.
 
-You rarely need to run it: devkit queues a background sync within seconds of every commit, push, merge, tag, PR,
+You rarely need to run it: devkit queues a background sync at every commit, push, merge, tag, PR,
 release, and handoff change (see [Teams and machines › Near-real-time sync](teams.md#near-real-time-sync)), and the
 `sync` job runs it every hour.
 
@@ -1670,7 +1720,7 @@ devkit's scheduled background work as launchd jobs: `sync`, `sleep`, `gc`, `repa
 | `dev jobs journal [--days N] [-n N]` | Past runs of every job: start, result, duration, last line |
 | `dev jobs set <job> --every 30m \| --at 03:30 \| --weekly "mon 09:00" [--why "…"]` | Changes the schedule in your configuration and reloads the job |
 | `dev jobs enable <job>` · `dev jobs disable <job> [--why "…"]` | Turns a job on or off |
-| `dev jobs install` | Writes and loads every enabled job from the configuration, unloads the ones turned off, and replaces the old `com.devkit.sync` agent |
+| `dev jobs install` | Writes and loads every enabled job from the configuration, unloads the ones turned off, and replaces the old `com.devkit.sync` agent. A load that launchd refuses is tried five times; a job that stays unloaded shows as `failed`, with launchd's reason |
 
 ### `dev audit [verify | export | show <id> | stats | config] [filters] [--format F] [-o FILE]`
 
@@ -1809,8 +1859,8 @@ extension](agent-setup.md#the-devkit-extension)).
 
 | Command | Effect |
 | --- | --- |
-| `dev desktop status [--json]` | The installed version, whether it is enabled, since when, the **devkit folder** setting, and whether its launcher finds your devkit checkout. It reads both shapes of Claude Desktop's install record: the older one keeps the version, and the one Claude Desktop 19 writes keeps only the bundle's hash, so the version comes from the extension's unpacked `manifest.json`. The installed build is current when its hash equals the SHA-256 of this version's bundle, `devkit-<version>.mcpb`, and by the version alone when either is missing. The same version from another build reads `26.12.0, a different build than ~/.local/share/devkit/desktop/devkit-26.12.0.mcpb`: run `dev install --only desktop`. `--json` adds `installed_hash` (the installed bundle's SHA-256), `build_matches` (`true` or `false`, `null` with nothing to compare), and `version_text` (the text `dev doctor` and `dev install` show for it) |
-| `dev desktop pack [--no-validate]` | Builds the bundle `devkit-<version>.mcpb` (in `dist/desktop/` of a checkout; from the pinned copy, which is read-only, in `~/.local/share/devkit/desktop/`) and validates it with the `mcpb` CLI; `--no-validate` skips that check (no `npx` download). `dev install --only desktop` packs it and opens it in Claude Desktop |
+| `dev desktop status [--json]` | The installed version, whether it is enabled, since when, the **devkit folder** setting, and whether its launcher finds your devkit checkout. It reads both shapes of Claude Desktop's install record: the older one keeps the version, and the one Claude Desktop 19 writes keeps only the bundle's hash, so the version comes from the extension's unpacked `manifest.json`. The installed build is current when its hash equals the SHA-256 of this version's bundle, `devkit-<version>.mcpb`, and by the version alone when either is missing. An older one whose launcher, icon, and manifest are this version's, but for the version number, is current too and reads `26.11.28 (same parts as 26.12.0: nothing to install)`. The same version from another build reads `26.12.0, a different build than ~/.local/share/devkit/desktop/devkit-26.12.0.mcpb`: run `dev install --only desktop`. `--json` adds `installed_hash` (the installed bundle's SHA-256), `build_matches` (`true` or `false`, `null` with nothing to compare), and `version_text` (the text `dev doctor` and `dev install` show for it) |
+| `dev desktop pack [--no-validate]` | Builds the bundle `devkit-<version>.mcpb` (in `dist/desktop/` of a checkout; from the pinned copy, which is read-only, in `~/.local/share/devkit/desktop/`, where `dev install` keeps the newest three) and validates it with the `mcpb` CLI; `--no-validate` skips that check (no `npx` download). `dev install --only desktop` packs it and opens it in Claude Desktop |
 
 ### `dev mcp`
 
@@ -1865,8 +1915,8 @@ impeccable       skill   pbakaus/impeccable       sha f62fb698              link
 | Column | Meaning |
 | --- | --- |
 | `PIN` | What fixes the code: `sha` (a commit), `version` (an exact npm or PyPI version), `local` (devkit's own), and two that devkit cannot pin, marked `⚠`: `observed` (a vendor marketplace plugin: the version and commit that got installed) and `url` (a remote MCP server) |
-| `STATE` | `installed` (plugin), `linked` (skill), `added` (MCP server), or `missing` |
-| `LAYER` | `team` (devkit's configuration), `user` (your overlay), `project` (a repository's `.claude/settings.json`), or `retired` (removed from devkit's defaults and still installed: `dev install` removes it) |
+| `STATE` | `installed` (plugin), `linked` (skill), `added` (MCP server), `synced` (a plugin from your claude.ai account), or `missing` |
+| `LAYER` | `team` (devkit's configuration), `user` (your overlay), `project` (a repository's `.claude/settings.json`), `account` (a plugin that is on for your claude.ai account, listed without drift), `agent` (it ships with the Codex app), `outside` (installed outside devkit), or `retired` (removed from devkit's defaults and still installed: `dev install` removes it) |
 
 A row that drifted is yellow, with the reason under it. `--all` adds the skill groups this Mac does not install, `-v`
 adds the one-line reason each entry is there, and `--json` prints every field. Ids are
@@ -1874,13 +1924,19 @@ adds the one-line reason each entry is there, and `--json` prints every field. I
 
 **Drift.** `dev install` records the version and commit of each vendor marketplace plugin it leaves installed, in
 `~/.local/state/devkit/ext-lock.json`. When one changes outside devkit (Claude Code can update its official
-marketplace on its own), the session start, `dev status`, `dev doctor`, and `dev ext ls` name the change, from the
-recorded version to the installed one, and the audit trail gets one `ext.drift` record for it. The same goes for a
+marketplace on its own), the first session start after it, `dev status`, `dev doctor`, and `dev ext ls` name the
+change, from the recorded version to the installed one, and the audit trail gets one `ext.drift` record for it. Later
+session starts count it until you accept it. The same goes for a
 skill or MCP server that is not at its pin, a required extension that is off, a retired one still installed, and a
 plugin that a repository's `.claude/settings.json` enables outside the catalog. To accept a vendor change, run
 `dev install`, or `dev ext update <name> --apply --why "…"`.
 
-**Acceptances.** Each change `dev install` or `dev ext update --apply` accepts, and each entry that ships with the
+When you run `dev install` or `dev update` in your terminal, it lists those changes at its end and asks once whether
+to accept them, with `--yes` too. Press Return to accept: that is your acknowledgment as well, so no later session asks
+for `dev ext ack`. Type `n` to leave them as drift. A run without your terminal (an agent's, the setup wizard's) does
+not ask: it accepts and lists them, as described next.
+
+**Acceptances.** Each change `dev install` (without your terminal) or `dev ext update --apply` accepts, and each entry that ships with the
 Codex app that `dev install` records for the first time, writes one `ext.accept` audit record with the terminal and
 the parent processes, sends a desktop notification, and stays listed at the session start and in `dev status` until
 you run [`dev ext ack`](#dev-ext-ack). The notification is a security notice: `DEVKIT_NO_NOTIFY=1` and
@@ -1931,6 +1987,11 @@ commits, the files changed (and how many in the skill's folder), and any license
 `config/skills.json` or the agent's `plugins.json`. It refuses the default branch, a detached `HEAD`, and the pinned
 copy, and needs `--why`, which goes in the audit trail as `ext.update`. Agents may run it; commit the change and open
 a PR, which the Security engineer reviews.
+
+The license comes from the root of the skill's repository. When there is none, devkit reads each skill that the pin
+moves, at the new commit: the `license` line of its `SKILL.md` front matter, and a license file in its folder (the MIT
+and Apache-2.0 texts, word for word). It must be the license recorded in `config/skills.json`. A skill that states
+none, another one, or two that disagree is refused, and the message says where devkit looked.
 
 ```bash
 dev branch new chore/bump-impeccable
@@ -1987,10 +2048,17 @@ checkout's commit in `~/.local/share/devkit/releases/<version>-<commit>/` and ru
 hooks, the status line, `~/.local/bin/dev`, the scheduled jobs, and the Claude Desktop extension run it,
 never the checkout. It pins only a release (a `vYY.MM.PATCH` tag that GitHub has on the same commit) or a commit whose
 `bin/dev ci --run` passed on this Mac, and refuses tracked files with uncommitted changes and code that does not
-compile. It keeps the newest three copies and any copy in use, and retires the others: their `bin/dev` runs the
+compile. It keeps the newest three copies and any copy in use, a running session's included, and retires the others: their `bin/dev` runs the
 installed release, so a session that started before the install runs it too. It runs for whoever calls it; the
 release or test evidence, your saved settings, and the host's permissions still apply. See
 [Getting started › The pinned copy](getting-started.md#the-pinned-copy).
+
+Its last lines say how it ended: whether devkit is installed, each thing that did not finish and why, and the running
+sessions that still have the hooks of another devkit. It exits with `0` when everything finished, `3` when devkit is
+installed but something did not finish (a skill whose source could not be reached, a plugin, an optional tool), `1` when it
+stopped or a required step failed, and `2` when the configuration is invalid. One install runs at a time on a Mac: a
+second one changes nothing and says so. When the copy cannot be written (a full disk), the installed one stays.
+Running it again after a stop is safe, and `dev doctor` says when the last install did not reach its last step.
 
 | Option | Effect |
 | --- | --- |
@@ -2039,19 +2107,20 @@ use devkit and still run, and asks once in a terminal: restart them after the up
 
 | The checkout is | `dev update` |
 | --- | --- |
-| At a release tag (how the installer leaves it) | Fetches the tags and checks out the newest release, the highest `vYY.MM.PATCH` compared as numbers (`v26.11.10` is newer than `v26.11.2`); at the newest release already, it says so and stops without `dev install` |
+| At a release tag (how the installer leaves it) | Fetches the tags and checks out the newest release, the highest `vYY.MM.PATCH` compared as numbers (`v26.11.10` is newer than `v26.11.2`); at the newest release already, it says so and runs `dev install` only when the hooks do not run that release (after a rollback, or an install that stopped) |
 | On a branch | `git pull --ff-only`; `dev install` then pins the new commit only after `bin/dev ci --run` passes for it |
 | At a commit that is neither a release nor a branch | Refuses, and says how to check out a release or a branch |
 | Changed: tracked files have local changes | Refuses, and changes nothing; commit or discard the changes first |
 
-### `dev docker up | down | status | trim | prune | autostart-on | autostart-off`
+### `dev docker up | down | status | trim | volumes [--delete] | prune | autostart-on | autostart-off`
 
 | Action | Effect |
 | --- | --- |
 | `up` | Start Colima with the configured resources (created on the first run) and print the Docker server summary |
 | `down` | `colima stop` |
-| `status` | `colima status` and `docker system df` |
+| `status` | `colima status` and `docker system df`, then a warning for each running profile whose Docker disk has less than 5 GB free or does not answer, and the anonymous volumes no container uses. It deletes nothing |
 | `trim` | Return the space freed inside Colima's virtual machine to macOS: `fstrim` in each running profile, then how much macOS got back. Deletes nothing (see [Disk use › Colima's disk](disk.md#colimas-disk)) |
+| `volumes` | List the anonymous volumes no container uses, with their size and when each was made. With `--delete`, delete them after you typed the confirmation, in your own terminal; an agent is refused with exit code `2`. Never a named volume (see [Docker › When Docker's disk fills up](docker.md#when-dockers-disk-fills-up)) |
 | `prune` | `docker system prune -f` and `docker builder prune -f` (never volumes) |
 | `autostart-on` · `autostart-off` | Start Colima at login with `brew services` (or stop doing so) |
 

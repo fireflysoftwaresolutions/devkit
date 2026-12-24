@@ -1291,15 +1291,12 @@ def _json_deeper(v, text) -> bool:
     brackets = (b"[", b"{") if isinstance(text, (bytes, bytearray)) else ("[", "{")
     if sum(text.count(b) for b in brackets) <= JSON_MAX_DEPTH:
         return False
-    todo = [(v, 1)]
-    while todo:
-        x, depth = todo.pop()
-        items = x.values() if isinstance(x, dict) else x if isinstance(x, list) else None
-        if items is None:
-            continue
+    level, depth = [v] if type(v) in (dict, list) else [], 0  # one level at a time, and only what can nest further
+    while level:
+        depth += 1
         if depth > JSON_MAX_DEPTH:
             return True
-        todo.extend((y, depth + 1) for y in items)
+        level = [y for x in level for y in (x.values() if type(x) is dict else x) if type(y) in (dict, list)]
     return False
 
 
@@ -1599,21 +1596,6 @@ def install_record_file() -> Path:
 def dev_link() -> Path:
     """The `dev` a shell finds: the link that `dev install` points at the pinned copy's bin/dev."""
     return HOME / ".local" / "bin" / "dev"
-
-
-def dev_commands() -> list:
-    """Every place a shell can find `dev`: the link and `dev` in each other folder on PATH (real folder paths), except
-    folders in the workspace or a temp folder, where a repository's own bin/dev is code under review."""
-    out, seen = [], set()
-    for d in [str(dev_link().parent)] + os.environ.get("PATH", "").split(os.pathsep):
-        if not d or not os.path.isabs(d):
-            continue
-        rd = real(d)
-        if rd in seen or is_under(rd, DEV) or is_temp(rd):
-            continue
-        seen.add(rd)
-        out.append(Path(rd) / "dev")
-    return out
 
 
 def install_record() -> dict:

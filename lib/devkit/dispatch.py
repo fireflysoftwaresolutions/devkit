@@ -21,14 +21,13 @@ Everything is deterministic: routing scores come from the roster's words and fil
 from __future__ import annotations
 
 import fnmatch
-import json
 import os
 import re
 import time
 import unicodedata
 
 from . import coord, core, messaging, progress
-from .progress import StepError, _find_step, _lane, _log_change, _new_step, load_run, normalize, current_session
+from .progress import StepError, _find_step, _log_change, _new_step, load_run, normalize, current_session
 
 # files that say who should do the work (globs on the repo-relative path)
 FILE_HINTS = [
@@ -183,7 +182,10 @@ def _scope_entries(scope: str) -> list:
         raise StepError(f"{SCOPE_HELP}; this one holds a secret, so devkit saved nothing")
     entries = [x.strip() for x in scope.split(",") if x.strip()]
     for x in entries:
-        if ":" in x or ".." in x.split("/") or any(unicodedata.category(c) in _INVISIBLE or _lookalike(c)
+        if not coord.bare(x).strip() or coord.bare(x).startswith((coord.EXCLUDES, " ")):
+            raise StepError(f"{SCOPE_HELP}; an exclusion is ! and the path or glob it leaves out, such as "
+                            f"!lib/generated/**, so devkit saved nothing")
+        if ":" in x or ".." in coord.bare(x).split("/") or any(unicodedata.category(c) in _INVISIBLE or _lookalike(c)
                                                    for c in x):
             raise StepError(f"{SCOPE_HELP}; one entry is a URL, a remote, a path outside the repository or text "
                             f"with a control, invisible or look-alike character, so devkit saved nothing")
@@ -233,7 +235,22 @@ def _repository_globs(entries: list, project: str, cwd: str | None, member: str 
     project's plans folder or in a scratch folder of `member` (the id of the member the step goes to) for step `step`
     (its name) in the scratchpad of `session` ((agent, session id)) by its real path (_outside_folders) -> (globs,
     rewrites). Raises StepError, quoting none of the text, for an entry that names any other files outside every
-    checkout of the repository; delegate and dev progress assign refuse a scope by this one rule."""
+    checkout of the repository; delegate and dev progress assign refuse a scope by this one rule. An exclusion
+    (`!path`) is judged and kept as its path is, with its `!`, after the globs the scope holds."""
+    holds, excludes = coord.split_scope(entries)
+    if excludes:
+        kept, rewrites = _repository_globs(holds, project, cwd, member, session, step) if holds else ([], [])
+        out, more = _repository_globs(excludes, project, cwd, member, session, step)
+        from . import lanescope
+        top = lanescope.scope_base(project, cwd or os.getcwd())
+        for g in out:
+            real = progress._through_link(g, top)
+            if real:
+                where = f"name the folder or file itself: !{real}" if not real.startswith("/") else \
+                    "that leads outside the repository, where the scope holds nothing: drop the exclusion"
+                raise StepError(f"the exclusion !{g} goes through a link, so the same files stay in the scope under "
+                                f"their own name; {where}")
+        return kept + [coord.EXCLUDES + g for g in out], rewrites + [f"!{x.replace(' → ', ' → !')}" for x in more]
     globs, rewrites = progress._scope_globs(entries, project, cwd)
     if not any(g.startswith(("/", "~")) for g in globs):
         return globs, rewrites
@@ -288,10 +305,20 @@ def delegate(task: str, to: str = "auto", files=None, scope: str = "", after: st
             name, i = f"{base} ({i})", i + 1
         s = _new_step(name, progress.parse_minutes(est) or None)
         s.update(label=m["name"], requested_by=from_agent or "main", task=task.strip()[:1500], added=round(now, 1))
+        if progress.flow.product(run):  # its member's kind of work says whether it waits for the architecture gate
+            from . import raci
+            kind = raci.member_activity(m["id"], task)
+            kind = kind["id"] if isinstance(kind, dict) else kind
+            codes = [x["id"] for x in raci.roles_of(m["id"])["R"] if x["id"] in progress.flow.BUILDS]
+            if kind in ("debug", "codebase") and codes:
+                kind = codes[0]  # its words chose a kind that waits for nothing, for a member who writes code
+            if kind:
+                s["activity"], s["activity_from"] = kind, "member"
         if entries:  # as dev progress assign keeps it: repository-relative, the form the edit advice matches, or the
             # real path in this project's plans folder or the member's own scratch folders for this step
             globs, rewrites = _repository_globs(entries, run.get("project") or "", cwd, member=m["id"],
                                                 session=(agent, sid), step=name)
+            progress._refuse_exclusions_alone(globs)
             s["scope"] = globs
             progress._tell_rewrites(run, name, rewrites, now)
         if after:
@@ -394,6 +421,8 @@ def _sorted(run, now: float | None = None):
             waiting.append((s, f"decision {s['waiting']}"))
         elif deps:
             waiting.append((s, "after " + ", ".join(deps)))
+        elif (coord.intent(s) or {}).get("hold"):  # its brief is written: the new launch takes it, no working lane
+            launch.append(s)
         elif any(progress._label_matches(s["label"], v) for _, v in busy):
             waiting.append((s, progress.lane_wait(run, s, busy)))  # the advice progress follows
         else:
@@ -675,6 +704,3 @@ def assign_plan(apply: bool = False, cwd: str | None = None, now: float | None =
             progress._save(run)
     return out
 
-
-def to_json(x) -> str:
-    return json.dumps(x, ensure_ascii=False, default=str)

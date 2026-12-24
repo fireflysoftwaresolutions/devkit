@@ -1,6 +1,6 @@
 ---
 name: root-cause
-description: "Find and prove the root cause before fixing anything. Use for any error, failing test, CI failure, crash, regression, flaky result, wrong output, or incident, before you change code to fix it; when the same command failed twice; when a fix did not hold; when a `dev` command keeps refusing; and before a `fix` or `revert` commit, which needs its root cause (`dev commit --cause`). Also says when to escalate, and when to bring in the Performance analyst (The Merovingian) or the Incident commander (Commander Lock)."
+description: "Find and prove the root cause before fixing anything. Use for any error, failing test, CI failure, crash, regression, flaky result or incident before you change code, when a command failed twice or a fix did not hold, and before a `fix` or `revert` commit, which must state its cause."
 ---
 
 # Root cause first

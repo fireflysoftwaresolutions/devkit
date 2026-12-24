@@ -180,6 +180,7 @@ class GateCase(unittest.TestCase):
         git(self.repo, "config", "user.email", "t@example.com")
         git(self.repo, "config", "user.name", "T")
         (self.repo / "README.md").write_text("# repo\n")
+        (self.repo / "uses.cfg").write_text("add value other SIZE\n")  # what the members write is used: no dead code
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "init")
         self.tx = Transcript(root / "agent-a1.jsonl")
@@ -886,6 +887,7 @@ class CiProofTests(GateCase):
         p.start()
         self.addCleanup(p.stop)
         self.stops = 0
+        (self.repo / ".gitlab-ci.yml").write_text("test:\n  script: make test\n")  # a repository without CI owes no proof
         self.tx.skill("communicating").bash('dev progress step "release branch ready" --check "dev test: 40 passed"')
 
     def ci_gate(self):

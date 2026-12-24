@@ -538,7 +538,7 @@ class BriefTests(unittest.TestCase):
         part = text.split("## Skills to load first", 1)[1].split("\n## ", 1)[0]
         gated, also = part.split("Also listed for your role", 1)
         self.assertIn("The crew gates check these before you stop", gated)
-        for skill, phases in (("superpowers:test-driven-development", "Build"), ("testing", "Build and Verify"),
+        for skill, phases in (("superpowers:test-driven-development", "Build"), ("testing", "Tests first and Build and Verify"),
                               ("docs", "Document"), ("superpowers:verification-before-completion", "Verify")):
             self.assertIn(f"- `{skill}` ({phases} phase", gated)
             self.assertNotIn(f"`{skill}`", also)
@@ -727,7 +727,7 @@ class CrewSessionTests(unittest.TestCase):
             pg.start("Parser", plan=["parse"])
             rc, out, _ = run_cli("crew", "mode", "auto")
             self.assertEqual(rc, 0)
-            self.assertIn("Mode auto (run) · the crew goes on with the recommended option and records it", out)
+            self.assertIn("Mode auto (run) · the crew takes technical decisions and records them; taste and your own wait for you", out)
             rc, _, err = run_cli("crew", "mode", "guided", from_agent="a1")
             self.assertEqual(rc, 2)  # a crew member never changes the mode
             self.assertIn("only the tech lead", err)
@@ -901,7 +901,7 @@ class CrewSessionTests(unittest.TestCase):
                     (["Which?", "--options", "A: a | B: b | C: c | D: d | E: e", "--recommend", "A"], "2 to 4 options"),
                     (["Skip or reject?", "--options", "A: skip | B: reject"], "--recommend A"),
                     (["Skip or reject?", "--options", "A: skip | B: reject", "--recommend", "C"], "--recommend A"),
-                    (["Which file? " + "x" * 300, "--options", "A: skip | B: reject", "--recommend", "A"], "300")):
+                    (["Which file? " + "x" * 600, "--options", "A: skip | B: reject", "--recommend", "A"], "600")):
                 rc, _, err = run_cli("crew", "ask", "--decision", *args)
                 self.assertEqual(rc, 2, args)
                 self.assertIn(fix, err, args)

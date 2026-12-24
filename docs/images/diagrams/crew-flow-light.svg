@@ -1,58 +1,76 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="920" height="1248" viewBox="0 0 920 1248" role="img" aria-labelledby="dk-title dk-desc">
-<title id="dk-title">How work flows through the crew</title>
-<desc id="dk-desc">A request moves from the tech lead (Morpheus) through requirements, research, and architecture, each only when it applies, then build, review and security, and release. Each stage hands the next one an artifact: plan steps, a spec with criterion ids, a spike note, an ADR, commits with tests, an approval. A failure at any stage goes to debug, where the cause is proven before the fix returns with its regression test.</desc>
-<rect width="920" height="1248" fill="#F3F1EB"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="856" height="1696" viewBox="0 0 856 1696" role="img" aria-labelledby="dk-title dk-desc">
+<title id="dk-title">How a product flows through the crew</title>
+<desc id="dk-desc">A product moves through its stages in order: frame, research, decide, architecture, direction, detail, align. A gate follows: a member who wrote none of the design reviews it, and no product code starts before it passes. Then a skeleton, slices, and the release. A feature goes from its spec to a slice. A failure at any stage goes to debug, where the cause is proven before the fix returns with its regression test.</desc>
+<rect width="856" height="1696" fill="#F3F1EB"/>
 <g font-family="Manrope, 'Manrope Variable', system-ui, -apple-system, 'Segoe UI', Arial, sans-serif">
 <circle cx="68" cy="74" r="4" fill="#FFB34A"/>
-<text x="80" y="78.5" font-size="12" font-weight="600" fill="#62645B" letter-spacing="0.48">HOW WORK FLOWS THROUGH THE CREW</text>
-<g transform="translate(96.0,104.0)">
-<rect x="-32.0" y="160.0" width="312.0" height="920.0" rx="12" fill="#EAE7DF" stroke="#D8D4CA" stroke-width="1"/>
-<text x="-16.0" y="184.0" font-size="12" font-weight="600" fill="#62645B" text-anchor="start" letter-spacing="0.48">STAGES</text>
-<path d="M128.0,80.0 L128.0,200.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="128.0,208.0 124.0,200.0 132.0,200.0" fill="#62645B"/>
-<rect x="70.4" y="132.0" width="115.1" height="24.0" rx="11.0" fill="#F3F1EB"/>
-<text x="128.0" y="148.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">goal · plan steps</text>
-<path d="M128.0,288.0 L128.0,352.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="128.0,360.0 124.0,352.0 132.0,352.0" fill="#62645B"/>
-<rect x="65.2" y="312.0" width="125.6" height="24.0" rx="11.0" fill="#EAE7DF"/>
-<text x="128.0" y="328.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">spec · criterion ids</text>
-<path d="M128.0,440.0 L128.0,504.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="128.0,512.0 124.0,504.0 132.0,504.0" fill="#62645B"/>
-<rect x="89.0" y="464.0" width="78.0" height="24.0" rx="11.0" fill="#EAE7DF"/>
-<text x="128.0" y="480.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">spike note</text>
-<path d="M128.0,592.0 L128.0,656.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="128.0,664.0 124.0,656.0 132.0,656.0" fill="#62645B"/>
-<rect x="72.4" y="616.0" width="111.1" height="24.0" rx="11.0" fill="#EAE7DF"/>
-<text x="128.0" y="632.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">ADR · contracts</text>
-<path d="M128.0,744.0 L128.0,808.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="128.0,816.0 124.0,808.0 132.0,808.0" fill="#62645B"/>
-<rect x="74.7" y="768.0" width="106.5" height="24.0" rx="11.0" fill="#EAE7DF"/>
-<text x="128.0" y="784.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">commits · tests</text>
-<path d="M128.0,896.0 L128.0,960.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="128.0,968.0 124.0,960.0 132.0,960.0" fill="#62645B"/>
-<rect x="93.9" y="920.0" width="68.2" height="24.0" rx="11.0" fill="#EAE7DF"/>
-<text x="128.0" y="936.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">approval</text>
-<path d="M287.5,624.0 L484.5,624.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-dasharray="6 5" stroke-linecap="butt"/><polygon points="492.0,624.0 484.0,628.0 484.0,620.0" fill="#62645B"/><polygon points="280.0,624.0 288.0,620.0 288.0,628.0" fill="#62645B"/>
-<rect x="324.3" y="612.0" width="123.4" height="24.0" rx="11.0" fill="#F3F1EB"/>
-<text x="386.0" y="628.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">failure · proven fix</text>
-<rect x="-4.0" y="0.0" width="264.0" height="80.0" rx="40.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
-<text x="128.0" y="34.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Request</text>
-<text x="128.0" y="56.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">Tech lead (Morpheus)</text>
-<rect x="-4.0" y="208.0" width="264.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5" stroke-dasharray="6 4"/>
-<text x="128.0" y="242.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Requirements</text>
-<text x="128.0" y="264.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">Business analyst · if unclear</text>
-<rect x="-4.0" y="360.0" width="264.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5" stroke-dasharray="6 4"/>
-<text x="128.0" y="394.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Research</text>
-<text x="128.0" y="416.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">Technical researcher · if new</text>
-<rect x="-4.0" y="512.0" width="264.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5" stroke-dasharray="6 4"/>
-<text x="128.0" y="546.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Architecture</text>
-<text x="128.0" y="568.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">Software architect · if 2+ parts</text>
-<rect x="-4.0" y="664.0" width="264.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
-<text x="128.0" y="698.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Build</text>
-<text x="128.0" y="720.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">Responsible member · QA engineer</text>
-<rect x="-4.0" y="816.0" width="264.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
-<text x="128.0" y="850.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Review and security</text>
-<text x="128.0" y="872.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">Code reviewer · Security engineer</text>
-<rect x="-4.0" y="968.0" width="264.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
-<text x="128.0" y="1002.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Release</text>
-<text x="128.0" y="1024.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">Release engineer (Link)</text>
-<rect x="492.0" y="584.0" width="264.0" height="80.0" rx="6.0" fill="#FFB34A" stroke="#F0A33C" stroke-width="2"/>
-<text x="624.0" y="618.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Debug: root cause first</text>
-<text x="624.0" y="640.0" font-size="13" font-weight="400" fill="#272820" text-anchor="middle">Senior engineer (Neo)</text>
+<text x="80" y="78.5" font-size="12" font-weight="600" fill="#62645B" letter-spacing="0.48">HOW A PRODUCT FLOWS THROUGH THE CREW</text>
+<g transform="translate(96.0,152.0)">
+<rect x="-32.0" y="-48.0" width="280.0" height="1528.0" rx="12" fill="#EAE7DF" stroke="#D8D4CA" stroke-width="1"/>
+<text x="-16.0" y="-24.0" font-size="12" font-weight="600" fill="#62645B" text-anchor="start" letter-spacing="0.48">STAGES</text>
+<path d="M112.0,80.0 L112.0,144.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="112.0,152.0 108.0,144.0 116.0,144.0" fill="#62645B"/>
+<rect x="56.3" y="104.0" width="111.3" height="24.0" rx="11.0" fill="#EAE7DF"/>
+<text x="112.0" y="120.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">goal · questions</text>
+<path d="M112.0,232.0 L112.0,296.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="112.0,304.0 108.0,296.0 116.0,296.0" fill="#62645B"/>
+<rect x="47.7" y="256.0" width="128.6" height="24.0" rx="11.0" fill="#EAE7DF"/>
+<text x="112.0" y="272.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">notes with sources</text>
+<path d="M112.0,384.0 L112.0,448.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="112.0,456.0 108.0,448.0 116.0,448.0" fill="#62645B"/>
+<rect x="43.9" y="408.0" width="136.1" height="24.0" rx="11.0" fill="#EAE7DF"/>
+<text x="112.0" y="424.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">decisions document</text>
+<path d="M112.0,536.0 L112.0,600.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="112.0,608.0 108.0,600.0 116.0,600.0" fill="#62645B"/>
+<rect x="56.4" y="560.0" width="111.1" height="24.0" rx="11.0" fill="#EAE7DF"/>
+<text x="112.0" y="576.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">ADR · contracts</text>
+<path d="M112.0,688.0 L112.0,752.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="112.0,760.0 108.0,752.0 116.0,752.0" fill="#62645B"/>
+<rect x="54.5" y="712.0" width="115.0" height="24.0" rx="11.0" fill="#EAE7DF"/>
+<text x="112.0" y="728.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">chosen direction</text>
+<path d="M112.0,840.0 L112.0,904.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="112.0,912.0 108.0,904.0 116.0,904.0" fill="#62645B"/>
+<rect x="43.8" y="864.0" width="136.3" height="24.0" rx="11.0" fill="#EAE7DF"/>
+<text x="112.0" y="880.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">trace · nothing open</text>
+<path d="M112.0,992.0 L112.0,1056.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="112.0,1064.0 108.0,1056.0 116.0,1056.0" fill="#62645B"/>
+<rect x="27.7" y="1016.0" width="168.6" height="24.0" rx="11.0" fill="#EAE7DF"/>
+<text x="112.0" y="1032.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">approval · code may start</text>
+<path d="M112.0,1144.0 L112.0,1208.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="112.0,1216.0 108.0,1208.0 116.0,1208.0" fill="#62645B"/>
+<rect x="56.7" y="1168.0" width="110.6" height="24.0" rx="11.0" fill="#EAE7DF"/>
+<text x="112.0" y="1184.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">a path that runs</text>
+<path d="M112.0,1296.0 L112.0,1360.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="112.0,1368.0 108.0,1360.0 116.0,1360.0" fill="#62645B"/>
+<rect x="77.9" y="1320.0" width="68.2" height="24.0" rx="11.0" fill="#EAE7DF"/>
+<text x="112.0" y="1336.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">approval</text>
+<path d="M255.5,720.0 L452.5,720.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-dasharray="6 5" stroke-linecap="butt"/><polygon points="460.0,720.0 452.0,724.0 452.0,716.0" fill="#62645B"/><polygon points="248.0,720.0 256.0,716.0 256.0,724.0" fill="#62645B"/>
+<rect x="292.3" y="708.0" width="123.4" height="24.0" rx="11.0" fill="#F3F1EB"/>
+<text x="354.0" y="724.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">failure · proven fix</text>
+<rect x="-4.0" y="0.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="112.0" y="34.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Frame</text>
+<text x="112.0" y="56.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">What and why, in your words</text>
+<rect x="-4.0" y="152.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="112.0" y="186.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Research</text>
+<text x="112.0" y="208.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">Proven, read, or assumed</text>
+<rect x="-4.0" y="304.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="112.0" y="338.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Decide</text>
+<text x="112.0" y="360.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">The last word</text>
+<rect x="-4.0" y="456.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="112.0" y="490.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Architecture</text>
+<text x="112.0" y="512.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">Forces, options, contracts</text>
+<rect x="-4.0" y="608.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="112.0" y="642.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Direction</text>
+<text x="112.0" y="664.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">Three options · you choose</text>
+<rect x="-4.0" y="760.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="112.0" y="794.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Detail and align</text>
+<text x="112.0" y="816.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">Every rule traced</text>
+<rect x="-4.0" y="912.0" width="232.0" height="80.0" rx="6.0" fill="#FFB34A" stroke="#F0A33C" stroke-width="2"/>
+<text x="112.0" y="946.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Gate</text>
+<text x="112.0" y="968.0" font-size="13" font-weight="400" fill="#272820" text-anchor="middle">A reviewer who wrote none of it</text>
+<rect x="-4.0" y="1064.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="112.0" y="1098.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Skeleton</text>
+<text x="112.0" y="1120.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">The thinnest path</text>
+<rect x="-4.0" y="1216.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="112.0" y="1250.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Slices</text>
+<text x="112.0" y="1272.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">Tests first, then code</text>
+<rect x="-4.0" y="1368.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5"/>
+<text x="112.0" y="1402.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Release</text>
+<text x="112.0" y="1424.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">Downloaded and tried</text>
+<rect x="460.0" y="680.0" width="232.0" height="80.0" rx="6.0" fill="#FFFFFF" stroke="#BFB8AB" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="576.0" y="714.0" font-size="16" font-weight="600" fill="#272820" text-anchor="middle">Debug: root cause first</text>
+<text x="576.0" y="736.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">Senior engineer (Neo)</text>
 </g>
 </g>
 </svg>

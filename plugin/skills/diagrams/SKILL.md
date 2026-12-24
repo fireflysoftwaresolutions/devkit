@@ -1,6 +1,6 @@
 ---
 name: diagrams
-description: Draw architecture, flow, sequence, state, C4, ER and timeline diagrams as branded, accessible SVG (dark and light) from a small JSON spec, validated for overlaps, crossings, label collisions, contrast and type size. Use whenever a README, doc, ADR, PR description or design needs a diagram, when asked to draw or redraw one, or to replace Mermaid/ASCII diagrams with real ones.
+description: Draw architecture, flow, sequence, state, C4, ER and timeline diagrams as accessible SVG, dark and light, from a small JSON spec that is checked for overlaps and contrast. Use whenever a README, doc, ADR, PR or design needs a diagram, or to replace a Mermaid or ASCII one.
 ---
 
 # Diagrams
@@ -97,6 +97,7 @@ Commit the spec and both SVGs together; re-render whenever the spec changes (tes
 | --- | --- |
 | `overlap` | Move one node to another row/column, or remove it; do not shrink text |
 | `overflow` | Shorten the label, drop the fixed `width`, or let it wrap |
+| `edge` “no line into its arrowhead” | The last `via` point sits on the target's edge: move it into the gap before the box, or take `via` out |
 | `crossing` | Put endpoints in line, change `from_side`/`to_side`, add a `via`, or move the obstacle |
 | `label` | Increase the gap (auto grid does this for labels it sees), shorten the label, or set `label_at` |
 | `contrast` / `type` | Use the family colours; never custom colours for text |

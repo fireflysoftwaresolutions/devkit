@@ -13,7 +13,6 @@
 #
 # Tests carry comments, not docstrings (`dev test prove` leaves out tests with one).
 # Run: python3 -m unittest tests.test_state_e2e
-import argparse
 import calendar
 import contextlib
 import copy
@@ -84,6 +83,11 @@ def patch_if(stack, module, name, value):
     # patch a module's name when this release has it (a sandbox path a newer release added)
     if hasattr(module, name):
         stack.enter_context(mock.patch.object(module, name, value))
+
+
+def pending_events(agent, sid):
+    # what a session without a run is told of its CI results; it leaves the store, as the hook that tells it takes it
+    return "\n\n".join(e.get("text") or "" for e in ciwatch.take_events(agent, sid))
 
 
 class FakeGH:
@@ -703,19 +707,19 @@ class CiWatchTests(HookSandbox):
         git(self.w.repo, "push", "-q", "-u", "origin", "feat/x")
         self.host["feat/x"] = [self.run_on("feat/x", sha, "success", 101)]
         codes = [self.watch("feat/x", sha)[0] for _ in ("push", "pr create", "pr merge")]
-        told = ciwatch.pending_events("claude", "s1")
+        told = pending_events("claude", "s1")
         with self.subTest("three watches of one commit tell the session once"):
             self.assertEqual(codes, [0, 0, 0])
             self.assertEqual(told.count("devkit · CI"), 1, told)
             self.assertIn(f"on feat/x @ {sha[:7]}", told)
             self.assertIn("CI #1 passed", told)
-            self.assertEqual(ciwatch.pending_events("claude", "s1"), "")
+            self.assertEqual(pending_events("claude", "s1"), "")
 
         cancelled = self.commit("more")
         git(self.w.repo, "push", "-q", "origin", "feat/x")
         self.host["feat/x"] = [self.run_on("feat/x", cancelled, "cancelled", 102)]
         rc, out, _ = self.watch("feat/x", cancelled)
-        told = ciwatch.pending_events("claude", "s1")
+        told = pending_events("claude", "s1")
         with self.subTest("a cancelled run is never reported as passed"):
             self.assertNotEqual(rc, 0, out)
             self.assertIn("cancelled", told)

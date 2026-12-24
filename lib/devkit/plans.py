@@ -133,7 +133,7 @@ def scope_of(path: Path) -> str:
     return str(rel.parent)
 
 
-KINDS = ("plan", "spec", "spike", "bugfix", "adr")
+KINDS = ("plan", "spec", "spike", "bugfix", "adr", "architecture", "decisions", "differences", "alignment", "gate")
 
 
 def template(kind: str, title: str) -> str:

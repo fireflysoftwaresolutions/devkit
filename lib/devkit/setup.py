@@ -130,7 +130,12 @@ class quiet_mode:
         _QUIET[0] = self.prev
 
 
+FAILED = []  # (the step, what it said) of each ✗ line since `dev install` started, for its last words
+_STEP = [""]
+
+
 def step(title):
+    _STEP[0] = title
     if not _QUIET[0]:
         print(f"\n{ui.bold(ui.cyan('▸'))} {ui.bold(title)}")
 
@@ -146,6 +151,7 @@ def note(msg):
 
 
 def fail(msg):
+    FAILED.append((_STEP[0], str(msg)))
     print(f"  {ui.FAIL} {msg}")
 
 
@@ -312,8 +318,17 @@ def _info(man: dict, path: Path, verified=None, reused=False) -> dict:
             "files": len(man.get("files") or {}), "reused": reused}
 
 
+def _same_copy(dest: Path, files: dict) -> bool:
+    """Whether the pinned copy at `dest` is intact and holds exactly `files` ({relative path: SHA-256}, read from git
+    just now, never from its own manifest)."""
+    return dest.is_dir() and not verify_pin(dest) and \
+        (read_json(dest / core.PIN_MANIFEST, {}) or {}).get("files") == files
+
+
 def _build(source: Path, commit: str, tree: str, version: str, name: str, verified: dict) -> Path:
-    """git archive `commit` into a new read-only copy with its manifest; replaces a copy of the same name."""
+    """git archive `commit` into a new read-only copy with its manifest. A copy of the same name that holds the same
+    files stays where it is, so the hooks that run from it never find it gone; any other is replaced, and comes back
+    when the new one cannot take its place."""
     root = core.pin_root()
     root.mkdir(parents=True, exist_ok=True)
     tmp, old = root / f".{name}.tmp-{os.getpid()}", None
@@ -333,12 +348,15 @@ def _build(source: Path, commit: str, tree: str, version: str, name: str, verifi
                                f"tree): {', '.join(bad[:4])}")
             tf.extractall(str(tmp), members=members, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
         _precompile(tmp / "lib")
+        dest = root / name
+        files = {rel: _sha256(f) for rel, f in sorted(_files(tmp).items())}
+        if _same_copy(dest, files):
+            _remove_tree(tmp)
+            return dest
         man = {"name": name, "version": version, "commit": commit, "tree": tree, "source": str(source),
-               "created": round(time.time(), 3), "verified": verified,
-               "files": {rel: _sha256(f) for rel, f in sorted(_files(tmp).items())}}
+               "created": round(time.time(), 3), "verified": verified, "files": files}
         (tmp / core.PIN_MANIFEST).write_text(json.dumps(man, indent=1, sort_keys=True) + "\n")
         _read_only(tmp)
-        dest = root / name
         # some Macs refuse to rename a folder its owner cannot write, even within one parent: each folder that moves
         # is writable while it moves, and the copy is read-only again once it is in place
         if dest.exists():
@@ -350,6 +368,9 @@ def _build(source: Path, commit: str, tree: str, version: str, name: str, verifi
         os.chmod(dest, 0o555)
     except BaseException:
         _remove_tree(tmp)
+        if old and old.exists() and not dest.exists():
+            os.rename(old, dest)
+            os.chmod(dest, 0o555)
         raise
     if old:
         _remove_tree(old)
@@ -440,8 +461,9 @@ def pinned_copies() -> list:
 
 def pins_in_use() -> set:
     """Real paths of the pinned copies something still runs: the installed one, this process, ~/.local/bin/dev (the
-    copy it names and the one it reaches), and any copy that Claude's settings, Claude's managed settings, Codex's
-    hooks, a launchd job or ~/.zshrc (which puts ~/.local/bin on the PATH) names."""
+    copy it names and the one it reaches), any copy that Claude's settings, Claude's managed settings, Codex's
+    hooks, a launchd job or ~/.zshrc (which puts ~/.local/bin on the PATH) names, and the copy each running session
+    started with (_session_copies)."""
     from . import policy
     roots = {str(core.pin_root()), core.real(core.pin_root())}
     used = set()
@@ -470,7 +492,24 @@ def pins_in_use() -> set:
             continue
         for m in pat.finditer(text):
             add(core.pin_root() / m.group(2))
+    for d in _session_copies():
+        add(d)
     return used
+
+
+def _session_copies() -> list:
+    """The pinned copies whose hooks the running sessions still run: a session keeps the hooks it started with, by
+    their path, until it is restarted. That is the copy of the version its record names, and the newest one made
+    before its process started: after a compaction the record is a new one, which names a later version."""
+    from . import hooks
+    copies, out = pinned_copies(), []
+    for s in hooks.sessions_to_restart():
+        rec = read_json(STATE / "sessions" / f"{s['agent']}-{s['session']}.json", {}) or {}
+        out += [d for m, d in copies if s["devkit"] and m.get("version") == s["devkit"]]
+        began = rec.get("pid_started")
+        if isinstance(began, (int, float)) and not isinstance(began, bool):
+            out += [d for m, d in copies if (m.get("created") or 0) <= began][:1]  # newest first
+    return out
 
 
 def prune_pins(keep: int = PIN_KEEP) -> list:
@@ -496,11 +535,34 @@ def record_install(info: dict) -> dict:
     path = Path(info["path"])
     rec = {"name": info["name"], "version": info["version"], "commit": info["commit"], "path": str(path),
            "source": str(info.get("source") or ""), "verified": info.get("verified"),
-           "manifest_sha256": _sha256(path / core.PIN_MANIFEST), "installed_at": round(time.time(), 3)}
+           "manifest_sha256": _sha256(path / core.PIN_MANIFEST), "installed_at": round(time.time(), 3),
+           "finished": False}  # until its last step ran (record_finished)
     f = core.install_record_file()
     f.parent.mkdir(parents=True, exist_ok=True)
     core.replace_text(f, json.dumps(rec, indent=1) + "\n")  # a temporary file of its own: two installs never share one
     return rec
+
+
+def record_finished() -> None:
+    """The install that runs from this copy ran every step: install.json says so. One that was stopped leaves
+    `finished` false; a record without the key was written before devkit kept it."""
+    rec = core.install_record()
+    if rec.get("path") and core.real(rec["path"]) == core.real(DEVKIT_HOME) and rec.get("finished") is False:
+        core.replace_text(core.install_record_file(), json.dumps({**rec, "finished": True}, indent=1) + "\n")
+
+
+def install_due(home) -> str:
+    """Why `dev install` still has work to do for the checkout at `home`, though the checkout itself is up to date:
+    nothing is installed, the hooks run another commit (after a rollback, or an update stopped before its pin), or
+    the install stopped before its last step. "" when nothing is left."""
+    rec, home = core.install_record(), Path(home)
+    if not rec.get("path") or not core.is_pinned(rec["path"]):
+        return "no copy of devkit is installed for the hooks"
+    if rec.get("commit") != core.gitout(home, "rev-parse", "--verify", "-q", "HEAD^{commit}"):
+        return f"devkit {rec.get('version')} is installed, not the checkout's version"
+    if rec.get("finished") is False:
+        return f"the install of devkit {rec.get('version')} stopped before its last step"
+    return ""
 
 
 def select_pin(version: str) -> dict:
@@ -508,7 +570,10 @@ def select_pin(version: str) -> dict:
     copies = pinned_copies()
     hits = [(m, d) for m, d in copies if d.name == version or d.name.startswith(version + "-")]
     if not hits:
-        raise PinError(f"no pinned copy of {version}; there are: {', '.join(d.name for _, d in copies) or 'none'}.")
+        release = version.split("-")[0]
+        raise PinError(f"no pinned copy of {version}; there are: {', '.join(d.name for _, d in copies) or 'none'}. To "
+                       f"install that release anyway: git -C {tilde(core.source_home())} checkout v{release}, then "
+                       f"{tilde(core.source_home() / 'bin' / 'dev')} install.")
     man, d = hits[0]
     core.restore_pin(d)  # a rollback: the copy a newer install retired runs its own code again
     problems = verify_pin(d)
@@ -632,6 +697,9 @@ def pin_checks() -> list:
                 f"{(rec.get('verified') or {}).get('detail', 'verification unknown')}" if same else
                 f"install.json says {rec.get('version')} ({(rec.get('commit') or '')[:7]}), the copy holds "
                 f"{man.get('version')} ({(man.get('commit') or '')[:7]})", "dev install"))
+    if rec.get("finished") is False:
+        out.append(("the last install finished", False, f"the install of devkit {rec.get('version')} stopped before "
+                    f"its last step, so some settings can still be the version before's", "dev install"))
     problems = verify_pin(path)
     if rec.get("manifest_sha256") and (path / core.PIN_MANIFEST).is_file() \
             and _sha256(path / core.PIN_MANIFEST) != rec["manifest_sha256"]:
@@ -919,13 +987,31 @@ def setup_handoff():
     HANDOFF.mkdir(parents=True, exist_ok=True)
     tpl = DEVKIT_HOME / "templates" / "handoff"
     if not (HANDOFF / ".git").exists():
-        rc, _, _ = sh(["gh", "repo", "view", repo, "--json", "name"], timeout=30)
+        rc, seen, _ = sh(["gh", "repo", "view", repo, "--json", "name,visibility"], timeout=30)
+        if rc == 0 and re.search(r'"visibility"\s*:\s*"PUBLIC"', seen or "", re.I):
+            # notes, plans and lessons go there: a repository everybody can read never gets them
+            fail(f"{repo} is public, and the handoff repository holds private notes: make it private (gh repo edit {repo} "
+                 f"--visibility private) or name another one (dev config set handoff_repo <owner>/<name>), then run dev "
+                 f"install again")
+            return
         if rc == 0 and not any(HANDOFF.iterdir()):
             HANDOFF.rmdir()
             sh(["gh", "repo", "clone", repo, str(HANDOFF)], timeout=120)
             done(f"cloned {repo}")
         else:
             core.git(HANDOFF, "init", "-q", "-b", "main")
+            if rc == 0:
+                core.git(HANDOFF, "remote", "add", "origin", f"https://github.com/{repo}.git")
+                bad, _, err = core.git(HANDOFF, "fetch", "-q", "origin", timeout=120)
+                if bad:  # a first commit without the team's history could never be merged with it
+                    shutil.rmtree(HANDOFF / ".git")  # made just above; the files of the folder stay
+                    fail(f"could not read {repo} ({err.splitlines()[0][:120] if err else 'no answer'}): nothing was changed; "
+                         f"run dev install again when it answers")
+                    return
+                # the team's files this Mac lacks are written first; what it has already stays as it is. Committing the
+                # folder as it was would delete them for everybody
+                core.git(HANDOFF, "reset", "-q", "origin/main")
+                core.git(HANDOFF, "checkout-index", "--all", "--quiet")
             for f in tpl.iterdir():
                 if not (HANDOFF / f.name).exists():
                     shutil.copyfile(f, HANDOFF / f.name)  # not copy2: the pinned copy's modes are read-only
@@ -937,10 +1023,7 @@ def setup_handoff():
                                     "Personal map of active projects, handoff notes and activity (managed by devkit)"],
                                    timeout=60)
                 done(f"created private GitHub repo {repo}") if rc2 == 0 else fail(f"gh repo create: {err}")
-            core.git(HANDOFF, "remote", "add", "origin", f"https://github.com/{repo}.git")
-            if rc == 0:
-                core.git(HANDOFF, "fetch", "-q", "origin", timeout=120)
-                core.git(HANDOFF, "reset", "-q", "--soft", "origin/main")
+                core.git(HANDOFF, "remote", "add", "origin", f"https://github.com/{repo}.git")
             from . import cli, work
             # the handoff's one committer, as every dev sync: a team policy file no Mac could load and a file over the
             # size a handoff file may have stay out, on this Mac
@@ -1023,9 +1106,14 @@ def write_agent_instructions(quiet=False):
             done(f"{tilde(target)}")
 
 
+def _source_folder(src: dict, *parts) -> Path:
+    """Where the source is checked out at its commit (its `.devkit-complete` says that it is whole)."""
+    return SKILLS_SRC.joinpath(f"{src['repo'].replace('/', '__')}@{src['ref'][:12]}", *parts)
+
+
 def _fetch_source(src: dict) -> Path:
     repo, ref = src["repo"], src["ref"]
-    dest = SKILLS_SRC / f"{repo.replace('/', '__')}@{ref[:12]}"
+    dest = _source_folder(src)
     wanted = [p.rstrip("/") + "/" for p in src["skills"].values()]
     if (dest / ".devkit-complete").exists():
         missing = [p for p in wanted if not (dest / p).exists()]
@@ -1676,6 +1764,34 @@ def _drop_skill(new: Path, out: Path) -> None:
         shutil.rmtree(new.parent, ignore_errors=True)
 
 
+def _copy_problem(e: OSError) -> str:
+    """One line for a skill copy that failed: shutil.Error (copytree) lists each file it could not copy; the first is
+    named, with how many more."""
+    if isinstance(e, shutil.Error) and e.args and isinstance(e.args[0], list) and e.args[0]:
+        failed = e.args[0]
+        return str(failed[0][-1]) + (f", and {len(failed) - 1} more file(s)" if len(failed) > 1 else "")
+    return f"{e.strerror or e}" + (f": {tilde(e.filename)}" if e.filename else "")
+
+
+def _installed_before(src: dict, name: str):
+    """The folder of the skill `name` that an earlier step installed from this same source, whatever its commit, or
+    None: what stays in use while the new one cannot be fetched or copied."""
+    out = SKILLS_SHARE / name
+    try:
+        came_from = (out / ".devkit-source").read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return out if came_from.startswith(f"{src['repo']}@") and (out / "SKILL.md").exists() else None
+
+
+_UNREACHABLE = re.compile(r"could not resolve host|couldn't connect|failed to connect|timed out|unreachable", re.I)
+
+
+def _kept_words(kept: list, gone: list) -> str:
+    return "; ".join(x for x in (f"{', '.join(kept)} stay{'s' if len(kept) == 1 else ''} as installed before"
+                                 if kept else "", f"{', '.join(gone)} not installed" if gone else "") if x)
+
+
 def _install_skills():
     step("Skills (shared by Claude Code and Codex)")
     shutil.rmtree(SKILLS_SHARE.parent / _SKILLS_STAGING, ignore_errors=True)  # what a stopped step left half-built
@@ -1683,6 +1799,7 @@ def _install_skills():
     manifest = {"sources": ext.effective_skill_sources()}  # skills.json, then the dev ext overlay
     wanted = local_skills(DEVKIT_HOME)  # name -> directory to link
     only = {}  # name -> the agents that get it (default: both)
+    offline = []  # once the sources' host cannot be reached: why, then (kept, not installed) of each source
     groups = set((core.CFG.get("skills") or {}).get("groups") or [])
     for src in manifest["sources"]:
         if src.get("group") and src["group"] not in groups and "all" not in groups:
@@ -1692,10 +1809,24 @@ def _install_skills():
         if bad:  # an unpinned copy would run npm's latest release: install nothing of this source
             fail(f"{src['repo']}: {bad} in skills.json, so its skills are skipped")
             continue
+
+        def keep(names) -> tuple:  # what an earlier step installed stays linked: an update offline takes nothing away
+            kept = [n for n in names if _installed_before(src, n)]
+            for n in kept:
+                wanted[n] = SKILLS_SHARE / n
+                if src.get("agents"):
+                    only[n] = set(src["agents"])
+            return kept, [n for n in names if n not in kept]
+        if offline and not _source_folder(src, ".devkit-complete").exists():
+            offline.append(keep(list(src["skills"])))  # the host did not answer a moment ago: not one wait per source
+            continue
         try:
             root = _fetch_source(src)
-        except RuntimeError as e:
-            fail(str(e))
+        except (RuntimeError, OSError) as e:
+            if _UNREACHABLE.search(str(e)):
+                offline += [str(e), keep(list(src["skills"]))]
+            else:
+                fail(f"{e}: {_kept_words(*keep(list(src['skills'])))}")
             continue
         for name, rel in src["skills"].items():
             s = root / rel
@@ -1713,36 +1844,44 @@ def _install_skills():
                 fail(f"{name!r} from {src['repo']}: not a folder name inside {tilde(SKILLS_SHARE)}, so it is skipped "
                      f"and nothing is deleted; rename the skill in skills.json, on a branch of the devkit checkout")
                 continue
-            new = _staged_skill(s, name)  # copied and pinned where no other process writes, then renamed into place
-            pinned, flags = "", src.get("npx_flags")
-            # a pin or an option that cannot hold installs nothing, as an invalid one does: the copy would run
-            # unpinned, or send what the option turns off (modern-web-guidance's telemetry)
-            if pins or flags is not None:
-                found = pin_npx(new, pins or {})
-                found["unflagged"] = flag_npx(new, pins or {}, flags)["unflagged"] if flags is not None else []
-                pinned = "".join(f" pinned={pkg}@{ver}" for pkg, ver in (pins or {}).items())
-                missed = [pkg for pkg, n in found["replaced"].items() if not n]
-                for pkg in missed:
-                    fail(f"{name}: skills.json pins {pkg} to {pins[pkg]}, but the skill no longer runs {pkg}@latest; "
-                         f"check how {src['repo']}@{src['ref'][:12]} calls it and update the pin; {name} is not "
-                         f"installed")
-                if found["unpinned"]:
-                    fail(f"{name}: calls left unpinned, so {name} is not installed: "
-                         + "; ".join(found["unpinned"][:3]) + (" …" if len(found["unpinned"]) > 3 else ""))
-                if found["unflagged"]:
-                    fail(f"{name}: calls left without the options of npx_flags, so {name} is not installed: "
-                         + "; ".join(found["unflagged"][:3]) + (" …" if len(found["unflagged"]) > 3 else ""))
-                if missed or found["unpinned"] or found["unflagged"]:
-                    _drop_skill(new, out)
-                    continue
-            (new / ".devkit-source").write_text(f"{src['repo']}@{src['ref']} {rel} license={src.get('license')}"
-                                                f"{pinned}\n")
-            _place_skill(new, out)
+            try:  # a file it cannot read or write (its mode, a full disk) skips this skill, not the step
+                new = _staged_skill(s, name)  # copied and pinned where no other process writes, then renamed into place
+                pinned, flags = "", src.get("npx_flags")
+                # a pin or an option that cannot hold installs nothing, as an invalid one does: the copy would run
+                # unpinned, or send what the option turns off (modern-web-guidance's telemetry)
+                if pins or flags is not None:
+                    found = pin_npx(new, pins or {})
+                    found["unflagged"] = flag_npx(new, pins or {}, flags)["unflagged"] if flags is not None else []
+                    pinned = "".join(f" pinned={pkg}@{ver}" for pkg, ver in (pins or {}).items())
+                    missed = [pkg for pkg, n in found["replaced"].items() if not n]
+                    for pkg in missed:
+                        fail(f"{name}: skills.json pins {pkg} to {pins[pkg]}, but the skill no longer runs {pkg}@latest; "
+                             f"check how {src['repo']}@{src['ref'][:12]} calls it and update the pin; {name} is not "
+                             f"installed")
+                    if found["unpinned"]:
+                        fail(f"{name}: calls left unpinned, so {name} is not installed: "
+                             + "; ".join(found["unpinned"][:3]) + (" …" if len(found["unpinned"]) > 3 else ""))
+                    if found["unflagged"]:
+                        fail(f"{name}: calls left without the options of npx_flags, so {name} is not installed: "
+                             + "; ".join(found["unflagged"][:3]) + (" …" if len(found["unflagged"]) > 3 else ""))
+                    if missed or found["unpinned"] or found["unflagged"]:
+                        _drop_skill(new, out)
+                        continue
+                (new / ".devkit-source").write_text(f"{src['repo']}@{src['ref']} {rel} license={src.get('license')}"
+                                                    f"{pinned}\n")
+                _place_skill(new, out)
+            except OSError as e:  # shutil.Error included
+                fail(f"{name}: could not be copied to {tilde(out)} ({_copy_problem(e)}): {_kept_words(*keep([name]))}. "
+                     f"Fix that, then run dev install --only skills")
+                continue
             if name == "impeccable":  # its launcher would download the engine at its first run, inside a session
                 install_impeccable_engine(out, src["repo"])
             wanted[name] = out
             if src.get("agents"):  # e.g. a Claude plugin's skill given to Codex only, so Claude has no duplicate
                 only[name] = set(src["agents"])
+    if offline:
+        fail(f"{offline[0]}: " + _kept_words([n for k, _ in offline[1:] for n in k],
+                                             [n for _, g in offline[1:] for n in g]))
     pw = SKILLS_SHARE / "playwright-cli"  # installed by the packages step from `playwright-cli install --skills`
     if (pw / "SKILL.md").exists():
         wanted["playwright-cli"] = pw
@@ -1823,6 +1962,63 @@ def read_claude_settings() -> dict:
     return cur or {}
 
 
+SKILL_BUDGET, SKILL_BUDGET_ENV = "skillListingBudgetFraction", "SLASH_COMMAND_TOOL_CHAR_BUDGET"
+
+
+def _defaults_written_file() -> Path:
+    return STATE / "claude-defaults.json"  # {key: when} of the defaults devkit wrote into the settings once
+
+
+def _defaults_removed(settings: dict) -> set:
+    """The defaults devkit wrote once that the settings no longer have: the person deleted them, and that is their
+    choice. Settings with nothing in them are a lost or new file, not a choice."""
+    written = read_json(_defaults_written_file(), {})
+    return {k for k in written if k not in settings} if settings and isinstance(written, dict) else set()
+
+
+def _note_defaults_written(settings: dict) -> None:
+    """Remember the defaults that `settings`, now in place, hold at devkit's value. When it cannot be written, the next
+    install notes it: until then a deletion is not known as one."""
+    from . import state
+    held = [k for k, v in load_conf("claude/defaults.json")["settings"].items() if settings.get(k) == v]
+    written = read_json(_defaults_written_file(), {})
+    if all(k in written for k in held) if isinstance(written, dict) else not held:
+        return
+    try:
+        state.update(_defaults_written_file(), lambda doc: {**{k: int(time.time()) for k in held}, **doc}, indent=1)
+    except (state.StateBusy, OSError):
+        pass
+
+
+def claude_defaults(settings: dict, removed: set = None) -> dict:
+    """The settings of config/claude/defaults.json the person made no choice about, so devkit's value applies. A value
+    of theirs is a choice, and so are deleting devkit's (`removed`, _defaults_removed) and, for the skill list's size, a
+    fixed character budget in the settings' env."""
+    env = settings.get("env") if isinstance(settings.get("env"), dict) else {}
+    removed = _defaults_removed(settings) if removed is None else removed
+    return {k: v for k, v in load_conf("claude/defaults.json")["settings"].items()
+            if k not in settings and k not in removed and not (k == SKILL_BUDGET and env.get(SKILL_BUDGET_ENV))}
+
+
+def skill_budget_check(settings: dict) -> tuple:
+    """`dev doctor`'s row for the room Claude Code's skill list has, and whose value it is."""
+    ours = load_conf("claude/defaults.json")["settings"][SKILL_BUDGET]
+    fix = "dev install --only claude"
+    if SKILL_BUDGET in claude_defaults(settings):
+        return "Claude", "skill list budget", False, f"{SKILL_BUDGET} is not set: Claude Code hides the " \
+                                                     f"descriptions of many skills", fix
+    env = settings.get("env") if isinstance(settings.get("env"), dict) else {}
+    if SKILL_BUDGET not in settings and not env.get(SKILL_BUDGET_ENV):
+        return "Claude", "skill list budget", True, f"Claude Code's own limit: you removed devkit's value ({ours}); " \
+                                                    f"set {SKILL_BUDGET} to change it", fix
+    if SKILL_BUDGET not in settings:
+        return "Claude", "skill list budget", True, f"{env[SKILL_BUDGET_ENV]} characters " \
+                                                    f"({SKILL_BUDGET_ENV}), your own value", fix
+    mine = settings[SKILL_BUDGET]
+    return "Claude", "skill list budget", True, f"{ours:.1%} of the context (devkit's default; set " \
+        f"{SKILL_BUDGET} to change it)" if mine == ours else f"{mine}, your own value", fix
+
+
 def write_claude_settings(include_hooks=True):
     """Merge devkit's managed keys into ~/.claude/settings.json (other keys untouched). -> whether it changed. A copy
     older than the pinned release writes nothing (core.older_copy_skip). Neither does a file read_claude_settings
@@ -1835,6 +2031,7 @@ def write_claude_settings(include_hooks=True):
     frag = load_conf("claude/settings.json")
     plugins = load_conf("claude/plugins.json")
     new = core.deep_merge(cur, {k: v for k, v in frag.items() if k != "hooks"})
+    new.update(claude_defaults(new, _defaults_removed(cur)))  # `new` is never empty, `cur` may be a lost file
     new.pop("includeCoAuthoredBy", None)  # deprecated since Claude Code 2.0.62; `attribution` replaces it
     if new.get("disableAllHooks", False) is not False:
         new.pop("disableAllHooks")  # it turns devkit's hooks off too (policy.diff_claude): only false is left
@@ -1869,7 +2066,36 @@ def write_claude_settings(include_hooks=True):
             raise SettingsNotWritten(f"devkit could not write {tilde(f)} ({type(e).__name__}: {e.strerror or e}): the "
                                      f"file is left as it was. Make it writable, then run dev install --only claude") \
                 from None
+    _note_defaults_written(new)
     return new != cur
+
+
+def _plugins_said(there: int, missing: int):
+    """How many of the wanted plugins the agent has now: never "installed" for one whose install failed."""
+    if missing:
+        note(f"{there} plugins installed and enabled, {missing} not installed (above)")
+    else:
+        done(f"{there} plugins installed and enabled")
+
+
+def _claude_mcp(name: str, spec: dict):
+    """Register one MCP server for the user in Claude Code. One that already runs what `spec` says is left alone; one
+    that changes is removed and added, and comes back as it was when the new one cannot be added."""
+    from . import ext
+    servers = (read_json(HOME / ".claude.json", {}) or {}).get("mcpServers")
+    old = servers.get(name) if isinstance(servers, dict) else None
+    if old and _mcp_shape(old) == _mcp_shape(spec):
+        done(f"MCP {name}")
+        return
+    rc, _, _ = sh(["claude", "mcp", "get", name], timeout=30)
+    if rc == 0:
+        sh(["claude", "mcp", "remove", "-s", "user", name], timeout=30)
+    rc, out, err = sh(ext.mcp_add_argv("claude", name, spec), timeout=60)
+    if rc == 0:
+        done(f"MCP {name}")
+        return
+    back = bool(old) and sh(ext.mcp_add_argv("claude", name, old), timeout=60)[0] == 0
+    fail(f"MCP {name}: {err or out}" + (" (the one from before is back)" if back else ""))
 
 
 def setup_claude():
@@ -1901,11 +2127,13 @@ def setup_claude():
             done(f"marketplace {name} added") if rc == 0 else fail(f"marketplace {name}: {(e or o)[-200:]}")
     sh(["claude", "plugin", "marketplace", "update"], timeout=300)
     _, listed, _ = sh(["claude", "plugin", "list"], timeout=60)
+    missing = 0
     for p in plugins["plugins"]:
         if p in listed:
             continue
         rc, out, err = sh(["claude", "plugin", "install", p, "-s", "user", "-y"], timeout=300)
         done(f"installed {p}") if rc == 0 else fail(f"{p}: {(err or out)[-200:]}")
+        missing += rc != 0
     sh(["claude", "plugin", "marketplace", "update", "firefly-devkit"], timeout=120)
     if plugin_copy_stale(CLAUDE_HOME / "plugins" / "cache" / "firefly-devkit" / "devkit"):
         sh(["claude", "plugin", "marketplace", "update", "firefly-devkit"], timeout=120)
@@ -1915,18 +2143,14 @@ def setup_claude():
             fail(f"devkit plugin copy is out of date in Claude Code: {(err or out)[-160:]}")
         else:
             done("devkit plugin reinstalled from this checkout (skills, commands, agents)")
-    done(f"{len(plugins['plugins'])} plugins installed and enabled")
+    _plugins_said(len(plugins["plugins"]) - missing, missing)
     try:
         _extensions("claude")
         retired = None
     except RuntimeError as e:  # the MCP servers still register; the failure is raised after them
         retired = e
     for name, spec in plugins.get("mcp", {}).items():
-        rc, _, _ = sh(["claude", "mcp", "get", name], timeout=30)
-        if rc == 0:
-            sh(["claude", "mcp", "remove", "-s", "user", name], timeout=30)
-        rc, out, err = sh(ext.mcp_add_argv("claude", name, spec), timeout=60)
-        done(f"MCP {name}") if rc == 0 else fail(f"MCP {name}: {err or out}")
+        _claude_mcp(name, spec)
     if retired is not None:
         raise retired
 
@@ -2414,6 +2638,7 @@ def setup_codex():
     read = codex_plugins_read("codex")
     states = _codex_states(plugins["plugins"], read)
     skipped = {}
+    missing = 0
     for p in plugins["plugins"]:
         state, why = states[p]
         own = read["own"] if not read["own"].problem else read["full"]
@@ -2425,6 +2650,7 @@ def setup_codex():
             continue
         rc, out, err = sh(["codex", "plugin", "add", p], timeout=300)
         done(f"installed {p}") if rc == 0 else fail(f"{p}: {(err or out)[-200:]}")
+        missing += rc != 0
         ext.forget_codex_plugin_reads()
     for why, ids in skipped.items():
         note(f"not added ({why}): {', '.join(ids)}" + (" — dev ext remove takes each out of your set"
@@ -2439,7 +2665,7 @@ def setup_codex():
         else:
             n = len(list((DEVKIT_HOME / "plugin" / "commands").glob("*.md")))
             done(f"devkit plugin reinstalled from this checkout (skills, and {n} commands as skills)")
-    done(f"{len(plugins['plugins']) - sum(map(len, skipped.values()))} plugins installed and enabled")
+    _plugins_said(len(plugins["plugins"]) - sum(map(len, skipped.values())) - missing, missing)
     _extensions("codex")
 
 
@@ -2447,8 +2673,10 @@ def _extensions(agent: str):
     """Uninstall the agent's extensions retired from devkit's defaults (`retired` in its plugins.json), each audited
     as ext.retire (a user overlay that adds one back keeps it), then record what its vendor marketplace plugins are
     now (~/.local/state/devkit/ext-lock.json), so a later change outside devkit shows as drift (dev ext). A change
-    made outside devkit, and what ships with the agent's app, are accepted and named; each acceptance is audited and
-    listed until `dev ext ack`. Host failures propagate to the installer, which reports a nonzero status."""
+    made outside devkit, and what ships with the agent's app, are named: in the developer's terminal the install asks
+    once about them at its end (ask_extension_changes) and leaves them as drift until then; without one, each is
+    accepted, audited and listed until `dev ext ack`. Host failures propagate to the installer, which reports a
+    nonzero status."""
     from . import ext
     try:
         failures = []
@@ -2459,6 +2687,11 @@ def _extensions(agent: str):
         if failures:
             raise RuntimeError("extensions: " + "; ".join(failures))
         changes, new = ext.lock_changes(agent), ext.new_app_lines(agent)  # named before the record changes
+        if (changes or new) and _developer_here():
+            ext.record_lock(agent, accept=False)
+            EXT_CHANGED.append(agent)
+            note(f"{len(changes) + len(new)} change(s) made outside devkit: this install asks about them at its end")
+            return
         for line in changes:
             note(f"accepting a change made outside devkit: {line}")
         for line in new:
@@ -2471,6 +2704,48 @@ def _extensions(agent: str):
             done(f"{n} vendor plugin version(s) recorded: a change outside devkit now shows as drift (dev ext ls)")
     except ext.ExtError as e:
         raise RuntimeError(f"extensions: {e}") from e
+
+
+EXT_CHANGED = []  # the agents whose extensions changed outside devkit, for the question at the install's end
+
+
+def _developer_here() -> bool:
+    """Whether a question reaches the developer: they run this in their own terminal (never an agent), not quietly and
+    not from a scheduled job."""
+    return core.set_by_developer() and sys.stdin.isatty() and not _QUIET[0] and not os.environ.get("DEVKIT_JOB")
+
+
+def ask_extension_changes():
+    """The extensions that changed outside devkit (mostly the agents' own updates of their plugins), asked once, where
+    the developer runs the install: yes accepts them and is the acknowledgment too, so no session start asks for
+    `dev ext ack` again; no, or Ctrl+D, leaves each as drift. `--yes` does not answer it: what an agent's marketplace
+    changed is the developer's to accept. Only what was shown is acknowledged: a change that came in while the
+    question waited stays listed."""
+    from . import ext
+    agents = list(dict.fromkeys(EXT_CHANGED))
+    EXT_CHANGED.clear()
+    lines = {a: ext.lock_changes(a) + ext.new_app_lines(a) for a in agents}
+    shown = [ln for a in agents for ln in lines[a]]
+    if not shown:
+        return
+    step("Extensions changed outside devkit")
+    for ln in shown:
+        print(f"    {ext._shown(ln, 160)}")
+    try:
+        answer = input(f"  Accept {'it' if len(shown) == 1 else f'these {len(shown)}'}? [Y/n] ")
+    except EOFError:
+        answer = "n"
+        print()
+    if answer.strip().lower() in ("n", "no"):
+        note("left as they are: dev ext ls shows them, and dev install or dev ext update <name> --apply accepts them")
+        return
+    before = {p.get("record") for p in ext.pending_acceptances()}
+    for a in agents:
+        ext.record_lock(a)
+    mine = [p for p in ext.pending_acceptances() if p.get("record") not in before]
+    seen = [p for p in mine if any(str(p.get("what")).startswith(ln + ";") for ln in shown)]
+    if ext.acknowledge(seen):
+        done(f"{len(seen)} accepted, and recorded in the audit (dev audit --action ext)")
 
 
 def agent_on(agent: str) -> bool:
@@ -3039,45 +3314,6 @@ def setup_launchd():
                                                                           (f" · {detail}" if detail else ""))
 
 
-def _legacy_setup_launchd():
-    step("Background sync (launchd)")
-    interval = int(CFG["sync"].get("interval_minutes", 60)) * 60
-    log = STATE / "logs" / "sync.log"
-    plist = f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>{LAUNCHD_LABEL}</string>
-  <key>ProgramArguments</key>
-  <array><string>/usr/bin/env</string><string>python3</string><string>-I</string><string>-S</string><string>{DEVKIT_HOME}/bin/dev</string><string>sync</string><string>--scheduled</string></array>
-  <key>StartInterval</key><integer>{interval}</integer>
-  <key>RunAtLoad</key><true/>
-  <key>ProcessType</key><string>Background</string>
-  <key>LowPriorityIO</key><true/>
-  <key>Nice</key><integer>10</integer>
-  <key>StandardOutPath</key><string>{log}</string>
-  <key>StandardErrorPath</key><string>{log}</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key><string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:{HOME}/.local/bin</string>
-    <key>HOME</key><string>{HOME}</string>
-  </dict>
-</dict>
-</plist>
-"""
-    LAUNCHD_PLIST.parent.mkdir(parents=True, exist_ok=True)
-    changed = core.write_if_changed(LAUNCHD_PLIST, plist)
-    target = f"gui/{os.getuid()}"
-    loaded = sh(["launchctl", "print", f"{target}/{LAUNCHD_LABEL}"])[0] == 0
-    if changed or not loaded:
-        sh(["launchctl", "bootout", f"{target}/{LAUNCHD_LABEL}"])
-        rc, _, err = sh(["launchctl", "bootstrap", target, str(LAUNCHD_PLIST)])
-        done(f"{LAUNCHD_LABEL} every {interval // 60} min (map, PRs, sizes, safe cleanup, push)") if rc == 0 \
-            else fail(f"launchctl bootstrap: {err}")
-    else:
-        done(f"{LAUNCHD_LABEL} loaded (every {interval // 60} min)")
-
-
 def setup_desktop():
     """Claude Desktop: build devkit's extension (.mcpb) and open its installer when it is missing or outdated.
     The Code tab needs nothing here: it runs Claude Code on ~/.claude, set up by the claude step."""
@@ -3384,7 +3620,7 @@ def offer_bug_consent(say=None) -> str:
     say = say or print
     later = (f"  {ui.WARN} devkit's consent text for bug reports changed: reports in your or an agent's own words wait "
              f"on this Mac until you agree. `dev bug share {c['share']}`, in your terminal, shows it and agrees.")
-    interactive = core.set_by_developer() and sys.stdin.isatty() and not _QUIET[0] and not os.environ.get("DEVKIT_JOB")
+    interactive = _developer_here()
     if not interactive or bugs.consent_asked() >= bugs.CONSENT_VERSION:
         say(later)
         return "asked before" if interactive else "no terminal"
@@ -3438,14 +3674,18 @@ OPTIONAL_STEPS = frozenset({"tools", "docker", "docs", "launchd"})
 INSTALL_PROBLEMS = 3
 
 
+INSTALL_LOCK = "install"  # core.Lock's name: one `dev install` at a time on this Mac
+INSTALL_WAIT = 3  # seconds to wait for it: long enough for the moment between the two halves of another install
+
+
 def run_install(only=None, unverified_why=None, version=None, as_pinned=False, commit_template=None,
                 assume_yes=False, skip_packages=False) -> int:
     """`dev install`. From a checkout it pins the checkout (or switches to `version`), then starts itself again from
     that pinned copy (`--as-pinned`), which runs the steps, so every path they write names the copy; `only` re-applies
     some steps from the installed copy without pinning. Before it changes anything it names the running sessions that
     use devkit, which must be restarted (hooks.confirm_restart; `assume_yes`: go on without asking). -> exit code (0;
-    1 when the copy was refused, the developer stopped it, or a required step failed; INSTALL_PROBLEMS when only
-    optional steps failed; 2 when the configuration is invalid)."""
+    1 when the copy was refused, the developer stopped it, another install runs, or a required step failed;
+    INSTALL_PROBLEMS when only optional steps failed; 2 when the configuration is invalid)."""
     _line_buffered()
     from . import profiles
     cfg, errors = core.config_snapshot()
@@ -3468,21 +3708,42 @@ def run_install(only=None, unverified_why=None, version=None, as_pinned=False, c
         if not hooks.confirm_restart(assume_yes=assume_yes):
             fail("stopped before any change: restart those sessions, or run dev install again and go on")
             return 1
+    with core.Lock(INSTALL_LOCK, wait=INSTALL_WAIT) as held:
+        if not held:
+            fail("another dev install is running on this Mac, so this one changed nothing: run it again when that "
+                 "one ends")
+            return 1
+        rc, argv = _run_install(only, unverified_why, version, as_pinned, commit_template, assume_yes, skip_packages)
+    if argv:  # the second half, from the pinned copy; it takes the lock again
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execv(sys.executable, argv)
+    return rc
+
+
+def _run_install(only, unverified_why, version, as_pinned, commit_template, assume_yes, skip_packages) -> tuple:
+    """run_install once nothing stops it, under INSTALL_LOCK -> (exit code, None), or (None, the command that goes on
+    from the copy it pinned)."""
     try:
         target = _choose_copy(only, unverified_why, version, as_pinned)
-    except PinError as e:
-        fail(str(e))
-        _audit("install.pin", tilde(core.source_home()), str(e), outcome="refused")
-        return 1
+    except (PinError, OSError) as e:  # OSError: a full disk, a folder this account cannot write
+        why = str(e)
+        if isinstance(e, OSError):
+            kept = core.install_record().get("name")
+            why = (f"the pinned copy could not be written: {e.strerror or e}"
+                   + (f" ({tilde(e.filename)})" if e.filename else "")
+                   + (f". {kept} stays installed" if kept else ". Nothing is installed")
+                   + "; fix that, then run `dev install` again.")
+        fail(why)
+        _audit("install.pin", tilde(core.source_home()), why, outcome="refused")
+        return 1, None
     if core.real(target) != core.real(DEVKIT_HOME):
         argv = [sys.executable, "-I", "-S", str(target / "bin" / "dev"), "install", "--as-pinned"]  # as its shebang
         argv += ["--only", ",".join(sorted(only))] if only else []
         argv += ["--commit-template", commit_template] if commit_template else []
         argv += ["--skip-packages"] if skip_packages else []
         argv += ["--yes"] if assume_yes else []  # the developer's --yes holds in the pinned copy too
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os.execv(sys.executable, argv)
+        return None, argv
     if core.is_current_pin():  # before any step: an older session's hooks run this release from now on
         try:
             retired = core.retire_other_pins()
@@ -3495,7 +3756,9 @@ def run_install(only=None, unverified_why=None, version=None, as_pinned=False, c
              ("codex", setup_codex), ("desktop", setup_desktop), ("docker", setup_docker), ("docs", setup_docs_tools),
              ("launchd", setup_launchd), ("prompt", install_prompt), ("shell", install_shell),
              ("bugs", install_bug_consent)]
-    failed, problems = False, False
+    failed, problems = "", False  # failed: why, for the first required step that failed
+    FAILED.clear()
+    EXT_CHANGED.clear()
     PIN_MOVES.clear()  # this run's moves only (move_npm_pins), for the summary below
     for name, fn in steps:
         if only and name not in only:
@@ -3510,7 +3773,7 @@ def run_install(only=None, unverified_why=None, version=None, as_pinned=False, c
                 gone = remove_agent(name)
             except Exception as e:  # keep going; doctor reports what is left
                 fail(f"{name}: {e}")
-                failed = True
+                failed = failed or f"{name}: {e}"
                 continue
             done(f"removed devkit's {', '.join(gone)}; {label} and your own settings stay" if gone else
                  f"nothing of devkit's is left in {label}; {label} and your own settings stay")
@@ -3522,16 +3785,58 @@ def run_install(only=None, unverified_why=None, version=None, as_pinned=False, c
             if name in OPTIONAL_STEPS:
                 problems = True
             else:
-                failed = True
+                failed = failed or f"{name}: {e}"
+    if EXT_CHANGED:
+        ask_extension_changes()
     if not only:
         step("Pinned copies")
         removed = prune_pins()
+        from . import desktop
+        bundles, why = desktop.prune_bundles()
+        if why:
+            note(f"old Claude Desktop bundles stay ({why}); they harm nothing")
+        if bundles:
+            done(f"removed {len(bundles)} old Claude Desktop bundle{'s' if len(bundles) != 1 else ''} "
+                 f"({', '.join(bundles)})")
         done(f"{len(pinned_copies())} kept in {tilde(core.pin_root())} (the newest {PIN_KEEP} and any in use)"
              + (f"; removed {', '.join(removed)}" if removed else "") + " · rollback: `dev install --version <v>`")
     if PIN_MOVES:
         print(f"\n{ui.OK} Moved to devkit's pins: {', '.join(PIN_MOVES)}")
+    if not only and not failed:
+        record_finished()
+    _last_words(failed, whole=not only)
     print(f"\n{ui.ARROW} Run {ui.bold('dev doctor')} to verify, and open a new terminal (or `exec zsh`).")
-    return 1 if failed else INSTALL_PROBLEMS if problems else 0
+    return (1 if failed else INSTALL_PROBLEMS if problems or FAILED else 0), None
+
+
+PROBLEMS_SHOWN = 8
+
+
+def _last_words(failed: str, whole: bool):
+    """How the install ended, after pages of output: whether devkit is installed, each thing that did not finish (its
+    ✗ line scrolled away long ago), and the running sessions that still have the hooks they started with."""
+    n = len(FAILED)
+    if n:
+        what = f"{n} thing{'s' if n > 1 else ''} did not finish"
+        print(f"\n{ui.WARN} " + (f"devkit {core.VERSION} is installed, but {what}:" if whole and not failed else
+                                f"{what[0].upper()}{what[1:]}:"))
+        for title, msg in FAILED[:PROBLEMS_SHOWN]:  # not "✗": the wizard counts those lines, and has counted these
+            print(f"  - {title}: {' '.join(msg.split())[:200]}")
+        if n > PROBLEMS_SHOWN:
+            print(f"  - and {n - PROBLEMS_SHOWN} more, marked ✗ above")
+        print("  Fix what they say, then run `dev install` again; it is safe to repeat.")
+        if failed:
+            print(f"  {ui.FAIL} devkit {core.VERSION} did not finish installing: {failed}")
+    elif whole:
+        print(f"\n{ui.OK} devkit {core.VERSION} is installed")
+    if whole:
+        from . import hooks
+        old = [s for s in hooks.sessions_to_restart() if s["devkit"] != core.VERSION]
+        if old:
+            print(f"\n{ui.WARN} {len(old)} running session{'s' if len(old) > 1 else ''} started on another devkit: "
+                  f"restart each to load devkit {core.VERSION}'s hooks and instructions")
+            for line in hooks.restart_lines(old):
+                print(line)
 
 
 # --------------------------------------------------------------------------- doctor
@@ -3860,6 +4165,29 @@ def doctor_job_ran(job: dict, rc) -> bool:
     return rc in (0, None) or (list(job.get("cmd") or [])[:1] == ["doctor"] and rc == DOCTOR_CHECKS_FAILED)
 
 
+TEAM_HOURS = 7 * 24  # how recent another Mac's presence must be for dev doctor to speak of its devkit
+
+
+def team_versions_check() -> tuple:
+    """dev doctor's row for the other Macs that share the handoff repository: a warning naming each one active in the
+    last week that runs an older devkit than this Mac. Nothing is refused: the files they share stay readable."""
+    from . import work
+    from .cli import _presence_name
+    team = work.team(max_age_h=TEAM_HOURS)
+    older = work.older_devkits(team)
+    said = [f"{_presence_name(m, team)} runs {f'devkit {older[id(m)]}' if older[id(m)] else 'an older devkit'}"
+            for m in team if id(m) in older]
+    return ("Workspace", "other Macs' devkit", DOCTOR_WARN if said else True,
+            ", ".join(said) + f"; this Mac runs {work.installed_devkit()}" if said else
+            "none seen in the last 7 days runs an older one", "dev update on that Mac")
+
+
+def _gh_account(said: str) -> str:
+    """The line of `gh auth status` that names the account: its second, under the host's name; what there is when gh
+    said less, so a gh that answers in another shape never stops the doctor's other checks."""
+    return "".join(said.strip().split("\n")[:2][-1:]).strip()
+
+
 def doctor() -> int:
     print(ui.banner("doctor"))
     from . import profiles, wizard
@@ -3888,7 +4216,7 @@ def doctor() -> int:
     check(*wizard.npm_pin_check(CFG.get("stacks") or []))
     rc, out, err = sh(["gh", "auth", "status"], timeout=20)
     gh_ok = rc == 0
-    check("GitHub", "gh authenticated", rc == 0, (out + err).split("\n")[1].strip() if rc == 0 else err[:120],
+    check("GitHub", "gh authenticated", rc == 0, _gh_account(out + err) if rc == 0 else err[:120],
           "gh auth login -s repo,read:org,workflow,gist")
     u = core.gh_user()
     name, email = core.sh(["git", "config", "--global", "user.name"])[1], core.sh(["git", "config", "--global", "user.email"])[1]
@@ -3910,6 +4238,7 @@ def doctor() -> int:
     check("Workspace", "handoff repo", (HANDOFF / ".git").exists() and core.handoff_repo() in hrem,
           f"{tilde(HANDOFF)} → {hrem or 'no remote'}", "dev install --only handoff")
     ahead = core.gitout(HANDOFF, "rev-list", "--count", "@{u}..HEAD")
+    check(*team_versions_check())
     check("Workspace", "handoff pushed", ahead in ("0", ""), f"{ahead or '?'} commit(s) not pushed", "dev sync")
     from . import registry
     mains, _, issues = registry.discover()
@@ -3985,6 +4314,7 @@ def doctor() -> int:
         check("Claude", "devkit hooks", {"SessionStart", "SessionEnd", "PreToolUse", "Stop", "UserPromptSubmit",
                                          "PostToolUse"} <= events, ", ".join(sorted(events)),
               "dev install --only claude")
+        check(*skill_budget_check(s if isinstance(s, dict) else {}))
         _, listed, _ = sh(["claude", "plugin", "list"], timeout=60) if core.have("claude") else (1, "", "")
         check(*claude_plugin_check(listed))
         _, mcp_out, _ = sh(["claude", "mcp", "list"], timeout=90) if core.have("claude") else (1, "", "")

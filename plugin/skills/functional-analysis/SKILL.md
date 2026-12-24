@@ -1,11 +1,11 @@
 ---
 name: functional-analysis
-description: "Turn a request into a functional analysis that design, build, and tests share. Use when a request is a new feature, changes behavior users see, or is unclear, before design or code; when writing requirements, use cases or user stories, business rules, edge cases, or acceptance criteria (Given/When/Then); when an acceptance criterion needs a test that proves it; and when reviewing whether a feature's criteria are all tested. It is the analysis the Business analyst (The Oracle) produces."
+description: "Turn a request into the functional analysis that design, build and tests share: use cases, business rules, edge cases, acceptance criteria (Given/When/Then). Use when a request is a new feature, changes what users see or is unclear, before design or code, and to check that each criterion has a test."
 ---
 
 # Functional analysis
 
-Record who decided: in auto, devkit takes the recommended option and marks it automatic, which is never the
+Record who decided: in auto, devkit takes a decision of class `take` or `tell` and marks it automatic, which is never the
 developer's answer. In guided, the decision waits for the developer. Neither mode invents missing domain facts or replaces the assigned technical
 review; identify unresolved requirements and continue independent work.
 
@@ -104,6 +104,9 @@ AC-3 (R2) Refuse a month that has not ended
 - **Ids are `AC-<n>`,** unique in the spec. When the repository keeps more than one spec, prefix the spec's short key
   (`EXPORT-AC-3`). Never reuse or renumber an id: a dropped criterion keeps its id, marked dropped.
 - **Every rule has at least one criterion,** and every criterion names its rule.
+- **Ask what wrong program would pass the examples.** Write its name down; when there is one, add the case that stops it.
+  Refusing 2026-12 in November is also what a program that compares month numbers does: add the current month, and
+  January of the next year.
 
 ## Traceability: every criterion has a test
 
@@ -127,7 +130,8 @@ Ask the developer only what the material cannot answer. Ask one decision per que
 your recommendation:
 
 ```bash
-dev crew ask --decision "Skip empty lines or reject the file?" --options "A: skip | B: reject" --recommend A
+dev crew ask --decision "Skip empty lines or reject the file?" --options "A: skip | B: reject" --recommend A \
+  --class tell
 ```
 
 Record the answer in the spec and version it: `dev plan revise <file> --why "<decision>: <answer>"`. A guess
@@ -148,6 +152,6 @@ The hand-off names the spec's path and who takes it next:
 ## Done when
 
 - Every rule is numbered and testable, and every row of the edge-case checklist is answered.
-- Every criterion has an id, the rule it proves, and concrete values in Given/When/Then.
+- Every criterion has an id, the rule it proves, and concrete values in Given/When/Then, and no named wrong program passes.
 - Open questions were asked as decisions, not guessed, and the spec is revised with the answers.
 - The hand-off names the Software architect, the UX designer, the QA engineer, and the tech lead.

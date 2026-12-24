@@ -20,10 +20,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 from pathlib import Path
 
-from . import core, ui
+from . import core, identity, ui
 
 SKIP = ["node_modules", ".venv", "venv", "vendor", "dist", "build", "target", ".git", ".worktrees", ".next"]
 
@@ -231,12 +232,30 @@ def committed_dispositions(root) -> tuple:
         return (), f"reviewed dispositions not read from {DISPOSITIONS_FILE}: {str(e)[:120]}"
 
 
-def _run(args, cwd, timeout=900):
+SCANNER_LIMIT = 900  # seconds one scanner may run; past it, it is stopped and the scan is incomplete, never clean
+UNFINISHED = "unfinished"  # _run's exit code for it: no program's
+
+
+def _run(args, cwd):
+    """One scanner -> (exit code, stdout, stderr), or UNFINISHED past SCANNER_LIMIT. It runs in a process group of its
+    own, stopped whole: semgrep works in child processes that would go on without it."""
     try:
-        p = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
-        return p.returncode, p.stdout, p.stderr
-    except (subprocess.TimeoutExpired, OSError) as e:
+        p = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             start_new_session=True, env=identity.detached_env())
+    except OSError as e:
         return 124, "", str(e)
+    try:
+        out, err = p.communicate(timeout=SCANNER_LIMIT)
+        return p.returncode, out, err
+    except subprocess.TimeoutExpired:
+        return UNFINISHED, "", ""
+    finally:
+        if p.returncode is None:  # past the limit, or this scan was interrupted
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            p.communicate()
 
 
 GITLEAKS_DEFAULT = "[extend]\nuseDefault = true\n"  # gitleaks' own built-in rules, and nothing else
@@ -356,6 +375,15 @@ def _text(value):
     return value
 
 
+_SEVERITIES = ("CRITICAL", "ERROR", "HIGH", "WARNING", "MEDIUM", "LOW")  # the word a finding's line starts with
+
+
+def _severity_rank(line: str) -> int:
+    """Where a finding goes in its scanner's list: the worst first; a line without a severity keeps its place there."""
+    word = (line.split(None, 1) or [""])[0].upper()
+    return _SEVERITIES.index(word) if word in _SEVERITIES else len(_SEVERITIES)
+
+
 def scan(root: Path, history=False, verbose=False, sast_config="p/default") -> int:
     root = Path(root)
     failed = False
@@ -363,13 +391,19 @@ def scan(root: Path, history=False, verbose=False, sast_config="p/default") -> i
     def report(name, ok, summary, details=()):
         nonlocal failed
         failed |= not ok
-        print(f"  {ui.OK if ok else ui.FAIL} {name:<28} {summary}")
-        for d in list(details)[: (60 if verbose else 8)]:
+        print(f"  {ui.OK if ok else ui.FAIL} {name:<28} {summary}", flush=True)  # each result as it is known
+        listed = sorted(details, key=_severity_rank)  # the worst first: the list is cut, and what is cut is said
+        most = 60 if verbose else 8
+        for d in listed[:most]:
             print(f"      {ui.dim(d)}")
+        if len(listed) > most:
+            print(f"      … and {len(listed) - most} more" + ("" if verbose else ": dev sec scan -v lists up to 60"))
 
     def scanned(name, rc, accepted, items, clean, summary, error="", finding_codes=()):
         # Neither stderr nor decoding exceptions are safe to print: either can contain source secrets.
-        if rc not in accepted:
+        if rc == UNFINISHED:
+            error = f"did not finish within {SCANNER_LIMIT} s; scan incomplete"
+        elif rc not in accepted:
             error = f"scanner failed (exit {rc})" + (f"; {error}" if error else "")
         elif rc in finding_codes and not items and not error:
             error = f"exit {rc} reported findings without a finding report"

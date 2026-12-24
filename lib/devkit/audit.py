@@ -385,16 +385,41 @@ def evidence_label(label, rx=None) -> str:
 
 def _labels(options, rx) -> str:
     """A decision's option labels as its records keep them: redacted as usual, joined by " | ", at most VALUE_CUT
-    characters. Its answers are checked against the same text split again, when written and when read."""
+    characters (fit_labels). Its answers are checked against the same text split again, when written and when read."""
+    return fit_labels(_clean(" | ".join(_options(options)), rx).split(" | "))
+
+
+def _options(options) -> list:
     opts = options.split("|") if isinstance(options, str) else options if isinstance(options, (list, tuple)) else []
-    return _clean(" | ".join(t for t in (str(o).strip() for o in opts) if t), rx)[:VALUE_CUT]
+    return [t for t in (str(o).strip() for o in opts) if t]
 
 
-def _decided(rec: dict) -> dict:
+def fit_labels(labels) -> str:
+    """Labels joined by " | " in at most VALUE_CUT characters: when they are longer, the long ones keep their start, so
+    every option stays in the record with its letter."""
+    labels = [str(x) for x in labels]
+    text, cap = " | ".join(labels), VALUE_CUT
+    while len(text) > VALUE_CUT and cap > 2:
+        cap -= 1
+        text = " | ".join(x if len(x) <= cap else x[:cap - 1].rstrip() + "…" for x in labels)
+    return text[:VALUE_CUT]
+
+
+def _decided(rec: dict, whole=()) -> dict:
     """A decision record's answers (crew.decided's detail, ref.answer, ref.overrides), each the option it names
-    among the labels the record keeps, else its length only."""
+    among the labels the record keeps, else its length only. `whole`: the options before the record cut them, when it
+    is written, so an answer given as a long option's whole text or its short label names it too."""
     ref = rec.get("ref") if isinstance(rec.get("ref"), dict) else {}
     labels = [p for p in str(ref.get("options") or "").split(" | ") if p]
+    if len(whole) == len(labels):
+        from .progress import option_of
+        named = dict(zip(whole, labels))
+
+        def kept(answer):
+            return named.get(option_of({"options": list(whole)}, answer), answer)
+        if rec.get("action") == "crew.decided" and isinstance(rec.get("detail"), str):
+            rec["detail"] = kept(rec["detail"])
+        ref.update({k: kept(ref[k]) for k in _ANSWERS if isinstance(ref.get(k), str) and ref[k]})
     if rec.get("action") == "crew.decided" and isinstance(rec.get("detail"), str) and rec["detail"]:
         rec["detail"] = _option(rec["detail"], labels)
     for k in _ANSWERS:
@@ -468,6 +493,7 @@ COMMAND_ARGS = {
     "crew route": "task:text*", "crew rules": "", "crew set": "name:name field:name value:text+",
     "crew show": "name:name+", "crew sync": "",
     "dashboard": "action:name?",
+    "dead": "paths:name*",
     "delivery": "", "delivery apply": "",
     "desktop": "action:name",
     "diagram": "rest:text...",
@@ -481,6 +507,9 @@ COMMAND_ARGS = {
     "ext update": "name:name",
     "files": "path:name?",
     "find": "pattern:text? path:name?",
+    "flow": "", "flow change": "said:text+", "flow check": "files:name+", "flow decisions": "file:name", "flow map": "",
+    "flow promise": "what:text+", "flow size": "size:name", "flow topic": "", "flow topic close": "topic:text+",
+    "flow topic reopen": "id:name",
     "free": "items:name*",
     "gc": "items:name*",
     "gh": "args:text...",
@@ -519,7 +548,7 @@ COMMAND_ARGS = {
     "progress": "", "progress add": "spec:text+", "progress assign": "which:select",
     "progress begin": "which:select", "progress block": "text:text+", "progress done": "text:text+",
     "progress confirm": "which:select",
-    "progress history": "", "progress note": "text:text+", "progress reopen": "which:select",
+    "progress history": "", "progress show": "", "progress note": "text:text+", "progress reopen": "which:select",
     "progress skip": "which:select", "progress start": "goal:text+", "progress step": "text:text+",
     "progress time": "",
     "prompt": "action:name?",
@@ -544,6 +573,7 @@ COMMAND_ARGS = {
     "task reopen": "selector:select+", "task show": "selector:select+", "task start": "selector:select+",
     "task unblock": "selector:select+",
     "team": "",
+    "test mutants": "files:name*", "test red": "tests:name*",
     "test": "", "test audit": "paths:name*", "test plan": "", "test prove": "tests:name*", "test run": "paths:name*",
     "time": "",
     "update": "",
@@ -580,7 +610,7 @@ TEXT_OPTIONS = frozenset({
     "--why", "--check", "--next", "--title", "--body", "-m", "--message", "--log", "--note", "--done", "--evidence",
     "--cause", "--prevent", "--detect", "--fix", "--happened", "--error", "--match", "--retire-when", "--verified",
     "--breaking", "--options", "--flaky", "--plan", "--search", "--grep", "--hint", "--dev", "--text",
-    "--cursor", "--request-id", "--command", "--section",
+    "--cursor", "--request-id", "--command", "--section", "--accept", "--said", "--words",
     "--avoid", "--clean", "--css", "--data", "--do", "--element", "--exclude", "--expect", "--impact", "--keeps",
     "--mask", "--na", "--on", "--relates", "--route", "--selector", "--state-do", "--task", "--trigger", "--when",
     "--within"})
@@ -602,6 +632,7 @@ NAME_OPTIONS = frozenset({
     "--decision", "--dpr", "--edge", "--evidence-capture", "--first-look", "--guide", "--include", "--journey",
     "--locale", "--mark", "--node", "--of", "--page", "--pages", "--pass", "--region", "--root", "--states",
     "--status", "--storage-state", "--theme", "--tier", "--timezone", "--viewport", "--vision",
+    "--class", "--risk", "--tests",
     "-C", "-d", "-e", "-g", "-i", "-n", "-o", "-p", "-t", "-U", "-w"})
 # NAME_OPTIONS that a command reads as a flag, or whose value it may leave out: there the next word is no value
 NAME_FLAGS = {
@@ -623,18 +654,18 @@ NAME_TEXT = {
 }
 # dev's options that take no value: with TEXT_OPTIONS and NAME_OPTIONS, every option name dev's parser knows
 FLAG_OPTIONS = frozenset((
-    "--abort --accept --accept-ci --affected --all --all-branches --all-jobs --all-projects --allow-behind --amend "
-    "--apply --as-pinned --ast --auto --auto-only --cached --case-sensitive --changed --ci-passed --claim --commands "
-    "--comment --comments --continue --count --cross --discard --draft --dry-run --edit --fail-fast --failed --fill "
-    "--final --finish --fixed --for-chat --force --force-in-use --force-with-lease --forced-colors --full-path "
+    "--abort --accept-ci --affected --age --all --all-branches --all-jobs --all-projects --allow-behind --amend "
+    "--apply --as-pinned --ast --auto --auto-only --baseline --cached --case-sensitive --changed --ci-passed --claim --commands "
+    "--comment --comments --continue --count --cross --delete --discard --draft --dry-run --duplicates --edit --fail-fast "
+    "--failed --fill --final --finish --fixed --for-chat --force --force-in-use --force-with-lease --forced-colors --full-path "
     "--github --global --help --history --ignore-case --include-heavy --interactive --isolated-imports --json "
     "--keep-branch --keep-going --later --latest --lift --list --listed --local --mark-passed --markdown --md --members "
     "--merge --mermaid --mine --move --name-only --names --new --no-check --no-copy --no-deps --no-git --no-index "
     "--no-open --no-prose --no-push --no-template --no-validate --now --offline --old-format --online --open --outline "
     "--outside "
-    "--patch --pending --pending-launch --prerelease --preview --public --publish --queue --quiet --ready --rebase "
+    "--patch --pending --pending-launch --prerelease --preview --prune --public --publish --queue --quiet --ready --rebase "
     "--record --recursive --refresh --regex --regions --remote --remove --replace --request-changes --resume --run "
-    "--safe --scheduled --security --sign --skip --skip-heavy --skip-packages --squash --staged --standby --stat "
+    "--safe --scheduled --security --show --sign --skip --skip-heavy --skip-packages --squash --staged --standby --stat "
     "--stdin --stop --strict --syntax --tab --tasks --team --tracked --untraced --untriaged --unverified --unwip --urgent "
     "--verbose --wait --watch --wip --word --yes -F -R -a -f -h -l -r -s -v -y"
 ).split())
@@ -2145,6 +2176,7 @@ ACTIONS = {
     "git.backup": ("data", "info"), "git.backup-skipped": ("data", "notice"), "git.embargo": ("decision", "notice"),
     "branch": ("data", "notice"),  # branch.pruned: a merged branch deleted (remote, local, its worktree) and how merged
     "stubs.gate": ("refusal", "warning"), "tests.gate": ("refusal", "warning"),
+    "dead.gate": ("refusal", "warning"),
     "stop": ("refusal", "notice"), "stop.prevented": ("lifecycle", "info"),
     "config": ("config", "notice"), "config.blocked": ("security", "warning"),
     "canary": ("lifecycle", "notice"),
@@ -2157,6 +2189,7 @@ ACTIONS = {
     "plan": ("decision", "info"), "raci.override": ("decision", "notice"),
     "handoff": ("data", "info"),
     "job": ("job", "info"), "jobs": ("config", "notice"), "ci.watch": ("job", "info"), "ops": ("job", "info"),
+    "docker": ("data", "notice"),  # docker.volume-delete: a leftover volume the developer deleted
     "watch": ("job", "info"),  # watch.wake: a `dev watch --wait` printed what arrived
     "state": ("lifecycle", "warning"), "install": ("lifecycle", "notice"),
     # dev ext: a change to the plugins, skills and MCP servers that run (supply chain), and drift found
@@ -2221,8 +2254,8 @@ SCHEMA = {
     "evidence": (dict, False), "ref": (dict, False), "prev": (str, True), "hash": (str, True),
 }
 _CUT = {"target": 300, "detail": 600, "why": 300, "run": 80}
-# characters a record keeps of each ref and evidence value: a decision's options and labels too, so a value this long
-# may have been cut, and progress refuses a decision whose labels would not fit
+# characters a record keeps of each ref and evidence value: a decision's options and labels too, whose long ones keep
+# their start (fit_labels), so a value this long may have been cut
 VALUE_CUT = 300
 _B32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford's base 32: ids sort by time
 
@@ -2610,7 +2643,7 @@ def build(action: str, target="", detail="", outcome="ok", extra: dict = None, c
         labels = _labels(options, rx)
         if labels:
             rec.setdefault("ref", {})["options"] = labels
-        _decided(rec)
+        _decided(rec, _options(options))
     if code is not None:
         rec.setdefault("evidence", {}).setdefault("exit", code)
     if raw:
@@ -2884,7 +2917,8 @@ READ_ONLY = {"help", "ls", "go", "status", "open", "overview", "standup", "dashb
              "watch", "watches"}  # a wait only tells what is new, once, and audits each wake itself (watch.wake)
 READ_SUB = {("task", "ls"), ("task", "show"), ("task", "history"), ("task", None), ("plan", "ls"), ("plan", None),
             ("lesson", "ls"), ("lesson", "show"), ("lesson", "scan"), ("lesson", "review"), ("lesson", None),
-            ("progress", None), ("progress", "time"), ("delivery", None), ("initiative", "ls"), ("initiative", "show"),
+            ("progress", None), ("progress", "time"), ("progress", "show"), ("flow", None), ("flow", "check"),
+            ("delivery", None), ("initiative", "ls"), ("initiative", "show"),
             ("wt", "ls"), ("config", "diff"), ("config", "status"), ("config", "show"), ("config", "validate"),
             ("jobs", "ls"), ("jobs", None), ("jobs", "show"), ("jobs", "logs"), ("jobs", "journal"), ("pr", "ls"),
             ("pr", "view"), ("pr", "checks"), ("pr", "diff"), ("run", "ls"), ("run", "view"), ("branch", "ls"),
@@ -2919,6 +2953,8 @@ def _changes(argv: list) -> bool:
         return False
     if cmd in ("free", "gc"):  # the plan only reads; item numbers, --safe and --apply delete
         return any(x in ("--apply", "--safe") or x.isdigit() for x in argv[1:])
+    if cmd == "dead":  # a finding is accepted, or an acceptance ends
+        return any(x.split("=")[0] in ("--accept", "--baseline", "--prune") for x in argv[1:])
     if cmd == "branch" and sub == "prune":  # the listing only reads; --apply deletes
         return "--apply" in argv
     if cmd == "crew" and sub == "route":

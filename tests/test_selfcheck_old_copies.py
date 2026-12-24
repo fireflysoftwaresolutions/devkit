@@ -5,7 +5,6 @@
 # Run: python3 -m unittest tests.test_selfcheck_old_copies -v
 import hashlib
 import json
-import os
 import sys
 import tempfile
 import unittest

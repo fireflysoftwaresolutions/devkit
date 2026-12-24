@@ -780,11 +780,6 @@ def _superseded(ev: dict, events: list) -> bool:
         and o.get("branch") == ev.get("branch") and (o.get("at") or 0) > (ev.get("at") or 0) for o in events)
 
 
-def pending_events(agent: str, sid: str) -> str:
-    """The CI results waiting for a session without a progress run, as the text that tells them (take_events)."""
-    return "\n\n".join(e.get("text") or "" for e in take_events(agent, sid))
-
-
 def take_events(agent: str, sid: str, mark: bool = True) -> list:
     """The CI results waiting for a session without a progress run -> [event] to tell. With mark, each is given once
     and marked delivered in the same locked write, so no later call (the next hook, a parallel tool call, a wait)
@@ -1308,11 +1303,6 @@ def _wait_command(target: dict, agent: str = "", cwd: str | None = None) -> str:
     if agent in ("claude", "codex"):
         words += ["--timeout", str(WAIT_MIN)]
     return shlex.join(words)
-
-
-def rearm(rec: dict) -> str:
-    """The command that starts the watch again, for the agent of its session."""
-    return _wait_command(rec, rec.get("agent") or "")
 
 
 def _how(target: dict, agent: str, cwd: str | None = None) -> str:

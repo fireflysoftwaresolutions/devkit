@@ -431,6 +431,71 @@ echo 'mv "$STUB_HIDDEN_BREW" "$STUB_BREW_AT"'
 """
 
 
+class UnfinishedDownloadTests(unittest.TestCase):
+    """A first download that stops after the clone and before the release is checked out (no network, Ctrl+C, a kill):
+    the next run finishes the install instead of refusing the folder the first one left."""
+
+    # git that stops at the checkout of the release, as the real one does when it is killed or a disk is full
+    STOPS = """#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = checkout ]; then
+    if [ "${STUB_GIT_KILL:-}" = 1 ]; then kill -9 "$PPID"; exit 137; fi
+    echo "fatal: unable to write file VERSION" >&2; exit 128
+  fi
+done
+exec /usr/bin/git "$@"
+"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.m = Machine(Path(self.tmp.name))
+        self.m.signed_in.touch()
+
+    def stop_the_first_run(self, **env):
+        git_stub = self.m.stubs / "git"
+        git_stub.write_text(self.STOPS)
+        git_stub.chmod(0o755)
+        rc, out = self.m.pipe("--no-setup", **env)
+        self.assertNotEqual(rc, 0, out)
+        git_stub.unlink()
+        return out
+
+    def assert_the_next_run_installs(self):
+        rc, out = self.m.pipe("--no-setup")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.m.release(), "v26.11.10")
+        self.assertTrue((self.m.devkit / "bin" / "dev").is_file())
+        self.assertEqual([p.name for p in self.m.devkit.parent.iterdir()], ["devkit"])  # no half download is left
+
+    def test_a_download_that_failed_halfway_leaves_nothing_and_the_next_run_installs(self):
+        out = self.stop_the_first_run()
+        self.assertIn("Reason: fatal: unable to write file VERSION", out)
+        self.assertFalse(self.m.devkit.exists())
+        self.assertEqual(list(self.m.devkit.parent.iterdir()), [])
+        self.assert_the_next_run_installs()
+
+    def test_a_download_killed_halfway_does_not_stop_the_next_run(self):
+        self.stop_the_first_run(STUB_GIT_KILL="1")
+        self.assertFalse(self.m.devkit.exists())
+        self.assert_the_next_run_installs()
+
+    def test_what_an_earlier_installer_left_of_a_download_is_replaced(self):
+        self.m.devkit.parent.mkdir(parents=True)
+        git(self.m.root, "clone", "-q", "--no-checkout", f"file://{self.m.remote}", str(self.m.devkit))
+        self.assert_the_next_run_installs()
+
+    def test_a_clone_without_files_that_holds_a_commit_of_its_own_is_never_removed(self):
+        self.m.devkit.parent.mkdir(parents=True)
+        git(self.m.root, "clone", "-q", "--no-checkout", f"file://{self.m.remote}", str(self.m.devkit))
+        tree = git(self.m.devkit, "rev-parse", "HEAD^{tree}")
+        mine = git(self.m.devkit, "commit-tree", tree, "-p", "HEAD", "-m", "mine")
+        git(self.m.devkit, "update-ref", "refs/heads/mine", mine)
+        rc, out = self.m.pipe("--no-setup")
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(git(self.m.devkit, "rev-parse", "mine"), mine)
+
+
 class HomebrewAnalyticsTests(unittest.TestCase):
     """Homebrew sends analytics unless it is told not to: the installer runs every brew command, Homebrew's own
     installer included, with HOMEBREW_NO_ANALYTICS=1, and turns analytics off in Homebrew's own settings, so that a

@@ -246,11 +246,6 @@ def embargo_trails() -> tuple:
     return trails, ""
 
 
-def embargo_trail(pid: str) -> dict:
-    """branch -> {who, when, commits}: the project's embargoes its audit trail still holds (embargo_trails)."""
-    return embargo_trails()[0].get(pid, {})
-
-
 def read_embargoes(pid: str, trails=None):
     """branch -> {why, until, who, when, commits}, from the project's handoff note (every machine sees the same) ->
     (embargoes, "") or (None, why the note or the audit trail cannot be read). commits: the branch's tips that devkit
@@ -1219,8 +1214,6 @@ def _share(branch: str, what: str = "embargo") -> None:
 # One test decides whether a branch is merged, for `dev branch prune`, `dev branch clean`, the nightly gc, the worktree
 # cleanup, `dev pr merge` and `dev release`, and every one of them says which way it holds.
 
-HOWS = ("ancestor", "pr", "content")
-
 
 def _sha(top, ref) -> str:
     return core.gitout(top, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}") if ref else ""
@@ -1261,8 +1254,8 @@ def merge_test(top, name: str, base: str, ref: str = None, prs=None) -> dict:
 
     prs: the repository's pull requests ({number, state, headRefName, headRefOid, isCrossRepository, mergeCommit});
     none skips the pull-request test.
-    -> {merged, how (one of HOWS or None), pr, sha, ahead (commits `base` lacks), missing (of them, those without an
-    equivalent; None when git cherry could not tell)}."""
+    -> {merged, how ("ancestor", "pr", "content" or None), pr, sha, ahead (commits `base` lacks), missing (of them,
+    those without an equivalent; None when git cherry could not tell)}."""
     sha = _sha(top, ref or f"refs/heads/{name}")
     out = {"merged": False, "how": None, "pr": None, "sha": sha, "ahead": 0, "missing": None}
     if not sha or not _sha(top, base):

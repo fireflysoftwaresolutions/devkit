@@ -114,23 +114,6 @@ def hero_svg(theme="dark", W=1600, H=520):
 </svg>"""
 
 
-def lockup_svg(theme="dark"):
-    """Transparent lockup for terminal art: the prompt-and-spark mark + the devkıt wordmark with its spark."""
-    ink = PAPER if theme == "dark" else CHARCOAL
-    size, base, m = 200, 236, 300
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="300" viewBox="0 0 1100 300">
-{a11y("devkit", "The devkit lockup: the prompt-and-spark mark next to the devkit wordmark.")}
-{DEFS}
-<g transform="translate(-6,-14) scale(0.62)">
-<path d="M118 206 L196 268 L118 330" fill="none" stroke="{ink}" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M232 334 H318" stroke="{ink}" stroke-width="38" stroke-linecap="round"/>
-<path d="M300 334 C 352 330, 382 280, 380 204" fill="none" stroke="url(#trail)" stroke-width="16" stroke-linecap="round"/>
-{spark(372, 150, 8.5, glow=False)}
-</g>
-{wordmark(m, base, size, ink, glow=False, spark_factor=0.24)[0]}
-</svg>"""
-
-
 def font_dirs() -> list:
     """The font folders, by absolute path: the system's, and the user's of this account and of $HOME. fontconfig's
     own configuration names the user's as ~/Library/Fonts, which a temporary HOME (an agent sandbox, the test suite)

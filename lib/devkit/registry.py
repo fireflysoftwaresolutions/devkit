@@ -23,7 +23,6 @@ from .core import (DEV, HANDOFF, LOCAL, NOTES, RESERVED_TOP, STATE, WT_ROOT, ago
 
 AUTO_START = "<!-- dev:auto:start -->"
 AUTO_END = "<!-- dev:auto:end -->"
-LOG_HEADER = "## Session log"
 SKIP_DIRS = {"node_modules", ".git", "vendor", "dist", "build", "target", ".venv", "venv", ".next", "__pycache__"}
 
 # --------------------------------------------------------------------------- discovery
@@ -612,6 +611,15 @@ def _updated(p: dict) -> float:
         return 0.0
 
 
+_GH_AT_ONCE = threading.BoundedSemaphore(INSPECT_WORKERS)  # GitHub's questions of this process that run at once
+
+
+def _gh_prs(slug: str, state: str, limit: int, fields: str, timeout: int) -> tuple:
+    with _GH_AT_ONCE:
+        return sh(["gh", "pr", "list", "-R", slug, "--state", state, "--limit", str(limit), "--json", fields],
+                  timeout=timeout)
+
+
 def prs(slug: str, refresh=False, max_age=900, repo=None):
     """Recent PRs of `owner/repo` (cached). None when gh is unavailable. Each has what the merge test's pull-request
     leg reads (headRefOid, isCrossRepository, mergeCommit: branches.pr_merge), so the branch map, `dev free` and the
@@ -620,12 +628,14 @@ def prs(slug: str, refresh=False, max_age=900, repo=None):
     f = STATE / "prs" / (slug.replace("/", "__") + ".json")
     if not refresh and f.exists() and time.time() - f.stat().st_mtime < max_age:
         return read_json(f)
-    rc, out, _ = sh(["gh", "pr", "list", "-R", slug, "--state", "all", "--limit", "200", "--json",
-                     "number,state,headRefName,title,url,updatedAt,isDraft,headRefOid,isCrossRepository,mergeCommit"],
-                    timeout=30)
-    if rc == 0:  # open PRs: add CI checks, review state and author (one extra call, open PRs only)
-        rc2, out2, _ = sh(["gh", "pr", "list", "-R", slug, "--state", "open", "--limit", "50", "--json",
-                           "number,statusCheckRollup,reviewDecision,author,mergeable,additions,deletions"], timeout=45)
+    # two questions, asked at once: every pull request, and the open ones with their CI checks, review state and author
+    with ThreadPoolExecutor(max_workers=1) as second:
+        details = second.submit(_gh_prs, slug, "open", 50,
+                                "number,statusCheckRollup,reviewDecision,author,mergeable,additions,deletions", 45)
+        rc, out, _ = _gh_prs(slug, "all", 200, "number,state,headRefName,title,url,updatedAt,isDraft,headRefOid,"
+                                               "isCrossRepository,mergeCommit", 30)
+        rc2, out2, _ = details.result()
+    if rc == 0:
         if rc2 == 0:
             extra = {p["number"]: p for p in json.loads(out2 or "[]")}
             merged = json.loads(out or "[]")
@@ -799,6 +809,7 @@ def pr_fresh(slug: str, branch: str):
 
 
 SIZES_WAIT = 10.0  # seconds a size measurement waits to be stored; then it is not kept (measured again later)
+SIZE_MAX_AGE = 86400  # the scheduled jobs measure only sizes older than a day: du of every project takes minutes
 
 
 def _store_sizes(measured: dict, prune: bool):
@@ -820,7 +831,8 @@ def _store_sizes(measured: dict, prune: bool):
 
 def sizes(paths, refresh=False, max_age=3600) -> dict:
     """{path: KB} of `paths`, from the cache when its size is younger than `max_age` seconds, else measured (du,
-    which can take minutes: outside the cache's lock)."""
+    which can take minutes: outside the cache's lock). Each size is stored as soon as it is measured, so a run
+    stopped at its time limit keeps what it measured."""
     cache = read_json(STATE / "cache" / "sizes.json", {}) or {}
     now = time.time()
     measured = {}
@@ -829,7 +841,8 @@ def sizes(paths, refresh=False, max_age=3600) -> dict:
         if refresh or not hit or now - hit[1] > max_age:
             kb = core.du_kb(p, exclude="worktrees")
             if kb is not None:
-                measured[p] = [kb, now]
+                measured[p] = [kb, time.time()]
+                _store_sizes({p: measured[p]}, prune=False)
     stored = _store_sizes(measured, prune=True)
     cache = stored if stored is not None else {**cache, **measured}
     return {p: cache.get(p, [None, None])[0] for p in paths}
@@ -938,10 +951,12 @@ def _main_active(main: Path, wts) -> bool:
     return False
 
 
-def build(with_prs=True, refresh_prs=False, with_sizes=False, refresh_sizes=False, pr_max_age=900) -> dict:
+def build(with_prs=True, refresh_prs=False, with_sizes=False, refresh_sizes=False, pr_max_age=900,
+          size_max_age=3600) -> dict:
     """The projects map of this Mac. The repositories are inspected at once, INSPECT_WORKERS at a time, and their
     checkouts on a second pool of as many (a repository waits for its checkouts, never the other way round), in
-    their discover() order. A refresh of the pull requests or the sizes reads every git answer again (GitReads)."""
+    their discover() order. A refresh of the pull requests or the sizes reads every git answer again (GitReads).
+    `size_max_age`: with_sizes measures only the sizes older than this many seconds."""
     core.active_cwds()  # first and alone: the scan sees every process's folder, and the map's own git must not be one
     projects = []
     mains, plain, issues = discover()
@@ -967,7 +982,7 @@ def build(with_prs=True, refresh_prs=False, with_sizes=False, refresh_sizes=Fals
     if with_sizes:
         paths = [p["path"] for p in projects] + [w["path"] for p in projects for w in p["worktrees"]
                                                  if not w.get("missing")]
-        sz = sizes(paths, refresh=refresh_sizes)
+        sz = sizes(paths, refresh=refresh_sizes, max_age=size_max_age)
     else:
         sz = _stored_sizes()
     for p in projects:
@@ -1628,9 +1643,6 @@ def render_map(reg: dict) -> str:
     return "\n".join(out)
 
 
-NOTE_TEMPLATE = notesmod.TEMPLATE  # kept for backward compatibility
-
-
 AUTO_PART = "<!-- dev:auto:mac {} -->"  # opens one Mac's part of the auto block, by its machine id (identity.machine)
 _AUTO_PART = re.compile(r"^<!-- dev:auto:mac (\S+) -->$", re.M)
 _REFRESHED = re.compile(r"_Auto-refreshed by `dev sync`[^.\n]*\.")  # a part's time, which alone is no change
@@ -1883,65 +1895,6 @@ def _update_note(p: dict, create: bool, auto: bool = True) -> bool:
         if _REFRESHED.sub("", text) == _REFRESHED.sub("", new):
             return False
     return write_if_changed(f, new)
-
-
-def add_session_line(pid: str, line: str, key: str) -> bool:
-    """Insert (or replace, by session key) a line at the top of the note's session log, under the notes lock (see
-    update_note). -> whether the note changed."""
-    with notes_lock(_note_wait()) as got:
-        return _add_session_line(pid, line, key) if got else False
-
-
-def _add_session_line(pid: str, line: str, key: str) -> bool:
-    f = note_path(pid)
-    if not f.exists():
-        return False
-    text = f.read_text()
-    marker = f"<!-- s:{key} -->"
-    entry = f"- {line} {marker}"
-    lines = text.splitlines()
-    lines = [ln for ln in lines if marker not in ln]
-    try:
-        i = next(i for i, ln in enumerate(lines) if ln.strip() == LOG_HEADER)
-    except StopIteration:
-        lines += ["", LOG_HEADER]
-        i = len(lines) - 1
-    j = i + 1
-    while j < len(lines) and lines[j].lstrip().startswith("<!--") and "s:" not in lines[j]:
-        j += 1
-    lines.insert(j, entry)
-    return write_if_changed(f, "\n".join(lines) + "\n")
-
-
-def human_sections(pid: str, max_chars=4000) -> str:
-    """Compact digest of a note for session context: only sections with real content, open tasks, recent sessions."""
-    f = note_path(pid)
-    if not f.exists():
-        return ""
-    ns = notesmod.summarize(f.read_text())
-    t = ns["tasks"]
-    parts = []
-    if ns["purpose"]:
-        parts.append("Purpose: " + ns["purpose"])
-    if ns["state"]:
-        parts.append("Current state:\n" + ns["state"])
-    if t["now"]:
-        parts.append("Tasks, Now:\n" + "\n".join("- " + x for x in t["now"]))
-    if t["next"]:
-        parts.append("Tasks, Next:\n" + "\n".join("- " + x for x in t["next"][:8])
-                     + (f"\n- … {len(t['next']) - 8} more (`dev task`)" if len(t["next"]) > 8 else ""))
-    if ns["decisions"]:
-        parts.append("Decisions and gotchas:\n" + ns["decisions"])
-    if ns["links"]:
-        parts.append("Links:\n" + ns["links"])
-    if ns["sessions"]:
-        parts.append("Recent sessions:\n" + "\n".join("- " + x for x in ns["sessions"][:5]))
-    if not parts:
-        return "(The note is still empty: fill Purpose and Current state as you learn the project.)"
-    text = "\n\n".join(parts)
-    if len(text) > max_chars:
-        text = text[:max_chars].rsplit("\n", 1)[0] + "\n… (truncated; read the full note)"
-    return text
 
 
 def render_tasks(reg: dict) -> str:

@@ -401,9 +401,15 @@ session at once. That is why `dev install` first makes a **pinned copy**: a read
 - **Older copies retired.** A session keeps the hooks it started with, so after an install it still runs an older
   copy. `dev install` retires the other copies: their `bin/dev` runs the installed release, so such a session runs it
   from its next hook. Run `dev` from the PATH, never from another release folder.
-- **Rollback.** devkit keeps the newest three copies, and any copy still in use. To go back to an earlier one, run
+- **Rollback.** devkit keeps the newest three copies, and any copy still in use, such as the one a session that you
+  never restarted began with. To go back to an earlier one, run
   `dev install --version 26.11.2` (the version, or `<version>-<commit>`); it checks the copy against its checksums
-  first and gives a retired copy its own `bin/dev` back.
+  first and gives a retired copy its own `bin/dev` back. To return to the checkout's release later, run `dev install`
+  in the checkout.
+- **Stopped halfway.** An install that is killed, loses the network, or fills the disk never leaves the hooks without
+  a copy. The version before stays installed until the new copy is complete, `dev doctor` says when an install did not
+  reach its last step, and running `dev install` again finishes it. Skills whose source could not be reached stay as
+  they were.
 
 ### First run of each agent
 
@@ -602,7 +608,7 @@ the first session of the day and `dev status` then name a pending release (see
 
 The installer leaves devkit at a release tag, so `dev update` follows releases: it fetches the tags and checks out the
 newest release when it is newer, then runs `dev install`, which pins that release; when devkit is at the newest
-release already, it says so and changes nothing. A checkout on a branch, which is how you work on devkit itself, gets
+release already and its install finished, it says so and changes nothing. A checkout on a branch, which is how you work on devkit itself, gets
 `git pull --ff-only` instead, and `dev install` pins the new commit only after `bin/dev ci --run` passes for it.
 `dev update` refuses to start while tracked files have local changes. Running the installer again also moves a release
 checkout to the newest release. Updating reapplies your saved agents, stacks, frameworks, hosts, clouds, optional skill groups,
@@ -612,10 +618,10 @@ yourself in Terminal, review the plan, and apply it.
 If a new release misbehaves, `dev install --version <previous version>` switches the hooks back to the copy pinned
 before it.
 
-Prefer to run `dev update` and `dev install` yourself, in Terminal. They change what every hook runs, and running
-sessions keep the old hooks until they restart. An agent can run them too; devkit does not stop it.
+Prefer to run `dev update` and `dev install` yourself, in Terminal. They change what every hook runs: a running
+session runs the new code from its next hook, with the hook list and instructions it loaded at its start until it restarts. An agent can run them too; devkit does not stop it.
 
-A Claude Code or Codex session reads its instructions and hooks when it starts, and keeps them until it ends. That
+A Claude Code or Codex session reads its instructions and its list of hooks when it starts, and keeps them until it ends. That
 is why `dev install` and `dev update`, before they change anything, list the sessions that use devkit and still run,
 and ask once in a terminal:
 
@@ -626,7 +632,8 @@ and ask once in a terminal:
   Go on? [Y/n]
 ```
 
-Press Return to go on, or type `n` to stop with nothing changed; `--yes` goes on without asking. Then restart each
+Press Return to go on, or type `n` to stop with nothing changed; `--yes` goes on without asking. The end of the
+install lists the sessions that still have another devkit's hooks, after anything that did not finish. Restart each
 session on the list. Until you do, a session still on the older devkit leaves every setting devkit manages alone:
 the agents' settings and hooks, `CLAUDE.md`, `AGENTS.md`, and the global git config stay as the new release wrote
 them.
@@ -641,7 +648,7 @@ each).
 
 | Path | Change | To undo |
 | --- | --- | --- |
-| `~/.claude/settings.json` | Merged: permission mode, attribution, `cleanupPeriodDays`, `env`, devkit hooks, `enabledPlugins`, `fastModePerSessionOptIn` | Restore a backup or remove the keys |
+| `~/.claude/settings.json` | Merged: permission mode, attribution, `cleanupPeriodDays`, `env`, devkit hooks, `enabledPlugins`, `fastModePerSessionOptIn`, and `skillListingBudgetFraction` when you have none | Restore a backup or remove the keys |
 | `~/.claude/CLAUDE.md` | Generated (a hand-written file is backed up first) | Delete it |
 | `~/.claude/skills/<name>` | Symlinks to devkit-managed skills | Delete the symlinks |
 | `/Library/Application Support/ClaudeCode/managed-settings.d/50-devkit.json` | Only with `dev config lock` | `dev config unlock` |

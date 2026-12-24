@@ -55,9 +55,10 @@ INSTRUCTIONS = (
     "In development work the main session is Morpheus, the tech lead: it routes each kind of work to the crew member "
     "the RACI makes responsible (devkit_crew lists them and who approves what), and the crew reports through devkit "
     "(progress steps, crew questions, status blocks). In Claude Desktop, development happens in the Code tab (Claude "
-    "Code, with devkit's hooks and crew); here in chat or Cowork, report and plan from devkit's data, and when "
-    "the developer asks for a code change, tell them to open the project in the Code tab. devkit_rules returns the "
-    "complete rules, or one section, whenever you need them.\n\n"
+    "Code, with devkit's hooks and crew). In its chat or Cowork, report and plan from devkit's data, and when "
+    "the developer asks for a code change, tell them to open the project in the Code tab. A Code tab session "
+    "is that main session: work there, with the `dev` command. devkit_rules returns the complete rules, or one "
+    "section, whenever you need them.\n\n"
     "After a conversation summary or a resume, call devkit_resume before you report or plan development work: devkit's "
     "record of the session wins over the summary."
 )

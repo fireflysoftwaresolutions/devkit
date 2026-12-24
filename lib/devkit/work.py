@@ -36,7 +36,6 @@ PRESENCE = HANDOFF / "presence"
 PLANS = HANDOFF / "plans"
 TYPES = ("task", "feature", "bug", "spike")
 STATUSES = ("todo", "doing", "blocked", "done", "cancelled")
-BUCKETS = ("now", "next", "later")
 PRIORITIES = ("high", "normal", "low")
 NEEDS_WHY = {"edit", "cancel", "priority", "move", "reopen", "scope", "block", "link"}
 OPEN_ONLY = {"move", "block", "cancel"}  # what changes an open item's place or state; a closed one is reopened first
@@ -2462,7 +2461,26 @@ def _presence_now(d: dict) -> tuple:
     left out: they change on most syncs and wait for the heartbeat."""
     sessions = sorted(json.dumps({k: s.get(k) for k in _PRESENCE_SESSION}, sort_keys=True, default=str)
                       for s in d.get("sessions") or [] if isinstance(s, dict))
-    return {k: d.get(k) for k in ("user", "host", "label", "locks")}, sessions
+    return {k: d.get(k) for k in ("user", "host", "label", "locks", "devkit")}, sessions
+
+
+def installed_devkit() -> str:
+    """The devkit this Mac runs: the release its hooks run, else (nothing pinned) this copy's version."""
+    return str(core.pinned_release().get("version") or core.VERSION)
+
+
+def older_devkits(team_: list) -> dict:
+    """{id(record): the version it runs, or "" when it names none} of the Macs in `team_` (team()) on an older devkit
+    than this one. Presence names its version since the release that added this, so a record without one comes from
+    an older devkit. What another Mac wrote as its version counts only when it is one."""
+    mine_ = core.version_key(installed_devkit())
+    out = {}
+    for d in team_:
+        said = d.get("devkit")
+        key = core.version_key(said) if isinstance(said, str) and len(said) <= 40 else None
+        if mine_ and (key is None or key < mine_):
+            out[id(d)] = ".".join(map(str, key)) if key else ""
+    return out
 
 
 def write_presence(sessions: list, a=None):
@@ -2470,7 +2488,7 @@ def write_presence(sessions: list, a=None):
     tracked a while after its agent stopped is not active) and a summary of its run (run_summary), and held locks
     (written only by this machine). `host` is the machine id; the hostname is never published (the handoff is
     shared and keeps its history, and a hostname often names the person), so another Mac shows this one as
-    `user@<machine id>`. This Mac's presence files from before the machine id go (_drop_former_presence).
+    `user@<machine id>`. `devkit` is the version this Mac runs (older_devkits reads it). This Mac's presence files from before the machine id go (_drop_former_presence).
     Written when a session starts or ends, or changes project, branch or `active`, or a lock changes; any other change
     (status line, last seen, run summary) only once the file is PRESENCE_HEARTBEAT seconds old. -> whether a file was
     written or removed (the sync commits it)."""
@@ -2480,7 +2498,7 @@ def write_presence(sessions: list, a=None):
     held = [{"id": i["meta"]["id"], "title": i["meta"]["title"], "scope": i["scope"],
              "until": i["meta"]["lock_expires"]} for i in all_items()
             if mine(i["meta"].get("claimed_by"), a, _claimed_at(i)) and not lock_holder(i)[1]]
-    data = {"user": a["user"], "host": a["host"], "updated": now_iso(),
+    data = {"user": a["user"], "host": a["host"], "devkit": installed_devkit(), "updated": now_iso(),
             "sessions": [dict({k: s.get(k) for k in ("agent", "project", "branch", "started", "status", "last_seen",
                                                      "subagents", "turn_started", "active")},
                               progress=run_summary(s.get("progress")))

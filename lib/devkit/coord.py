@@ -20,6 +20,10 @@ progress.py, so every path that gives, takes, blocks or closes a step reads the 
   the steps bound to it, then its member's, each oldest first (`claimable`). A step a lane yielded (`yielded`: it
   joined that lane by the queue, and the lane closed a step of its brief instead) never goes back to it by its
   member's queue.
+- A step given to a member, and not to one lane, joins a working lane by itself only when that is the member's one
+  lane (`joins_by_role`): with two, only the lane whose launch or record names it takes it, since the others know
+  nothing of it. A step a brief was just written for waits for that launch (`hold`), and a lane whose launch named
+  no single step (`unnamed`) waits for the tech lead to say which it does.
 - `check` returns the invariants a run record breaks, by id (I-owner, I-one-step, I-scope, I-separate, I-intent,
   I-claim, I-history, I-independent), so a test can check every action.
 
@@ -29,13 +33,15 @@ from __future__ import annotations
 
 import fnmatch
 
+from . import flow
+
 OPEN = ("running",)  # the only state that holds a lane and gives it scope
 DONE = ("done", "skipped")
 UNCLAIMABLE_BINDING = ("conflict", "unbound", "pending")  # a lane not bound to a launch of its own takes no step
 
 
 def _plain_review(s: dict) -> bool:
-    return s.get("activity") == "review"
+    return s.get("activity") == "review" or s.get("stage") == "gate"
 
 
 def _rv(review):
@@ -158,7 +164,9 @@ def independent(run: dict, step: dict, reviewer, who=None, review=None) -> bool:
 
 def scope(run: dict, aid: str) -> list:
     """The globs lane `aid` may write: the union of the scopes of the steps it holds, sorted. [] when it holds no
-    step, or only steps without a scope; progress.lane_scope tells those two apart for the edit check."""
+    step, or only steps without a scope; progress.lane_scope tells those two apart for the edit check. An exclusion
+    of one step counts for all of them here, so a lane never writes more than its steps say; what a lane keeps from
+    others is read step by step (scopes_overlap, progress._scoped_steps)."""
     return sorted({g for s in held(run, aid) for g in s.get("scope") or [] if isinstance(g, str) and g})
 
 
@@ -166,19 +174,21 @@ def deps_open(run: dict, s: dict, review=None) -> list:
     """The steps `s` waits for that are not done or skipped, in the order of its `after`. A review does not wait for
     an unverified step: its Check is the verdict on that work. A review that ended with changes requested
     (`verdict` "changes", its ✗) is finished work: the step after it, the fix, does not wait for it, while the work
-    it reviewed stays unapproved."""
+    it reviewed stays unapproved. In a product run, a step of product code also waits for the architecture gate
+    (flow.waits): flow.GATE comes last, and is no step's name."""
     steps = {x.get("name"): x for x in (run or {}).get("plan") or []}
     out = [a for a in s.get("after") or [] if a in steps and steps[a].get("state") not in DONE
            and not (steps[a].get("state") == "unverified" and steps[a].get("verdict") == "changes")]
     if any(steps[a].get("state") == "unverified" for a in out) and _rv(review)(s):
         out = [a for a in out if steps[a].get("state") != "unverified"]
-    return out
+    return out + flow.waits(run, s)
 
 
 # --------------------------------------------------------------------------- intents
 
 def intent(step: dict) -> dict | None:
-    """Who the tech lead gave pending step `step` to -> {"member", "lane", "rev", "ts", "by", "front"}, or None.
+    """Who the tech lead gave pending step `step` to -> {"member", "lane", "rev", "ts", "by", "front", "hold"}, or
+    None. `hold`: when a brief was written for it, so a new launch takes it; 0 without one.
     From `step["intent"]`; else from a queue entry of a run written before intents (`waits_lane`: one lane, or the
     exact form, bind to that lane; several lanes become the member's); else, for a pending step assigned by role
     that waits for a launch, the member, from the time it was assigned."""
@@ -188,18 +198,35 @@ def intent(step: dict) -> dict | None:
     if isinstance(it, dict):
         return {"member": it.get("member") or member_of(step.get("label")), "lane": it.get("lane") or None,
                 "rev": it.get("rev") or 0, "ts": it.get("ts") or 0, "by": it.get("by") or "main",
-                "front": bool(it.get("front"))}
+                "front": bool(it.get("front")), "hold": it.get("hold") or 0}
     w = step.get("waits_lane")
     member = member_of(step.get("label"))
     if isinstance(w, dict) and (w.get("lane") or w.get("lanes")):
         lanes = [str(x) for x in (w.get("lanes") or [w.get("lane")]) if x]
         return {"member": member, "lane": lanes[0] if len(lanes) == 1 and not w.get("lanes") else None,
                 "rev": w.get("revision") or step.get("assignment_revision") or 0, "ts": w.get("ts") or 0,
-                "by": "main", "front": False}
+                "by": "main", "front": False, "hold": 0}
     if step.get("state") == "pending" and member and (step.get("owner") or "main") == "main":
         return {"member": member, "lane": None, "rev": step.get("assignment_revision") or 0,
-                "ts": step.get("assigned_at") or step.get("added") or 0, "by": "main", "front": False}
+                "ts": step.get("assigned_at") or step.get("added") or 0, "by": "main", "front": False, "hold": 0}
     return None
+
+
+def joins_by_role(run: dict, aid: str, step: dict) -> bool:
+    """May lane `aid` take pending step `step`, given to its member by role, without anything that names it? Only as
+    the member's one working lane (with two, neither knows it is meant), never a step it yielded, nor as a follow-up
+    of finished work or a launch that named no single step (`follow_up`, `unnamed`), nor a step held for a launch
+    (`hold`: a brief was written for it) by a lane that was there before."""
+    agents = (run or {}).get("agents") or {}
+    lane, it = agents.get(aid) or {}, intent(step)
+    if not it or it["lane"] or not label_matches(it["member"], lane) or aid in (step.get("yielded") or []) \
+            or lane.get("follow_up") or lane.get("unnamed"):
+        return False
+    if it["hold"] and (lane.get("started") or 0) <= it["hold"]:
+        return False
+    return not any(k != aid and isinstance(v, dict) and v.get("state") == "running"
+                   and (v.get("parent") or "main") == "main" and label_matches(it["member"], v)
+                   for k, v in agents.items())
 
 
 def set_intent(run: dict, step: dict, member: str, lane: str | None, now: float, front: bool = False) -> dict:
@@ -229,9 +256,9 @@ def queued_lanes(step: dict) -> list:
 def claimable(run: dict, aid: str, launch_named=None, member_wide: bool = True, review=None,
               who=None) -> dict | None:
     """The step lane `aid` takes now, or None: of the pending steps whose dependencies are done and whose intent
-    names this lane, or its member with no lane (unless `member_wide` is False: a resume whose member has a new
-    launch on its way leaves those to that launch; nor a lane launched as a follow-up of a finished step,
-    `follow_up`), and that the lane is free for (busy), never a review of its member's own work (independent), the
+    names this lane, or its member with no lane when its launch names the step or it is the member's one lane
+    (joins_by_role; not when `member_wide` is False: a resume whose member has a new launch on its way leaves those to
+    that launch), and that the lane is free for (busy), never a review of its member's own work (independent), the
     step its launch names
     (`launch_named`: a step or its name), then a front intent, then a lane-bound one, then a member-wide one, each
     oldest first, then in plan order. `who`: the member a persona or label names (independent)."""
@@ -240,7 +267,6 @@ def claimable(run: dict, aid: str, launch_named=None, member_wide: bool = True, 
         return None
     agents = run.get("agents") or {}
     named = launch_named.get("name") if isinstance(launch_named, dict) else launch_named
-    member_wide = member_wide and not lane.get("follow_up")  # a follow-up of finished work takes no member's step
     found = []
     for i, s in enumerate(run.get("plan") or []):
         if s.get("state") != "pending":
@@ -254,7 +280,9 @@ def claimable(run: dict, aid: str, launch_named=None, member_wide: bool = True, 
             if it["lane"] != aid and not (named and s.get("name") == named and other.get("state") != "running"
                                           and label_matches(it["member"], lane)):
                 continue
-        elif not member_wide or not label_matches(it["member"], lane) or aid in (s.get("yielded") or []):
+        elif not member_wide or not (joins_by_role(run, aid, s) or (
+                named and s.get("name") == named and label_matches(it["member"], lane) and not lane.get("follow_up")
+                and aid not in (s.get("yielded") or []))):
             continue
         if deps_open(run, s, review) or busy(run, aid, s, review):
             continue
@@ -300,6 +328,11 @@ def unblock(run: dict, step: dict, lane_live: bool, now: float, why: str = "", r
     step.pop("waiting", None)
     owner = step.get("owner") or "main"
     why = why or "the decision it waited for is answered"
+    if not step.get("started") and flow.waits(run, step):  # it never began: the answer starts no code before the gate
+        step.update(state="pending", owner="main")
+        set_intent(run, step, member_of(step.get("label")), None, now, front=True) if step.get("label") else None
+        _history(run, step, "blocked", "pending", "main", f"{why}; it waits for {flow.GATE}", now)
+        return "pending"
     if owner == "main" or (lane_live and not busy(run, owner, step, review)):
         step["state"] = "running"
         _history(run, step, "blocked", "running", "main", why, now)
@@ -372,8 +405,8 @@ def check(run: dict, now: float, review=None, who=None) -> list:
     for i, a in enumerate(ids):
         for b in ids[i + 1:]:
             ga, gb = _scoped(run, a), _scoped(run, b)
-            clash = [(x, y) for x, ca in ga for y, cb in gb if (not ca or not cb or ca == cb)
-                     and not x.startswith(("/", "~")) and globs_overlap(x, y)]
+            clash = [pair for x, ca in ga for y, cb in gb if not ca or not cb or ca == cb
+                     for pair in scopes_overlap([g for g in x if not bare(g).startswith(("/", "~"))], y)]
             if clash:
                 out.append(f"I-separate: lanes {a} and {b} both hold {clash[0][0]} / {clash[0][1]}")
     count = sum(1 for s in plan if s.get("state") in DONE)
@@ -390,7 +423,9 @@ def check(run: dict, now: float, review=None, who=None) -> list:
 
 
 def _scoped(run: dict, aid: str) -> list:
-    return [(g, s.get("checkout") or "") for s in held(run, aid) for g in s.get("scope") or [] if isinstance(g, str)]
+    """[(scope, checkout)], one per step the lane holds: a step's exclusions count for its own globs only."""
+    return [([g for g in s["scope"] if isinstance(g, str)], s.get("checkout") or "") for s in held(run, aid)
+            if s.get("scope")]
 
 
 # --------------------------------------------------------------------------- scope globs
@@ -398,7 +433,51 @@ def _scoped(run: dict, aid: str) -> list:
 # as a whole segment matches any number of segments, none included. A glob that names a folder holds everything
 # under it: one that ends with `/` or `**`, one whose last segment has a wildcard (`src/*` matches the folder
 # src/studio), and a literal name that is a folder. A literal name that is a file (`docs/crew.md`) holds only
-# itself, so no other glob can reach a path under it.
+# itself, so no other glob can reach a path under it. A glob that starts with `!` is an exclusion: a path it matches
+# is not the scope's, wherever it stands in the list.
+
+EXCLUDES = "!"
+
+
+def bare(glob: str) -> str:
+    """A scope entry without the `!` that makes it an exclusion."""
+    return str(glob)[1:] if str(glob).startswith(EXCLUDES) else str(glob)
+
+
+def split_scope(globs) -> tuple:
+    """A scope's (globs it holds, globs it excludes, without their `!`)."""
+    entries = [g for g in globs or [] if isinstance(g, str) and g]
+    return [g for g in entries if not g.startswith(EXCLUDES)], [g[1:] for g in entries if g.startswith(EXCLUDES)]
+
+
+def scope_has(globs, hit, out=None) -> bool:
+    """Does a scope hold a path? `hit(glob)` says whether one glob matches it; `out(glob)`, the same for an exclusion
+    (default `hit`). The one rule every reader of a scope uses: some glob matches it, and no exclusion does."""
+    holds, excludes = split_scope(globs)
+    return any(hit(g) for g in holds) and not any((out or hit)(g) for g in excludes)
+
+
+def _covers(e: str, g: str) -> bool:
+    """Does glob `e` match every path glob `g` does? True only when that is certain, so a doubt reads as an overlap."""
+    e, g = str(e).casefold(), str(g).casefold()
+    if e == g:
+        return True
+    pat, segs = segments(e)[:-1], [s for s in g.split("/") if s not in ("", ".")]  # without the "**" for what lies under
+    if not any(_wild(s) for s in segs):
+        return any(segments_match(segs[:k], pat) for k in range(len(segs) + 1))
+    return "**" not in pat and len(pat) <= len(segs) and all(
+        s != "**" and (p in ("*", s) or not _wild(s) and fnmatch.fnmatchcase(s, p)) for p, s in zip(pat, segs))
+
+
+def scopes_overlap(a, b, overlap=None) -> list:
+    """The pairs of globs (one of scope `a`, one of `b`) that could hold one file, [] when the two scopes share none:
+    globs that overlap (`overlap(x, y)`, default globs_overlap), unless an exclusion of either scope covers all of one
+    of them. A pair whose shared files are excluded only in part, or in a way devkit cannot show, still counts."""
+    (held_a, out_a), (held_b, out_b) = split_scope(a), split_scope(b)
+    gone = out_a + out_b
+    return [(x, y) for x in held_a for y in held_b if (overlap or globs_overlap)(x, y)
+            and not any(_covers(e, x) or _covers(e, y) for e in gone)]
+
 
 def _wild(seg: str) -> bool:
     return any(c in seg for c in "*?[")

@@ -150,6 +150,7 @@ _dev() {
         'task:Work items of a project'
         'note:Project metadata in the handoff note'
         'plan:Versioned plans and specs'
+        'flow:The size and stage of this session'\''s run, and what is missing before…'
         'progress:Live progress of agent work'
         'time:How long things take'
         'delivery:Versioning, release, test and deploy policy'
@@ -167,6 +168,7 @@ _dev() {
         'grep:Search contents with ripgrep'
         'diff:Token-light git diff'
         'stubs:Unfinished work'
+        'dead:Dead code your change adds, or the whole repository'\''s'
         'team:Who is working on what, across machines and developers'
         'initiative:Cross-project initiatives'
         'overview:Portfolio digest'
@@ -236,6 +238,7 @@ _dev() {
         (task) _dev__task && ret=0 ;;
         (note) _dev__note && ret=0 ;;
         (plan) _dev__plan && ret=0 ;;
+        (flow) _dev__flow && ret=0 ;;
         (progress) _dev__progress && ret=0 ;;
         (time) _dev__time && ret=0 ;;
         (delivery) _dev__delivery && ret=0 ;;
@@ -253,6 +256,7 @@ _dev() {
         (grep) _dev__grep && ret=0 ;;
         (diff) _dev__diff && ret=0 ;;
         (stubs) _dev__stubs && ret=0 ;;
+        (dead) _dev__dead && ret=0 ;;
         (team) _dev__team && ret=0 ;;
         (initiative) _dev__initiative && ret=0 ;;
         (overview) _dev__overview && ret=0 ;;
@@ -707,7 +711,7 @@ _dev__plan() {
 _dev__plan__new() {
   _arguments -s -S : \
     '(- *)'{-h,--help}'[show this help message and exit]' \
-    '--kind=[kind]:kind:(plan spec spike bugfix adr)' \
+    '--kind=[kind]:kind:(plan spec spike bugfix adr architecture decisions differences alignment gate)' \
     '(--project -p)'{-p+,--project=}'[project]:project: _dev_live projects -' \
     '(--initiative -i)'{-i+,--initiative=}'[initiative]:initiative: _dev_live initiatives -' \
     '*:title: '
@@ -747,6 +751,121 @@ _dev__plan__ls() {
     '(--initiative -i)'{-i+,--initiative=}'[initiative]:initiative: _dev_live initiatives -'
 }
 
+_dev__flow() {
+  local curcontext=$curcontext state state_descr line ret=1
+  typeset -A opt_args
+  _arguments -C -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '1: :->cmds' \
+    '*:: :->args' && ret=0
+  case $state in
+    (cmds)
+      local -a cmds
+      cmds=(
+        'size:change the run'\''s size, with a reason'
+        'map:the architecture of an existing project as its code shows it, and what…'
+        'check:what a map, decisions, architecture, differences, alignment or gate…'
+        'decisions:name the run'\''s decisions document'
+        'change:tell the working lanes once what the developer changed, after the…'
+        'promise:tell the developer once when a step ends with a ✓'
+        'topic:the topics the developer closed in this project'
+      )
+      _describe -t commands 'dev flow command' cmds && ret=0 ;;
+    (args)
+      curcontext=${curcontext%:*:*}:dev-flow-$words[1]:
+      case $words[1] in
+        (size) _dev__flow__size && ret=0 ;;
+        (map) _dev__flow__map && ret=0 ;;
+        (check) _dev__flow__check && ret=0 ;;
+        (decisions) _dev__flow__decisions && ret=0 ;;
+        (change) _dev__flow__change && ret=0 ;;
+        (promise) _dev__flow__promise && ret=0 ;;
+        (topic) _dev__flow__topic && ret=0 ;;
+      esac ;;
+  esac
+  return ret
+}
+
+_dev__flow__size() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--risk=[what it touches, comma-separated]:risk: ' \
+    '--why=[the reason (kept in the run'\''s history)]:why: ' \
+    ':size:(fix feature product)'
+}
+
+_dev__flow__map() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--age[only say how many commits the map is behind]'
+}
+
+_dev__flow__check() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '*:files: '
+}
+
+_dev__flow__decisions() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    ':file: '
+}
+
+_dev__flow__change() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--steps=[only the lanes of these steps, comma-separated]:steps: ' \
+    '*:said: '
+}
+
+_dev__flow__promise() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--step=[the step it depends on]:step: ' \
+    '*:what: '
+}
+
+_dev__flow__topic() {
+  local curcontext=$curcontext state state_descr line ret=1
+  typeset -A opt_args
+  _arguments -C -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '1: :->cmds' \
+    '*:: :->args' && ret=0
+  case $state in
+    (cmds)
+      local -a cmds
+      cmds=(
+        'close:close a topic'
+        'reopen:the developer brought it up again'
+      )
+      _describe -t commands 'dev flow topic command' cmds && ret=0 ;;
+    (args)
+      curcontext=${curcontext%:*:*}:dev-flow-topic-$words[1]:
+      case $words[1] in
+        (close) _dev__flow__topic__close && ret=0 ;;
+        (reopen) _dev__flow__topic__reopen && ret=0 ;;
+      esac ;;
+  esac
+  return ret
+}
+
+_dev__flow__topic__close() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--words=[the words that name it, comma-separated, in each language]:words: ' \
+    '--said=[what the developer said]:said: ' \
+    '*:topic: '
+}
+
+_dev__flow__topic__reopen() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--why=[their words]:why: ' \
+    ':id: '
+}
+
 _dev__progress() {
   local curcontext=$curcontext state state_descr line ret=1
   typeset -A opt_args
@@ -769,6 +888,7 @@ _dev__progress() {
         'reopen:undo a wrong close'
         'skip:skip a step on purpose'
         'confirm:a step flagged recheck still holds after the step it used was redone'
+        'show:the plan'\''s steps'
         'history:every step change'
         'time:how long things take'
       )
@@ -787,6 +907,7 @@ _dev__progress() {
         (reopen) _dev__progress__reopen && ret=0 ;;
         (skip) _dev__progress__skip && ret=0 ;;
         (confirm) _dev__progress__confirm && ret=0 ;;
+        (show) _dev__progress__show && ret=0 ;;
         (history) _dev__progress__history && ret=0 ;;
         (time) _dev__progress__time && ret=0 ;;
       esac ;;
@@ -801,6 +922,8 @@ _dev__progress__start() {
     '--estimate=[e.g. 30m, 1h30m]:estimate: ' \
     '--mode=[guided: the developer'\''s decisions wait for the developer]:mode:(guided auto)' \
     '--plan=[the steps, separated by '\'';'\'', each with an optional estimate]:plan: ' \
+    '--size=[how much process the work needs]:size:(fix feature product)' \
+    '--risk=[what it touches, comma-separated]:risk: ' \
     '--replace[replace this session'\''s live run]' \
     '--why=[why the live run is replaced]:why: ' \
     '*:goal: '
@@ -862,6 +985,7 @@ _dev__progress__assign() {
 _dev__progress__begin() {
   _arguments -s -S : \
     '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--why=[start this step of product code before the architecture gate]:why: ' \
     '(--verbose -v)'{-v,--verbose}'[print the whole plan, not only the changed steps]' \
     ':plan step: _dev_live steps -'
 }
@@ -898,9 +1022,18 @@ _dev__progress__confirm() {
     ':plan step: _dev_live steps -'
 }
 
+_dev__progress__show() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '*--state=[only the steps in this state]:state:(pending running blocked unverified done skipped)' \
+    '--step=[only the steps whose name holds this text]:plan step: _dev_live steps -' \
+    '--json[every field, for a script]'
+}
+
 _dev__progress__history() {
   _arguments -s -S : \
-    '(- *)'{-h,--help}'[show this help message and exit]'
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--step=[only the steps whose name holds this text]:plan step: _dev_live steps -'
 }
 
 _dev__progress__time() {
@@ -1241,6 +1374,7 @@ _dev__bug__report() {
   _arguments -s -S : \
     '(- *)'{-h,--help}'[show this help message and exit]' \
     '--title=[a command that misbehaves without an error]:title: ' \
+    '--body=[what you ran, what you expected and what happened]:body: ' \
     '--security[for private vulnerability reporting only]' \
     '::fingerprint: '
 }
@@ -1550,6 +1684,20 @@ _dev__stubs() {
     '--all[every tracked file, not only the changes]' \
     '--json[json]' \
     '(--project -p)'{-p+,--project=}'[another project]:project: _dev_live projects -' \
+    '*:paths:_files'
+}
+
+_dev__dead() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '(--all --changed)--changed[what this branch'\''s change adds]' \
+    '(--all --changed)--all[the whole repository]' \
+    '--duplicates[also blocks of code copied from elsewhere]' \
+    '*--accept=[keep a finding, with its reason]:id\: why: ' \
+    '--baseline[accept all that exists today, so that only new dead code fails]' \
+    '--why=[the reason for --baseline]:why: ' \
+    '--prune[take out accepted findings whose code changed or is gone]' \
+    '--json[json]' \
     '*:paths:_files'
 }
 
@@ -2245,6 +2393,8 @@ _dev__test() {
         'run:run tests: paths, --failed, --affected or --all'
         'plan:what would run and why'
         'prove:each new or changed test passes N times with the change and fails…'
+        'red:before the code'
+        'mutants:plant one fault at a time in a file whose mistakes cost most'
         'audit:tests that cannot fail'
       )
       _describe -t commands 'dev test command' cmds && ret=0 ;;
@@ -2254,6 +2404,8 @@ _dev__test() {
         (run) _dev__test__run && ret=0 ;;
         (plan) _dev__test__plan && ret=0 ;;
         (prove) _dev__test__prove && ret=0 ;;
+        (red) _dev__test__red && ret=0 ;;
+        (mutants) _dev__test__mutants && ret=0 ;;
         (audit) _dev__test__audit && ret=0 ;;
       esac ;;
   esac
@@ -2289,11 +2441,33 @@ _dev__test__prove() {
     '(- *)'{-h,--help}'[show this help message and exit]' \
     '--since=[the base without your change]:branch: _dev_live branches -' \
     '--runs=[green runs required with the change]:n: ' \
+    '*--only=[undo only these changed files]:file: ' \
+    '--timeout=[minutes each run may take before it is stopped, with every process it…]:min: ' \
     '--isolated-imports[unittest only]' \
     '--runner=[runner]:name: ' \
     '--json[json]' \
     '--listed[the files that hold tests are those the runner'\''s own listing names]' \
     '*:tests:_files'
+}
+
+_dev__test__red() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--since=[the base that lacks the new tests]:branch: _dev_live branches -' \
+    '--show[list the red runs recorded in this checkout]' \
+    '--runner=[runner]:name: ' \
+    '*:tests:_files'
+}
+
+_dev__test__mutants() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--tests=[the tests to run]:file:_files' \
+    '--lines=[only faults on these lines]:a-b: ' \
+    '--max=[faults planted per file]:n: ' \
+    '*--accept=[a survivor no test can tell apart]:"id\: why": ' \
+    '--runner=[runner]:name: ' \
+    '*:files: '
 }
 
 _dev__test__audit() {
@@ -2457,7 +2631,9 @@ _dev__crew__ask() {
     '--pending-launch[bind once to the next unique matching native launch]' \
     '--decision[a decision point]' \
     '--options=[2 to 4 options, each with its letter, separated by |]:options: ' \
+    '--why=[with --decision]:why: ' \
     '--recommend=[the letter of the option you recommend, e.g. A]:recommend: ' \
+    '--class=[who takes the decision]:kind:(take tell show mine)' \
     '--approves=[with --decision]:plan step: _dev_live steps -' \
     '*:text: '
 }
@@ -2703,7 +2879,7 @@ _dev__visual() {
         'product:The whole product'
         'map:The product map'
         'capture:Capture a URL, a PDF, or a picture into the audit, or a recipe again'
-        'check:Run the checks again on a capture'\''s recipe, or on each of an audit'\''s'
+        'check:Check an SVG or HTML file before you hand it over, or run the checks…'
         'signal:The signals of the automated checks'
         'pass:Record a pass clean, n/a, or covered by a finding on a capture or an…'
         'describe:The description as text, with element ids'
@@ -3236,6 +3412,9 @@ _dev__visual__capture() {
     '(- *)'{-h,--help}'[show this help message and exit]' \
     '(--project -p)'{-p+,--project=}'[the project, owner/repo]:project: _dev_live projects -' \
     '--again=[the same recipe as this capture, now, on the working tree]:vc: ' \
+    '--remove[take a stray capture out of its audit]' \
+    '--move[put a capture and its findings into the audit --audit names]' \
+    '--why=[with --remove or --move]:why: ' \
     '--state=[the state the capture shows]:state: ' \
     '--node=[the map node it shows, when its route matches none or several]:node: ' \
     '*--viewport=[one or more viewports in CSS px]:wxh: ' \
@@ -3264,6 +3443,10 @@ _dev__visual__check() {
     '(- *)'{-h,--help}'[show this help message and exit]' \
     '(--project -p)'{-p+,--project=}'[the project, owner/repo]:project: _dev_live projects -' \
     '--only=[the checks to run, comma-separated]:only: ' \
+    '*--viewport=[for a file: the sizes it is used at]:wxh: ' \
+    '--theme=[for a file: light]:theme:(light dark)' \
+    '*--do=[for a file: a step before the check, as capture'\''s]:step: ' \
+    '--next=[for a deck that shows one slide at a time]:step: ' \
     '--remote[run again a recipe whose host is not this Mac]' \
     ':record: '
 }
@@ -3470,6 +3653,8 @@ _dev__visual__verify() {
     '(- *)'{-h,--help}'[show this help message and exit]' \
     '(--project -p)'{-p+,--project=}'[the project, owner/repo]:project: _dev_live projects -' \
     '--accept[accept a judgment finding'\''s fix]' \
+    '--route=[with --on: the route the fix moved the finding'\''s screen to, when the…]:route: ' \
+    '--on=[with --accept]:vc: ' \
     '--why=[why the fix is accepted]:why: ' \
     '--remote[capture again a recipe whose host is not this Mac]' \
     ':record: '
@@ -3586,7 +3771,8 @@ _dev__update() {
 _dev__docker() {
   _arguments -s -S : \
     '(- *)'{-h,--help}'[show this help message and exit]' \
-    ':action:(up down status trim prune autostart-on autostart-off)'
+    '--delete[volumes: delete the leftover anonymous ones after you typed the…]' \
+    ':action:(up down status trim volumes prune autostart-on autostart-off)'
 }
 
 _dev__version() {

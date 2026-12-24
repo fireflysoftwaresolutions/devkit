@@ -51,6 +51,23 @@ class RenderTests(unittest.TestCase):
     def test_valid_spec_has_no_problems(self):
         self.assertEqual(d.check(flow()), [])
 
+    def test_the_line_from_a_start_dot_begins_at_the_dot(self):
+        for pos, at in (({"col": 1, "row": 0}, 0), ({"col": 0, "row": 1}, 1)):
+            svg = d.render({"name": "t", "kind": "state", "title": "T", "desc": "D.", "nodes": [
+                {"id": "s", "initial": True, "col": 0, "row": 0}, {"id": "a", "label": "Open", **pos}],
+                "edges": [{"from": "s", "to": "a"}]})
+            dot = re.search(r'<circle cx="([\d.]+)" cy="([\d.]+)" r="10"', svg)
+            line = re.search(r'<path d="M([\d.]+),([\d.]+) ', svg)
+            self.assertAlmostEqual(float(line.group(at + 1)) - float(dot.group(at + 1)), 10, places=1)
+
+    def test_an_arrowhead_with_no_line_into_it_is_a_problem(self):
+        # the last bend sits on the box's own edge, so the line runs down along it to the arrowhead
+        spec = flow(grid={"col": 300, "row": 160}, edges=[{"from": "a", "to": "c", "from_side": "right", "to_side": "left"}])
+        spec["nodes"] = [spec["nodes"][0], {**spec["nodes"][2], "row": 1}]
+        self.assertEqual(d.check(spec), [])
+        spec["edges"][0]["via"] = [[1.78, 0], [1.78, 1]]
+        self.assertEqual([p.partition(":")[0] for p in d.check(spec) if "no line into its arrowhead" in p], ["edge"])
+
     def test_text_is_escaped(self):
         svg = d.render(flow(nodes=[{"id": "a", "label": "<script>alert(1)</script>", "col": 0, "row": 0}], edges=[]))
         self.assertNotIn("<script>", svg)
@@ -88,6 +105,49 @@ class ValidatorTests(unittest.TestCase):
     def test_edge_through_node(self):
         spec = flow(edges=[{"from": "a", "to": "c", "route": "straight"}])
         self.assertTrue(any("runs through node b" in p for p in d.check(spec)))
+
+    def test_a_straight_edge_between_nodes_out_of_line_touches_neither(self):
+        nodes = [{"id": "app", "label": "App", "col": 0, "row": 0}, {"id": "locker", "label": "Locker", "col": 2, "row": 1}]
+        edge = {"from": "app", "to": "locker", "label": "opens"}
+        problems = d.check(flow(nodes=nodes, edges=[dict(edge, route="straight")]))
+        self.assertEqual([p.split(": a straight")[0] for p in problems],
+                         ["edge: app->locker does not touch app or locker"])
+        self.assertEqual(d.check(flow(nodes=nodes, edges=[edge])), [])
+        nodes[1]["row"] = 0  # in line: the straight edge reaches both
+        self.assertEqual(d.check(flow(nodes=nodes, edges=[dict(edge, route="straight")])), [])
+
+    # The check of a rendered file read an arc's radii and flags as points, so it lost the fill under a store's text
+    # wherever the store was not in the first column.
+    def test_an_emphasized_node_of_every_shape_passes_as_a_spec_and_as_a_file_in_both_themes(self):
+        for shape in d.SHAPES:
+            nodes = [{"id": "app", "label": "App", "col": 0, "row": 0},
+                     {"id": "it", "label": "Lockers", "sub": "holds parcels", "shape": shape, "emphasis": True,
+                      "col": 1, "row": 1}]
+            with self.subTest(shape=shape):
+                self.assertEqual(d.check(flow(nodes=nodes, edges=[])), [])
+                for theme in ("light", "dark"):
+                    self.assertEqual(d.check_svg_text(d.render(flow(nodes=nodes, edges=[]), theme)), [])
+
+    def test_the_fill_under_a_text_is_found_whatever_the_path_is_written_with(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><title>t</title><path d="%s" fill="%s"/>' \
+              '<text x="300" y="100" font-size="16" fill="#111111">Open</text></svg>'
+        paths = ("M250,60 A50,8 0 0 1 350,60 L350,140 A50,8 0 0 1 250,140 Z", "m250 60h100v80h-100z",
+                 "M250,60 l100,0 0,80 -100,0 z", "M250 140C250 60 350 60 350 140z")
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertEqual(d.check_svg_text(svg % (path, "#FFB34A")), [])
+                self.assertEqual(len(d.check_svg_text(svg % (path, "#222222"))), 1)
+        self.assertEqual(d.check_svg_text(svg % ("M10,10 A5,300 0 0 1 90,10 Z", "#222222")), [])  # it is elsewhere
+
+    def test_the_spec_check_refuses_what_the_check_of_its_file_refuses(self):
+        # a control character pasted into a label makes the file unreadable, which no rule on the layout sees
+        spec = flow(nodes=[{"id": "a", "label": "Lock\u0001ers", "col": 0, "row": 0}], edges=[])
+        self.assertEqual([p.split(" (")[0] for p in d.check(spec)],
+                         ["[light] rendered svg: not well-formed", "[dark] rendered svg: not well-formed"])
+
+    def test_a_shape_the_engine_does_not_draw_is_refused(self):
+        spec = flow(nodes=[{"id": "db", "label": "Lockers", "shape": "cylinder", "col": 0, "row": 0}], edges=[])
+        self.assertEqual([p.split(",")[0] for p in d.check(spec)], ["shape: node db asks for “cylinder”"])
 
     def test_label_overlap(self):
         spec = flow(grid={"col": 200, "row": 120}, edges=[{"from": "a", "to": "b", "label": "a very long edge label"}])

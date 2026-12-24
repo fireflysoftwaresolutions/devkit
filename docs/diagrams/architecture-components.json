@@ -1,0 +1,175 @@
+{
+  "name": "architecture-components",
+  "kind": "c4",
+  "title": "devkit · components of dev and its hooks",
+  "desc": "The modules of lib/devkit in fourteen groups. The entry points, which are the command line, the hooks, and the MCP server, call twelve groups of features. Among them, crew and progress asks identity who is calling, delivery asks security to scan for secrets, and lessons are stored as handoff records. Every group stands on the foundation, which holds the paths, the configuration, and the locked, atomic writes.",
+  "nodes": [
+    {
+      "id": "entry",
+      "label": "Entry points",
+      "sub": "cli · hooks · mcp",
+      "col": 1,
+      "row": -0.75,
+      "emphasis": true
+    },
+    {
+      "id": "identity",
+      "label": "Identity and shell",
+      "sub": "identity · shellparse",
+      "col": 0,
+      "row": 1
+    },
+    {
+      "id": "crew",
+      "label": "Crew and progress",
+      "sub": "progress · crew · gates",
+      "col": 1,
+      "row": 1
+    },
+    {
+      "id": "turns",
+      "label": "Sessions and turns",
+      "sub": "canary · watch · peers",
+      "col": 2,
+      "row": 1
+    },
+    {
+      "id": "tests",
+      "label": "Tests",
+      "sub": "testx · testaudit",
+      "col": 0,
+      "row": 2
+    },
+    {
+      "id": "delivery",
+      "label": "Delivery and CI",
+      "sub": "gitx · ciwatch",
+      "col": 1,
+      "row": 2
+    },
+    {
+      "id": "security",
+      "label": "Security and audit",
+      "sub": "security · audit",
+      "col": 2,
+      "row": 2
+    },
+    {
+      "id": "lessons",
+      "label": "Lessons and bugs",
+      "sub": "lessons · bugs",
+      "col": 0,
+      "row": 3
+    },
+    {
+      "id": "handoff",
+      "label": "Handoff and work items",
+      "sub": "registry · work · plans",
+      "col": 1,
+      "row": 3
+    },
+    {
+      "id": "views",
+      "label": "Views and reports",
+      "sub": "dashboard · report",
+      "col": 2,
+      "row": 3
+    },
+    {
+      "id": "docs",
+      "label": "Docs and visual checks",
+      "sub": "docs · diagram · visual",
+      "col": 0,
+      "row": 4
+    },
+    {
+      "id": "setup",
+      "label": "Setup and extensions",
+      "sub": "setup · ext · policy",
+      "col": 1,
+      "row": 4
+    },
+    {
+      "id": "disk",
+      "label": "Jobs, files, and disk",
+      "sub": "jobs · fs · gc",
+      "col": 2,
+      "row": 4
+    },
+    {
+      "id": "base",
+      "label": "Foundation",
+      "sub": "core · state · configschema",
+      "col": 1,
+      "row": 5.5,
+      "family": "slate"
+    }
+  ],
+  "groups": [
+    {
+      "id": "features",
+      "title": "Features",
+      "nodes": [
+        "identity",
+        "crew",
+        "turns",
+        "tests",
+        "delivery",
+        "security",
+        "lessons",
+        "handoff",
+        "views",
+        "docs",
+        "setup",
+        "disk"
+      ],
+      "dashed": true
+    }
+  ],
+  "edges": [
+    {
+      "from": "entry",
+      "to": "features",
+      "label": "call"
+    },
+    {
+      "from": "crew",
+      "to": "identity",
+      "label": "who calls?"
+    },
+    {
+      "from": "crew",
+      "to": "turns",
+      "label": "messages"
+    },
+    {
+      "from": "delivery",
+      "to": "security",
+      "label": "secret scan"
+    },
+    {
+      "from": "lessons",
+      "to": "handoff",
+      "label": "records"
+    },
+    {
+      "from": "views",
+      "to": "handoff",
+      "label": "read"
+    },
+    {
+      "from": "setup",
+      "to": "disk",
+      "label": "installs jobs"
+    },
+    {
+      "from": "features",
+      "to": "base",
+      "label": "paths, settings, locked writes"
+    }
+  ],
+  "grid": {
+    "row": 112
+  },
+  "equal_widths": "all"
+}

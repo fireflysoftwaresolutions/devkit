@@ -25,7 +25,7 @@ class ScannerFailures(unittest.TestCase):
         "trivy": {"SchemaVersion": 2, "Results": []}, "zizmor": [],
     }
 
-    def scan(self, tool, rc, out, err="", history=True, ignored=False):
+    def scan(self, tool, rc, out, err="", history=True, ignored=False, verbose=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             if ignored:
@@ -38,7 +38,7 @@ class ScannerFailures(unittest.TestCase):
             output = io.StringIO()
             with patch.object(security.core, "have", side_effect=lambda name: name == tool), \
                     patch.object(security, "_run", return_value=(rc, out, err)), redirect_stdout(output):
-                status = security.scan(root, history=history)
+                status = security.scan(root, history=history, verbose=verbose)
             return status, output.getvalue()
 
     def assert_error(self, tool, rc, out, err=""):
@@ -138,6 +138,19 @@ class ScannerFailures(unittest.TestCase):
                 self.assertIn("demo", output)
                 partial = self.assert_error(tool, 124, json.dumps(report))
                 self.assertIn("demo", partial)
+
+    def test_a_long_list_starts_with_the_errors_and_says_how_many_it_leaves_out(self):
+        found = [{"extra": {"severity": "WARNING"}, "path": f"w{n}.py", "start": {"line": 1}, "check_id": "a.warn"}
+                 for n in range(65)] + [{"extra": {"severity": "ERROR"}, "path": "door.py", "start": {"line": 9},
+                                         "check_id": "a.injection"}]
+        for verbose, shown in ((True, 60), (False, 8)):
+            with self.subTest(verbose=verbose):
+                _, output = self.scan("semgrep", 1, json.dumps({"results": found, "errors": []}), verbose=verbose)
+                lines = output.splitlines()
+                first = next(i for i, ln in enumerate(lines) if "error/warning" in ln)
+                self.assertIn("ERROR  door.py:9", lines[first + 1])
+                self.assertEqual(sum(1 for ln in lines if ".py:" in ln), shown)
+                self.assertIn(f"and {66 - shown} more", output)
 
     def test_ignored_secrets_do_not_hide_scanner_failure(self):
         report = json.dumps([{"RuleID": "demo-rule", "File": "app.py", "StartLine": 7}])
@@ -413,6 +426,13 @@ class SecCommandTests(unittest.TestCase):
             with self.subTest(query=query):
                 rc, scanned, said = self.sec(query)
                 self.assertEqual((rc, scanned), (0, [self.folder]), said)
+
+    def test_a_plain_relative_folder_is_a_folder_and_not_a_project_name(self):
+        (self.folder / "lockers" / "api").mkdir(parents=True)
+        for query in ("lockers", "lockers/api"):
+            with self.subTest(query=query):
+                rc, scanned, said = self.sec(query)
+                self.assertEqual((rc, scanned), (0, [self.folder / query]), said)
 
     def test_a_project_that_is_not_on_this_mac_is_refused_with_the_command_to_get_it(self):
         rc, scanned, said = self.sec(".git")

@@ -116,8 +116,8 @@ def _version() -> str:
 def help_text(found: dict) -> str:
     looked = "\n".join("  - " + t["folder"] + " (" + t["source"] + "): " + t["result"] for t in found["tried"])
     steps = (["Update it: run `dev update` in a terminal."] if found.get("old") else
-             ["Install it: `gh repo clone " + REPO + " ~/Development/" + REPO + "`, then run `./install.sh` in that "
-              "folder (it runs `dev setup`). The repository is private: it needs your GitHub access."])
+             ["Install it: `git clone https://github.com/" + REPO + " ~/Development/" + REPO + "`, then run "
+              "`./install.sh` in that folder (it runs `dev setup`). The repository is public."])
     steps.append("If devkit is in another folder, choose it in Claude Desktop → Settings → Extensions → devkit → "
                  "devkit folder.")
     steps.append("Then turn the devkit extension off and on (or restart Claude Desktop), so it starts again.")

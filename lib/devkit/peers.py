@@ -10,7 +10,7 @@ next hook, the same way on both agents.
 Records, all under STATE/peers/ (`PEERS`) and all written with state.update (lock, re-read, atomic replace):
 
     box/<agent>-<sid>.json        {"v", "agent", "session", "inbox": [message], "sent": [stub], "rate": [ts],
-                                   "notified": ts}; at most LIST_MAX entries in each list, newest last
+                                   "notified": ts}; newest last in each list, and unread mail is never dropped
     box/<agent>-<sid>.new         exists only while unread mail waits: `take` costs one stat when nothing is new
     box/<agent>-<sid>.json.<time>.unreadable
                                   a box that was not a JSON object, set aside by the sweep
@@ -83,7 +83,6 @@ _PROJECT = r"[\w.-]+(?:/[\w.-]+)+"
 RESOURCE = re.compile(rf"^(release|handoff):{_PROJECT}$|^(push|branch):{_PROJECT}@[\w./-]+$"
                       r"|^custom:[a-z0-9-]{1,40}$")
 
-LIST_MAX = 200  # entries in a box's inbox and in its sent list
 KEEP_DAYS = 7  # told messages, and a box after its session ended
 ESCALATION_DAYS = 30
 HISTORY_MAX = 20

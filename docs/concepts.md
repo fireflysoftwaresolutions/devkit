@@ -12,9 +12,11 @@ knows about your work lives in git (your repositories and the private handoff re
 each Mac.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/architecture-dark.svg">
-  <img src="images/diagrams/architecture-light.svg" alt="How devkit fits together: the devkit repo installs rules, the devkit plugin, and hooks into Claude Code (CLI and Desktop) and Codex (CLI and the ChatGPT app); the agents work in your repositories and exchange context, session records, tasks, and lessons with the private handoff repo, which a sync after every delivery event and the scheduled launchd jobs keep current; repositories and the handoff repo are pushed to GitHub, and the dashboard and overview read the handoff repo." width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/architecture-containers-dark.svg">
+  <img src="images/diagrams/architecture-containers-light.svg" alt="Containers of devkit on one Mac: the agents call the hooks, the developer runs the dev command, and Claude Desktop's chat calls the MCP server; these, the plugin and rules, the launchd jobs, and the dashboard come from one pinned copy, which keeps this Mac's state in the state folder, shares work through the handoff repository, and reads its settings from the configuration." width="100%">
 </picture>
+
+[Architecture](architecture.md) goes further: how the code is grouped, what each part may never do, and why.
 
 | Part | What it does | Where it lives | More |
 | --- | --- | --- | --- |
@@ -386,7 +388,7 @@ Next always; Progress while a `dev progress` run is active; Crew and You only wh
 | **Check:** | A glyph, then the evidence: `✓` verified in this session, `⚠` partly verified or not verified, `✗` failed, `–` nothing to verify (a question or a plan) |
 | **Progress:** | Required while a `dev progress` run is active (running or blocked), copied as `dev progress step` or `dev progress note` prints it: `3 of 7 steps · now 4. the API · 24m active of ~40m · ETA ~15m–25m`. A final message without it, or with other step counts than the run's, is recorded, and the next prompt gives the line to use (see [Progress and communication › The Progress line](progress-and-communication.md#the-progress-line)) |
 | **Crew:** | Only when crew members worked in this turn or are working: each as `<Role> (<Name>)` with what it works on, `▸` working, `✓` done, `✗` failed or lost |
-| **You:** | Only what the developer alone can do: an action on their machine or account; in guided mode, each open decision that waits for them; in both modes, each decision that approves a step, because only their answer approves one. In auto mode, the default, the tech lead records the recommended option of every other decision |
+| **You:** | Only what the developer alone can do: an action on their machine or account; each open decision that waits for them: in guided mode, all; in auto mode, the default, those of taste and those that are theirs alone (class `show` and `mine`); in both, each that approves a step |
 | **Next:** | The next step, and who takes it |
 
 Each bullet is one plain sentence of about 100 characters at most, with no internal ids unless they help the reader
@@ -541,7 +543,7 @@ waits on it.
 | --- | --- |
 | Session start (both agents) | Records the session's starting commit, refreshes the project's generated blocks, restores managed settings in the background, injects the context, and queues a sync that pulls the claims of other machines |
 | First prompt of a session that missed session start | Registers the session and injects the same context |
-| A commit, push, merge, tag, PR, or release, by an agent or a `dev` command | A background `dev sync --offline` within about 15 seconds; events in that window share one run (see [Teams and machines › Near-real-time sync](teams.md#near-real-time-sync)) |
+| A commit, push, merge, tag, PR, or release, by an agent or a `dev` command | A background `dev sync --offline` within about 15 seconds, which pushes at most once per `sync.push_interval` (5 minutes); events in that window share one run (see [Teams and machines › Near-real-time sync](teams.md#near-real-time-sync)) |
 | Stop, at most every 2 minutes per session | The same sync: session line, renewal of this machine's locks, presence, map, commit, and push |
 | Session end | The same sync, then the session record is closed |
 | `dev task start`, `release`, `done` | The lock change is committed and pushed at once |
@@ -553,7 +555,7 @@ because another machine pushed first is rebased and tried once more.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/session-lifecycle-dark.svg">
-  <img src="images/diagrams/session-lifecycle-light.svg" alt="A session with devkit: at session start the hooks read the handoff note, tasks, locks, and the lessons that apply and give the agent its context; on each prompt they start the turn clock and add progress records when you ask for status; the pre-tool hook records each tool call, routes crew calls, and adds advice, and the call runs; after a commit, push, merge, tag, PR, or release the hooks sync the handoff repository within seconds, and after slow work they remind the agent to update you; every final message starts with the status block, which the Stop hook records with the session line and the lock renewal, and after a fix it asks once for a lesson; at session end devkit syncs and pushes the private handoff repo to GitHub." width="100%">
+  <img src="images/diagrams/session-lifecycle-light.svg" alt="A session with devkit: at session start the hooks read the handoff note, tasks, locks, and the lessons that apply and give the agent its context; on each prompt they start the turn clock and add progress records when you ask for status; the pre-tool hook records each tool call, routes crew calls, and adds advice, and the call runs; after a commit, push, merge, tag, PR, or release the hooks queue a sync of the handoff repository, and after slow work they remind the agent to update you; every final message starts with the status block, which the Stop hook records with the session line and the lock renewal, and after a fix it asks once for a lesson; at session end devkit syncs and pushes the private handoff repo to GitHub." width="100%">
 </picture>
 
 See also [Commands](commands.md), [Agent setup](agent-setup.md), [Security policy](../SECURITY.md), [Teams and machines](teams.md), and

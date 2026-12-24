@@ -1,5 +1,6 @@
 ---
 description: "Ship with one CI run: integrate locally, run CI locally, push once"
+disable-model-invocation: true
 ---
 
 Follow the devkit `delivery` skill for: $ARGUMENTS

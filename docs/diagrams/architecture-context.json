@@ -1,0 +1,130 @@
+{
+  "name": "architecture-context",
+  "kind": "c4",
+  "title": "devkit · system context",
+  "desc": "devkit and what surrounds it. The developer asks an agent for work and runs dev in a terminal. Claude Code, Codex, and Claude Desktop's chat call devkit through hooks, commands, and tools. devkit pushes branches, opens pull requests, and reads CI on the git hosts, and keeps the state of the work in the handoff repository, a private git repository that the other Macs share. A teammate reviews the pull requests on the git host.",
+  "nodes": [
+    {
+      "id": "claude",
+      "type": "external",
+      "label": "Claude Code",
+      "sub": "terminal, desktop, IDE",
+      "col": 0,
+      "row": 0
+    },
+    {
+      "id": "codex",
+      "type": "external",
+      "label": "Codex",
+      "sub": "CLI, IDE, ChatGPT app",
+      "col": 0,
+      "row": 1
+    },
+    {
+      "id": "chat",
+      "type": "external",
+      "label": "Claude Desktop chat",
+      "sub": "and Cowork",
+      "col": 0,
+      "row": 2
+    },
+    {
+      "id": "dev",
+      "type": "person",
+      "label": "Developer",
+      "col": 1,
+      "row": 0
+    },
+    {
+      "id": "devkit",
+      "type": "system",
+      "label": "devkit",
+      "sub": "on this Mac",
+      "col": 1,
+      "row": 1,
+      "emphasis": true
+    },
+    {
+      "id": "handoff",
+      "type": "database",
+      "label": "Handoff repository",
+      "tech": "private git",
+      "col": 1,
+      "row": 2
+    },
+    {
+      "id": "team",
+      "type": "person",
+      "label": "Teammate",
+      "col": 2,
+      "row": 0
+    },
+    {
+      "id": "git",
+      "type": "external",
+      "label": "Git hosts and CI",
+      "sub": "code, PRs, pipelines",
+      "col": 2,
+      "row": 1
+    },
+    {
+      "id": "macs",
+      "type": "external",
+      "label": "Other Macs",
+      "sub": "yours and the team's",
+      "col": 2,
+      "row": 2
+    }
+  ],
+  "groups": [
+    {
+      "id": "agents",
+      "title": "Agents",
+      "nodes": [
+        "claude",
+        "codex",
+        "chat"
+      ],
+      "dashed": true
+    }
+  ],
+  "edges": [
+    {
+      "from": "dev",
+      "to": "claude",
+      "label": "asks for work"
+    },
+    {
+      "from": "dev",
+      "to": "devkit",
+      "label": "runs dev"
+    },
+    {
+      "from": "agents",
+      "to": "devkit",
+      "label": "hooks, dev, tools"
+    },
+    {
+      "from": "devkit",
+      "to": "git",
+      "label": "push, PRs, CI"
+    },
+    {
+      "from": "devkit",
+      "to": "handoff",
+      "label": "reads and writes"
+    },
+    {
+      "from": "team",
+      "to": "git",
+      "label": "reviews PRs"
+    },
+    {
+      "from": "macs",
+      "to": "handoff",
+      "label": "sync",
+      "both": true
+    }
+  ],
+  "equal_widths": "all"
+}

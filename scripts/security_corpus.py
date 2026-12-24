@@ -5,7 +5,8 @@
 
 Run with the workflow's digest-pinned Semgrep image. Evidence must live outside
 the checkout. No rules are disabled: the gate evaluates the complete JSON report,
-including parse failures and fixpoint timeouts that need not affect its exit code.
+including parse failures and fixpoint timeouts that need not affect its exit code. A
+function where the analysis ran out of time is scanned again (`settle`).
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from devkit import pipelines, security  # noqa: E402
 RULES_CONFIG = "p/default"  # the registry pack the gate scans with, kept in the evidence as the rules that ran
 RULES_URL = "https://semgrep.dev/c/p/default"  # where the registry serves it (fetch_pack)
 ENGINE_VERSION = "1.182.0"
+RESCANS = 20  # how many scans may repeat what ran out of time (settle)
 ENGINE_IMAGE = "semgrep/semgrep:1.182.0@sha256:4a34048c04fef049f71665047f074cffb00cc3d89482f965a5cd151d589237af"
 NATIVE_SOURCE = "templates/macos/DevKit.m"
 NATIVE_WORKFLOW = ".github/workflows/ci.yml"
@@ -662,20 +664,99 @@ def scan_errors(report: dict, replacements=None) -> list:
         if syntax and path in replacements:
             continue
         errors.append(error)
-    errors.extend(report.get("time", {}).get("fixpoint_timeouts", []))
+    errors.extend(report.get("time", {}).get("fixpoint_timeouts") or [])
     errors.extend(report.get("time", {}).get("timeouts", []))
     errors.extend(report.get("skipped_rules", []))
     return errors
+
+
+LATE = re.compile(r"Fixpoint timeout while performing taint analysis(?: at \S+)? \[rules: (\d+), first: (\S+)\]")
+
+
+def whole(report: dict) -> bool:
+    """A report of the pinned engine with every part the verdict reads, its list of timeouts included, for at least one
+    file."""
+    return (all(key in report for key in ("results", "errors", "paths")) and bool(report["paths"].get("scanned"))
+            and isinstance(report.get("time", {}).get("fixpoint_timeouts"), list)
+            and report.get("version") == ENGINE_VERSION)
+
+
+def explained(report: dict, returncode: int) -> bool:
+    """--error maps findings to 1; any other nonzero exit, or a 1 without a finding, has no explanation."""
+    return returncode == 0 or (returncode == 1 and bool(report.get("results")))
+
+
+def late_places(report: dict) -> dict:
+    """Where the taint analysis ran out of its fixed time -> {(path, line, column): (the rules named there, whether
+    more rules ran out)}: the engine counts the rules and names the first. Any other record has None as its place: one
+    that names no place or no rule (the engine's own passes, before the rules), or an analysis that reads several
+    functions together. Nothing can show that another scan finished what it stands for."""
+    places = {}
+    for record in report.get("time", {}).get("fixpoint_timeouts") or []:
+        location = record.get("location") or {}
+        start = location.get("start") or {}
+        place = (location.get("path", "").removeprefix("./"), start.get("line"), start.get("col"))
+        named = LATE.fullmatch(record.get("message", ""))
+        if not named or not all(place):
+            place, rule, more = None, None, True
+        else:
+            rule, more = named.group(2), named.group(1) != "1"
+        rules, before = places.get(place, (frozenset(), False))
+        places[place] = (rules | {rule}, more or before)
+    return places
+
+
+def settle(report: dict, rescan, taint) -> dict:
+    """Scan again where the analysis ran out of time, and keep as errors only the places no scan finished.
+
+    Semgrep gives each function a fixed time it offers no way to change, so on a busy machine a scan stops in other
+    functions each time. The rules it runs here read one file at a time, so a function that one scan finished for a
+    rule is analyzed for it, whatever the other scans did. Each round repeats the rules known to have run out, on their
+    files. Where more ran out than the engine names, a round runs the other taint rules (`taint`: every taint rule of
+    the pack), which finishes them or names the next one. `rescan(files, rules, number)` -> (report, return code). A
+    rescan finishes nothing when it falls short of what a first scan must show: a whole report, an exit code its
+    findings explain, no other error, and every file it was given read. Its findings are added to the report's.
+    -> the report to judge."""
+    late, results = late_places(report), list(report.get("results", []))
+    if not late or None in late:
+        return report
+    for number in range(1, RESCANS + 1):
+        group = [place for place, (_, more) in late.items() if not more]
+        if group:
+            run = sorted(frozenset().union(*(late[place][0] for place in group)))
+        else:
+            group = [min(late)]
+            run = sorted(set(taint) - late[group[0]][0])
+            if not run:  # the engine counts a rule the pack does not show
+                break
+        files = sorted({path for path, _, _ in group})
+        again, returncode = rescan(files, run, number)
+        results += [r for r in again.get("results", []) if r not in results]
+        now = late_places(again)
+        if (not whole(again) or not explained(again, returncode) or None in now
+                or any(not named <= set(run) for named, _ in now.values())
+                or len(scan_errors(again)) != len(again["time"]["fixpoint_timeouts"])
+                or not {p.removeprefix("./") for p in again["paths"]["scanned"]} >= set(files)):
+            continue
+        for place in group:
+            rules, more = late[place]
+            named, several = now.get(place, (frozenset(), False))
+            if more:  # the round ran every rule not named yet
+                late[place] = (rules | named, several)
+            elif not several:
+                late[place] = (rules & named, False)
+        late = {place: (rules, more) for place, (rules, more) in late.items() if rules}
+        if not late:
+            break
+    left = [record for record in report["time"]["fixpoint_timeouts"]
+            if late_places({"time": {"fixpoint_timeouts": [record]}}).keys() & late.keys()]
+    return dict(report, results=results, time=dict(report["time"], fixpoint_timeouts=left))
 
 
 def finding_disposition(finding: dict, qualified: Path):
     """A reviewed rule/path alone grants nothing: context and exact span must match (security.disposition, the rule
     `dev sec scan` applies to the same dispositions)."""
     return security.disposition(finding, qualified, REVIEWED_DISPOSITIONS)
-
-
-def reviewed_finding(finding: dict, qualified: Path) -> bool:
-    return finding_disposition(finding, qualified) is not None
 
 
 def evaluate(report: dict, returncode: int, qualified: Path) -> dict:
@@ -688,25 +769,28 @@ def evaluate(report: dict, returncode: int, qualified: Path) -> dict:
             dispositions.append(disposition)
         else:
             findings.append(finding)
-    complete = all(key in report for key in ("results", "errors", "paths")) and bool(
-        report.get("paths", {}).get("scanned")) and report.get("version") == ENGINE_VERSION
-    exit_consistent = returncode == 0 or (returncode == 1 and bool(reviewed or findings))
+    complete, exit_consistent = whole(report), explained(report, returncode)
     return {"passed": complete and exit_consistent and not errors and not findings,
             "complete": complete and exit_consistent and not errors,
             "exit_consistent": exit_consistent, "errors": errors, "findings": findings,
             "reviewed_findings": reviewed, "dispositions": dispositions}
 
 
+def judge(report: dict, returncode: int, qualified: Path, rescan, taint) -> dict:
+    """The verdict on the qualified scan once its timeouts are settled. What a rescan finds never explains the exit
+    code of the first scan."""
+    if not (whole(report) and explained(report, returncode)):
+        return evaluate(report, returncode, qualified)
+    return evaluate(settle(report, rescan, taint), returncode, qualified)
+
+
 def evaluate_raw(report: dict, returncode: int, replacements: dict) -> dict:
     errors = scan_errors(report, replacements)
     expected = [error for error in report.get("errors", []) if error not in errors]
-    # --error maps findings to 1. A syntax failure (2/3) needs a matching
-    # diagnostic for a mapped input; an unexplained nonzero exit never passes.
-    exit_consistent = (returncode == 0 or (returncode == 1 and bool(report.get("results")))
-                       or (returncode in (2, 3) and any(error.get("code") == returncode for error in expected)))
-    complete = all(key in report for key in ("results", "errors", "paths")) and bool(
-        report.get("paths", {}).get("scanned")) and report.get("version") == ENGINE_VERSION
-    return {"passed": complete and exit_consistent and not errors, "exit_consistent": exit_consistent,
+    # A syntax failure (2/3) needs a matching diagnostic for a mapped input; an unexplained nonzero exit never passes.
+    exit_consistent = explained(report, returncode) or (
+        returncode in (2, 3) and any(error.get("code") == returncode for error in expected))
+    return {"passed": whole(report) and exit_consistent and not errors, "exit_consistent": exit_consistent,
             "unexpected_errors": errors,
             "expected_errors": [dict(error, replacements=replacements[error["path"].removeprefix("./")])
                                 for error in expected]}
@@ -729,21 +813,50 @@ def retain_rules(output: Path, replay: Path = None) -> dict:
     earlier run (`replay`, --rules), so a replay scans with the same definitions. A pack with no rule fails closed.
     -> the manifest's rules record: where they came from, their sha256 and rule ids."""
     data = replay.read_bytes() if replay else fetch_pack()
-    ids = sorted({m.decode() for m in re.findall(rb"(?m)^- id: *(\S+)", data)})
-    if not ids:
-        raise ValueError("the rule pack holds no rules")
     target = output / "rules.yml"
     target.write_bytes(data)
+    ids = sorted({rule for rule, _ in rule_blocks(output)[1]})
+    if not ids:
+        raise ValueError("the rule pack holds no rules")
     return {"config": RULES_CONFIG, "source": f"replay of {replay}" if replay else RULES_URL, "file": target.name,
             "sha256": sha256(target), "rule_ids": ids}
 
 
-def scan(tree: Path, output: Path, name: str) -> tuple:
+def rule_blocks(output: Path) -> tuple:
+    """The kept pack as text -> (what comes before the rules, [(rule id, its text)]). The keys of a rule come in any
+    order; a rule without exactly one id is an error, since a rescan could leave it out unseen."""
+    head, *blocks = re.split(r"(?m)^(?=- )", (output / "rules.yml").read_text(encoding="utf-8"))
+    rules = []
+    for block in blocks:
+        ids = re.findall(r"(?m)^(?:- |  )id: *(\S+)", block)
+        if len(ids) != 1:
+            raise ValueError("a rule of the pack has no id of its own")
+        rules.append((ids[0], block))
+    return head, rules
+
+
+def taint_rules(output: Path) -> list:
+    """The ids of the kept pack's taint rules, the only ones whose analysis can run out of its fixed time (settle)."""
+    taint = re.compile(r"""(?m)^(?:- |  )["']?(?:mode["']?: *["']?taint|taint["']?:)""")
+    return [rule for rule, text in rule_blocks(output)[1] if taint.search(text)]
+
+
+def only_rules(output: Path, rules, name: str) -> Path:
+    """The kept pack cut to some rules, as the evidence file `name`."""
+    head, kept = rule_blocks(output)
+    if not {rule for rule, _ in kept} >= set(rules):
+        raise ValueError("a rule that ran out of time is not in the kept rule pack")
+    target = output / name
+    target.write_text(head + "".join(block for rule, block in kept if rule in rules), encoding="utf-8")
+    return target
+
+
+def scan(tree: Path, output: Path, name: str, targets=(".",), rules="rules.yml") -> tuple:
     # `dev sec scan` and this gate share one Semgrep command (security.semgrep_command): serial, with no per-rule
     # wall-clock timeout, and package rules left out only where no file imports their packages. Both scans run the
     # rules retain_rules kept in the evidence.
-    command = security.semgrep_command(tree, config=str(output / "rules.yml")) + [
-        "--error", "--max-target-bytes", "0", "--no-git-ignore", "."]
+    command = security.semgrep_command(tree, config=str(output / rules)) + [
+        "--error", "--max-target-bytes", "0", "--no-git-ignore", *targets]
     with (output / f"{name}.json").open("w") as stdout, (output / f"{name}.log").open("w") as stderr:
         result = subprocess.run(command, cwd=tree, stdout=stdout, stderr=stderr, timeout=2700)
     report = json.loads((output / f"{name}.json").read_text(encoding="utf-8"))
@@ -785,12 +898,22 @@ def main(argv=None) -> int:
         manifest["raw_scan"] = dict(raw_run, **raw_verdict)
         write_json(output / "manifest.json", manifest)
         report, run = scan(output / "qualified", output, "qualified")
-        verdict = evaluate(report, run["returncode"], output / "qualified")
+        rescans = []
+
+        def rescan(files, rules, number):
+            if any(name.startswith("-") for name in files):
+                raise ValueError("a source name reads as a scanner option")
+            pack = only_rules(output, rules, f"rescan-{number}.yml")
+            again, record = scan(output / "qualified", output, f"rescan-{number}", files, pack.name)
+            rescans.append(dict(record, files=files, rules=rules, rules_sha256=sha256(pack)))
+            return again, record["returncode"]
+
+        verdict = judge(report, run["returncode"], output / "qualified", rescan, taint_rules(output))
         missing = coverage_gaps(manifest, report)
         changed = [name for name, digest in manifest["sources"].items()
                    if not (ROOT / name).is_file() or sha256(ROOT / name) != digest]
         added = sorted(set(source_files(ROOT)) - manifest["sources"].keys())
-        manifest["qualified_scan"] = dict(run, **verdict, unscanned_sources_or_artifacts=missing,
+        manifest["qualified_scan"] = dict(run, **verdict, rescans=rescans, unscanned_sources_or_artifacts=missing,
                                          changed_sources=changed, added_sources=added)
         manifest["passed"] = bool(verdict["passed"] and raw_verdict["passed"] and not missing
                                   and not changed and not added)

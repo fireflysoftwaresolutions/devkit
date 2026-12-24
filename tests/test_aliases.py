@@ -114,9 +114,6 @@ class LocalTests(Sandbox):
         self.assertIn("No projects on this Mac yet.", out)
         self.assertIn("dev clone <name>", out)
 
-    def test_du_measures_only_projects_on_this_mac(self):
-        self.assertEqual([r[0] for r in cli._du_rows(self.mac())], ["devkit", "kit-consulting"])
-
     def test_status_outside_a_project_lists_this_mac_only(self):
         lines = cli.render_home(cli.home_view(self.mac(), runs=[], name="Andrés"), cols=80)
         text = "\n".join(lines)

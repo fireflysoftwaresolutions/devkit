@@ -18,6 +18,7 @@ devkit records what got installed), `url` (a remote MCP server: nothing local to
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -27,7 +28,7 @@ import time
 import unicodedata
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from . import core
 
@@ -118,9 +119,6 @@ def retired_ids(t: dict) -> set:
     return {_team_ref(agent, r) for agent in AGENTS for r in ((t.get(agent) or {}).get("retired") or [])}
 
 
-# a local MCP server runs through npx or uvx, and the pin binds the package they run: the first word after the
-# runner's options (uvx: or its --from). Only options that cannot add or swap a package come before it.
-MCP_RUNNERS = core.configschema.MCP_RUNNERS
 CODE_ENV = core.configschema.CODE_ENV
 
 
@@ -156,7 +154,8 @@ def _skill(agent, name, src, rel, layer) -> Ext:
                pin=src["ref"], pin_kind="sha", license=str(src.get("license") or ""),
                why=str(src.get("why") or src.get("_why") or ""), layer=layer, required=bool(src.get("required")),
                enabled=True, group=str(src.get("group") or ""), upstream=src["repo"],
-               spec={"repo": src["repo"], "ref": src["ref"], "path": rel})
+               spec={"repo": src["repo"], "ref": src["ref"], "path": rel,
+                     "paths": list((src.get("skills") or {name: rel}).values())})  # every skill its pin moves
 
 
 def _user_items(item) -> list:
@@ -542,6 +541,103 @@ def _args_version(args) -> str:
     return ""
 
 
+def synced_plugins(h: Homes) -> dict:
+    """The plugins Claude Code synced from the signed-in claude.ai account, by catalog id (`<name>@synced`): they load
+    in every terminal session beside the installed ones, with their hooks and servers, and have no install record.
+    Claude Code keeps one folder per account; its manifest.json lists what is on, each by its folder (`<name>`, or
+    `<name>~g<generation>` after an update), and the plugin's own manifest has the name and version Claude Code
+    shows. That record is not documented, so anything unexpected in it lists nothing."""
+    account = (_read_json(h.claude_json) or {}).get("oauthAccount")
+    ids = [account.get(k) for k in ("organizationUuid", "accountUuid")] if isinstance(account, dict) else []
+    if not ids or not all(isinstance(i, str) and SYNCED_PART.match(i) for i in ids):
+        return {}
+    base = h.claude / "plugins" / "synced" / "_".join(ids)
+    doc = _read_json(base / "manifest.json")
+    entries = doc.get("plugins") if isinstance(doc, dict) else None
+    settings = _read_json(h.claude / "settings.json")
+    on = settings.get("enabledPlugins") if isinstance(settings, dict) else None
+    on = on if isinstance(on, dict) else {}
+    out = {}
+    for e in entries if isinstance(entries, list) else []:
+        folder = e.get("name") if isinstance(e, dict) else None
+        if not isinstance(folder, str) or not SYNCED_PART.match(folder):
+            continue
+        updated = base / f"{folder}~g{e.get('generation')}"
+        path = updated if updated.is_dir() else base / folder
+        meta = _read_json(path / ".claude-plugin" / "plugin.json")
+        name = meta.get("name") if isinstance(meta, dict) else None
+        if isinstance(name, str) and SYNCED_PART.match(name):
+            out[plugin_id("claude", f"{name}@synced")] = {
+                "installed": True, "synced": True, "version": str(meta.get("version") or ""), "sha": "",
+                "path": str(path), "enabled": on.get(f"{name}@synced")}
+    return out
+
+
+def official_market(h: Homes) -> str:
+    """The folder of Claude Code's own copy of its official marketplace, or "" when Claude Code does not update that
+    marketplace's plugins itself: another repository has the name, or auto-update is off for it or for all."""
+    known = _read_json(h.claude / "plugins" / "known_marketplaces.json")
+    entry = known.get(OFFICIAL_MARKET) if isinstance(known, dict) else None
+    source = entry.get("source") if isinstance(entry, dict) else None
+    if not isinstance(source, dict) or source.get("repo") != f"anthropics/{OFFICIAL_MARKET}":
+        return ""
+    settings = _read_json(h.claude / "settings.json")
+    settings = settings if isinstance(settings, dict) else {}
+    env = settings.get("env") if isinstance(settings.get("env"), dict) else {}
+    if any(str(env.get(k) or "0") != "0" for k in AUTOUPDATE_OFF) and not env.get("FORCE_AUTOUPDATE_PLUGINS"):
+        return ""
+    declared = settings.get("extraKnownMarketplaces")
+    declared = declared.get(OFFICIAL_MARKET) if isinstance(declared, dict) else None
+    auto = next((d["autoUpdate"] for d in (declared, entry) if isinstance(d, dict) and "autoUpdate" in d), True)
+    return str(h.claude / "plugins" / "marketplaces" / OFFICIAL_MARKET) if auto else ""
+
+
+def _official_update(name: str, o: dict) -> bool:
+    """Whether Claude Code's copy of its official marketplace has what is installed: the same files in the plugin's
+    folder there, or, for a plugin kept in a repository of its own, the installed commit in the catalog."""
+    if not o.get("market"):
+        return False
+    market = Path(o["market"])
+    doc = _read_json(market / ".claude-plugin" / "marketplace.json")
+    plugins = doc.get("plugins") if isinstance(doc, dict) else None
+    entry = next((e for e in plugins if isinstance(e, dict) and e.get("name") == name), {}) \
+        if isinstance(plugins, list) else {}
+    source = entry.get("source")
+    if isinstance(source, dict):
+        return bool(o.get("sha")) and source.get("sha") == o["sha"]
+    if not isinstance(source, str) or not source.startswith("./") or ".." in source.split("/"):
+        return False
+    theirs = market / source
+    return theirs.is_dir() and content_digest(theirs) == content_digest(o["path"])
+
+
+def _skill_names_in(folder: str) -> set:
+    try:
+        return {p.parent.name for p in Path(folder).glob("skills/*/SKILL.md")} if folder else set()
+    except OSError:
+        return set()
+
+
+def twin_plugins(observed: dict) -> list:
+    """[(copy, original, shared skills)]: two Claude Code plugins that are on and share two skills or more, at least
+    half of the smaller one's. Each skill then loads twice, under two names. A synced plugin is the copy, since the
+    account still gives it to chat and Cowork when it is off here."""
+    on = {}
+    for rid, o in observed.items():
+        if rid.startswith("plugin:claude:") and o.get("installed") and o.get("enabled") is not False:
+            names = _skill_names_in(o.get("path") or "")
+            if names:
+                on[rid.split(":", 2)[2]] = names
+    out = []
+    ids = sorted(on, key=lambda i: (not i.endswith("@synced"), i))
+    for n, a in enumerate(ids):
+        for b in ids[n + 1:]:
+            shared = len(on[a] & on[b])
+            if shared >= 2 and 2 * shared >= min(len(on[a]), len(on[b])):
+                out.append((a, b, shared))
+    return out
+
+
 def observe(h: Homes = None) -> dict:
     """What is installed now, by catalog id: {"installed", "version", "sha", "enabled", "ref", "path"}; a skill folder
     devkit did not put in an agent's skills folder has "unmanaged", and a managed skill whose folder is not devkit's
@@ -552,6 +648,7 @@ def observe(h: Homes = None) -> dict:
     out = {}
     inst = (_read_json(h.claude / "plugins" / "installed_plugins.json") or {}).get("plugins") or {}
     enabled = (_read_json(h.claude / "settings.json") or {}).get("enabledPlugins") or {}
+    official = official_market(h)
     for pid, entries in inst.items():
         rows = [e for e in (entries if isinstance(entries, list) else []) if isinstance(e, dict)]
         e = next((x for x in rows if x.get("scope") == "user"), rows[0] if rows else None)
@@ -562,6 +659,9 @@ def observe(h: Homes = None) -> dict:
             out[plugin_id("claude", pid)] = {"installed": True, "version": version,
                                              "sha": str(e.get("gitCommitSha") or ""), "path": path,
                                              "enabled": enabled.get(pid) if pid in enabled else None}
+            if official and market == OFFICIAL_MARKET:
+                out[plugin_id("claude", pid)]["market"] = official
+    out.update(synced_plugins(h))
     for name, spec in ((_read_json(h.claude_json) or {}).get("mcpServers") or {}).items():
         spec = spec if isinstance(spec, dict) else {}
         out[f"mcp:claude:{name}"] = {"installed": True, "version": _args_version(spec.get("args")),
@@ -628,6 +728,7 @@ def observe(h: Homes = None) -> dict:
                 o = {"installed": linked, "ref": ref, "repo": repo}
                 if linked and os.path.realpath(home / d.name) != os.path.realpath(d):
                     o["foreign"] = True  # the agent loads another folder under devkit's skill name
+                    o["path"] = os.path.realpath(home / d.name)
                 out[f"skill:{agent}:{d.name}"] = o
     share = os.path.realpath(h.skills_share) + os.sep
     for agent, home in skill_homes:  # skill folders devkit did not put there
@@ -682,6 +783,26 @@ def content_digest(path) -> str:
     return "sha256:" + h.hexdigest()
 
 
+def _folder_stamp(path) -> str:
+    """A cheap mark of a folder's state: each file's path, size, dates and inode, nothing read. The change date (ctime)
+    is the system's own, so an edit that puts back the size and the modification date still changes the mark."""
+    root, h = Path(path), hashlib.sha256()
+    for dp, dns, fns in os.walk(root):
+        dns[:] = sorted(d for d in dns if d not in RUNTIME_FILES)
+        for name in sorted(fns) + dns:
+            if name in RUNTIME_FILES:
+                continue
+            p = Path(dp, name)
+            try:
+                s = p.lstat()
+                mark = "dir" if name in dns and not p.is_symlink() else \
+                    f"{s.st_mode} {s.st_size} {s.st_mtime_ns} {s.st_ctime_ns} {s.st_ino}"
+            except OSError as e:
+                mark = type(e).__name__
+            h.update(f"{p.relative_to(root).as_posix()} {mark}\n".encode())
+    return h.hexdigest()
+
+
 def read_lock(path: Path = None) -> dict:
     doc = _read_json(path or lock_file())
     return doc if isinstance(doc, dict) else {}
@@ -705,6 +826,9 @@ def _row(e: Ext, layer: str = None) -> dict:
 # each the first time. The record holds a version and file digest, or a server's raw text, so a later change is drift.
 # A server written in a form the reader does not read is never the app's. Claude Code ships none.
 BUNDLED, RUNTIME = "openai-bundled", "openai-primary-runtime"
+OFFICIAL_MARKET = "claude-plugins-official"  # Anthropic's: Claude Code updates its plugins itself by default
+AUTOUPDATE_OFF = ("DISABLE_UPDATES", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
+SYNCED_PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")  # an account id or a plugin name: one folder name
 CONFIG_ROW = "mcp:codex:(config.toml)"  # what no server owns in config.toml's mcp_servers region
 # programs that run whatever code their arguments, input or environment name: never the app's own server
 APP_INTERPRETERS = re.compile(r"^(?:node(?:js)?[\d.]*|bun|deno|python[\d.]*w?|ruby|perl[\d.]*|php|lua|osascript|env|"
@@ -831,7 +955,7 @@ def status(cat: list, observed: dict, lock: dict = None, project: dict = None, r
             drift.append({"kind": "changed", "detail": UNREAD_DETAIL.format(where=o["unread"])})
         if installed and e.pin_kind == "observed" and lk:
             if (lk.get("version"), lk.get("sha") or r["sha"]) != (r["version"], r["sha"]):
-                drift.append(_kept_current(lk, o) if o.get("remote") else
+                drift.append(_kept_current(lk, o) if o.get("remote") or _official_update(e.name, o) else
                              {"kind": "changed", "detail": f"{_vs(lk)} → {_vs(r)} outside devkit",
                               "from": _vs(lk), "to": _vs(r)})
             elif lk.get("digest") and "path" in o and content_digest(o["path"]) != lk["digest"]:
@@ -872,6 +996,12 @@ def status(cat: list, observed: dict, lock: dict = None, project: dict = None, r
         kind, agent, name = rid.split(":", 2)
         if kind not in OUTSIDE_DETAIL or (kind == "skill" and not o.get("unmanaged")):
             continue  # a managed skill of a group this Mac does not install: the skills step's business
+        if o.get("synced"):  # turned on for the person's own claude.ai account: shown, never asked about
+            rows.append(_extra_row(rid, "account", "synced from your claude.ai account; turn it off there, or here "
+                                                   f"with claude plugin disable {name}", "synced", o,
+                                   o.get("enabled") is not False, []))
+            listed.add(rid)
+            continue
         app, lk = (o.get("app") if agent == "codex" else ""), lock.get(rid)
         if app == "account":  # Codex's own answer: installed by default for the account, at this very version
             rows.append(_extra_row(rid, "agent", "installed by default for the ChatGPT account", STATE_WORD[kind], o,
@@ -901,10 +1031,14 @@ def _vs(d: dict) -> str:
 
 
 def _kept_current(lk: dict, o: dict) -> dict:
-    """The drift of a remote catalog plugin Codex updated itself, at the version Codex's own answer names: a change
-    to review before accepting it (dev ext update --apply), not a fault. Unchecked when Codex's newest answer could
-    not reach the remote catalog."""
+    """The drift of a plugin its agent updated itself: a remote catalog plugin of Codex, at the version Codex's own
+    answer names, or one of Claude Code's official marketplace (_official_update). A change to review before
+    accepting it (dev ext update --apply), not a fault. A Codex one is unchecked when Codex's newest answer could not
+    reach the remote catalog."""
     remote = o.get("remote") or {}
+    if not remote and o.get("market"):
+        return {"kind": "kept-current", "detail": f"{_vs(lk)} → {_vs(o)}, kept current by Claude Code; review before "
+                                                  f"accepting", "from": _vs(lk), "to": _vs(o)}
     how = KEPT_CURRENT + "; review before accepting" if remote.get("current") else f"not checked: {UNREACHABLE}"
     m = re.match(r"(\d+)\.(\d+)", str(remote.get("codex") or ""))
     if m and (int(m.group(1)), int(m.group(2))) < CODEX_SIGNED_REMOTE:
@@ -1370,10 +1504,73 @@ def report_drift(rows: list, audit=None, seen: Path = None) -> list:
     return new
 
 
-def current_rows(cwd: str = None, h: Homes = None) -> list:
+def _remembered_digests(paths: list) -> dict:
+    """{path: content_digest} of drifted folders, for the session start alone: a folder whose stamp (_folder_stamp) is
+    the last one's keeps its last digest, so an unchanged one is not read again. No trust check uses these."""
+    from . import state
+    f = drift_seen_file().with_name("ext-digests.json")
+    last = _read_json(f)
+    last = last if isinstance(last, dict) else {}
+    out, now = {}, {}
+    for p in paths:
+        stamp, was = _folder_stamp(p), last.get(p)
+        known = isinstance(was, list) and len(was) == 2 and was[0] == stamp
+        out[p] = was[1] if known else content_digest(p)
+        now[p] = [stamp, out[p]]
+    if any(last.get(p) != v for p, v in now.items()):
+        try:  # the folders of this start last, so the oldest go first when the list is long
+            state.update(f, lambda doc: dict(list({**{k: v for k, v in doc.items() if k not in now},
+                                                   **now}.items())[-TOLD_MAX:]))
+        except (state.StateBusy, OSError):
+            pass  # read again next time
+    return out
+
+
+TOLD_MAX = 500  # told changes and folder digests kept: rows a session cannot see stay, so the lists need an end
+
+
+def _untold(rows: list, observed: dict) -> set:
+    """The drifts, as (id, detail), that no session on this Mac told in full yet; they count as told from now on. A
+    drift is another one when what is installed differs at all: its version, commit, command, or any file. How devkit
+    words it does not count. A told drift is forgotten only when its row is read without it, accepted or changed
+    again: a session that does not see the row (another project's, an agent turned off, a record it cannot read)
+    says nothing about it. When the list cannot be written, every drift is untold: rather twice than never."""
+    from . import state
+    current = {}
+    digests = _remembered_digests([observed[r["id"]]["path"] for r in rows if (observed.get(r["id"]) or {}).get("path")
+                                   and any(d["kind"] in REPORTED for d in r.get("drift") or [])])
+    read = {r["id"] for r in rows if r.get("state") != "missing"}
+    for r in rows:
+        drifts = [d for d in r.get("drift") or [] if d["kind"] in REPORTED]
+        o = observed.get(r["id"]) or {}
+        mark = json.dumps([o.get(k) for k in ("version", "sha", "ref", "repo", "url", "command", "spec")]
+                          + [digests.get(o.get("path"), "")])
+        for d in drifts:
+            what = f"{d['from']} → {d['to']}" if d.get("to") else f"{d['kind']}: {d['detail']}"
+            key = hashlib.sha256(f"{what}|{mark}".encode()).hexdigest()[:16]
+            current[f"{r['id']}|{key}"] = (r["id"], d["detail"])
+    new = set()
+
+    def upd(doc):
+        for k in [k for k in doc if k not in current and k.rpartition("|")[0] in read]:
+            doc.pop(k)
+        for k in sorted((k for k in doc if k not in current), key=lambda k: doc[k])[:max(0, len(doc) - TOLD_MAX)]:
+            doc.pop(k)
+        for k, told in current.items():
+            if k not in doc:
+                doc[k] = int(time.time())
+                new.add(told)
+    try:
+        state.update(drift_seen_file().with_name("ext-told.json"), upd, indent=1)
+    except (state.StateBusy, OSError):
+        return set(current.values())
+    return new
+
+
+def current_rows(cwd: str = None, h: Homes = None, observed: dict = None) -> list:
     t = team()
-    return status(profile_catalog(t, user_layer(), skill_groups()), observe(h), read_lock(), project_plugins(cwd),
-                  retired_ids(t), managed_plugins())
+    return status(profile_catalog(t, user_layer(), skill_groups()), observe(h) if observed is None else observed,
+                  read_lock(), project_plugins(cwd), retired_ids(t), managed_plugins())
 
 
 def _selected_agent_rows(rows: list) -> list:
@@ -1392,15 +1589,26 @@ def drift_text(rows: list, limit: int = 4) -> str:
 
 def session_line(cwd: str = None, h: Homes = None):
     """The session start's line about extensions that changed outside devkit, or None. Files only: no process, no
-    network. Writes each new drift's `ext.drift` record."""
+    network. Writes each new drift's `ext.drift` record. Each change is told in full once on this Mac, all of them,
+    and then only counted, with the command that lists them: nothing is accepted by being told. A required extension
+    that is off is told in full every time."""
+    observed = observe(h)
     try:
-        rows = _selected_agent_rows(current_rows(cwd, h))
+        rows = _selected_agent_rows(current_rows(cwd, h, observed))
     except ExtError as e:
         return f"devkit · the extension catalog is invalid: {e}. The developer fixes ~/.config/devkit/config.json (ext)."
     report_drift(rows)
-    text = drift_text(rows)
+    untold = _untold(rows, observed)
+    full = [{**r, "drift": [d for d in r["drift"] if d["kind"] == "required-off" or (r["id"], d["detail"]) in untold]}
+            for r in rows]
+    text = drift_text(full, limit=len(rows) * len(REPORTED))
+    before = sum(1 for r, f in zip(rows, full) if drift_text([r]) and not drift_text([f]))
+    many = f"{before} extension{'' if before == 1 else 's'}"
     if not text:
-        return None
+        return (f"devkit · {many} still differ{'s' if before == 1 else ''} from what you accepted, as an earlier session "
+                f"said: `dev ext ls` lists {'it' if before == 1 else 'them'}.") if before else None
+    if before:
+        text += f"; {many} told in an earlier session"
     return (f"devkit · extensions changed outside devkit: {text}. Review with `dev ext ls` and "
             f"`dev ext outdated <name>`, then accept with `dev install` or `dev ext update <name> --apply`. Trust "
             f"and integrity checks still apply.")
@@ -1460,6 +1668,13 @@ def doctor_checks(cwd: str = None) -> list:
                                                            "update <name> --apply"))
             continue
         out.append((g, name, not items, "; ".join(x for x in (names(items), names(kept)) if x) or "none", fix))
+    if (core.CFG.get("agents") or {}).get("claude", True):
+        from .setup import DOCTOR_WARN
+        twins = twin_plugins(observe())
+        out.append((g, "plugin skills load once", DOCTOR_WARN if twins else True,
+                    "; ".join(f"{a} repeats {n} skills of {b}" for a, b, n in twins[:4]) or "no plugin repeats another",
+                    "; ".join(f"claude plugin disable {a}" + (" (chat and Cowork keep it)" if a.endswith("@synced")
+                                                              else "") for a, _, _ in twins[:4])))
     return out
 
 
@@ -1707,6 +1922,10 @@ class UpstreamError(RuntimeError):
     """An upstream that could not be checked; the message is the reason."""
 
 
+class NotThere(UpstreamError):
+    """GitHub answered 404: what was asked for is not there, unlike an answer that could not be had."""
+
+
 class Withdrawn(UpstreamError):
     """The catalog no longer has the plugin: nothing to update to; the message says how to take it out."""
 
@@ -1744,7 +1963,8 @@ class Upstream:
         except Exception as e:  # a missing tool, a timeout the runner raises
             raise UpstreamError(f"{argv[0]}: {e}") from None
         if rc != 0:
-            raise UpstreamError(f"{' '.join(argv[:3])}: {(err or out or f'exit {rc}').strip().splitlines()[-1][:160]}")
+            why = (err or out or f"exit {rc}").strip().splitlines()[-1][:160]
+            raise (NotThere if "(HTTP 404)" in why else UpstreamError)(f"{' '.join(argv[:3])}: {why}")
         try:
             return json.loads(out)
         except ValueError:
@@ -1832,9 +2052,86 @@ class Upstream:
             out["files"] = len(out["paths"])
             out["link"] = str(c.get("html_url") or f"https://github.com/{e.source}/compare/{old[:12]}...{new[:12]}")
             if full:
-                lic = self._json(["gh", "api", f"repos/{e.source}/license"])
-                out["license"] = str(((lic.get("license") or {}).get("spdx_id")) or "")
+                try:
+                    lic = self._json(["gh", "api", f"repos/{e.source}/license"])
+                    out["license"] = str(((lic.get("license") or {}).get("spdx_id")) or "")
+                except NotThere:  # GitHub reads the root only; a skill can say its license in its own folder
+                    if e.kind != "skill":
+                        raise
+                    out["license"] = self._skills_license(e, new)
         return out
+
+    def _skills_license(self, e: Ext, ref: str) -> str:
+        """The license the skills of `e`'s source state in their own folders at `ref`, for a repository with none at
+        its root: the one devkit's configuration records for the source, stated by every skill the pin moves. Raises
+        UpstreamError, naming where it looked, when one states none, another, or one devkit cannot read as a known
+        license."""
+        want = _base_license(e.license)
+        for path in e.spec.get("paths") or [e.spec["path"]]:
+            path = str(path).strip("/")
+            found = self._folder_licenses(e.source, path, ref)
+            if not found:
+                raise UpstreamError(f"no license found for {e.source} at {ref[:12]}: looked at the repository's root, "
+                                    f"the front matter of {path}/SKILL.md and a license file in {path}")
+            other = [f"{where} says {said}" for where, said in found if said.lower() != want.lower()]
+            if other:
+                raise UpstreamError(f"{e.source} has no license at its root, and {'; '.join(other)}: devkit records "
+                                    f"{want or 'none'} for it in skills.json")
+        return want
+
+    def _folder_licenses(self, repo: str, path: str, ref: str) -> list:
+        """[(where, the license it states)] of a skill's folder: the `license` lines of SKILL.md's front matter, and
+        each license file. A front matter that only points at the license file adds nothing when that file is there."""
+        def get(rel):
+            return self._json(["gh", "api", f"repos/{repo}/contents/{quote(rel)}?ref={ref}"])
+
+        def text(rel) -> str:
+            try:
+                return base64.b64decode(str(get(rel).get("content") or "")).decode("utf-8", "replace")
+            except (AttributeError, ValueError):
+                raise UpstreamError(f"gh api repos/{repo}/contents/{rel}: no file content in the answer") from None
+        listed = get(path)
+        listed = listed if isinstance(listed, list) else []
+        names = sorted(str(f.get("name") or "") for f in listed if isinstance(f, dict))
+        files = [n for n in names if _LICENSE_FILE.fullmatch(n)]
+        out = []
+        for said in _front_matter_licenses(text(f"{path}/SKILL.md")) if "SKILL.md" in names else []:
+            if not (files and _SEE_FILE.fullmatch(said)):
+                out.append((f"{path}/SKILL.md", said))
+        return out + [(f"{path}/{n}", _license_of(text(f"{path}/{n}")) or "terms devkit does not recognize")
+                      for n in files]
+
+
+_LICENSE_FILE = re.compile(r"(?:licen[sc]e|copying)(?:\.(?:txt|md))?", re.I)
+_SEE_FILE = re.compile(r"(?:complete terms in |see )licen[sc]e(?:\.(?:txt|md))?\.?", re.I)
+# The words of the licenses a skill's own folder can carry, by the SHA-256 of _license_words: the whole text, so one
+# with a term changed or added is none of them. Apache-2.0 with its appendix, and without.
+_LICENSE_TEXTS = {
+    "56959050891f7b737ac4e803051170c7197f02df73d80bd9a78d968e305bf558": "MIT",
+    "46be4098b02dc4768c48449a6772bb67ddd1405e98a63f14d65943e9c10b5a99": "Apache-2.0",
+    "95cef6332b35354c12f9d666ab9ff47002e6f7ef937924896882b2e0cdb7a0d6": "Apache-2.0",
+}
+
+
+def _license_words(text: str) -> str:
+    """The words of a license text without its title and its copyright lines, which each project fills in. A copyright
+    line that says anything about use stays, so terms cannot hide in it."""
+    kept = [ln for ln in text.splitlines() if not re.fullmatch(r"\s*(?:the )?mit license(?: \(mit\))?\s*", ln, re.I) and
+            not (re.match(r"\s*copyright (?:\(c\)|©|\d|\[)", ln, re.I) and not
+                 re.search(r"\b(?:use|used|licen[sc]\w*|permi\w+|commercial\w*|only|not|may|must)\b", ln, re.I))]
+    return " ".join(" ".join(kept).lower().split())
+
+
+def _license_of(text: str) -> str:
+    """The SPDX id of a license text whose words are exactly a known license's, or ""."""
+    return _LICENSE_TEXTS.get(hashlib.sha256(_license_words(text).encode()).hexdigest(), "")
+
+
+def _front_matter_licenses(text: str) -> list:
+    """The value of each top-level `license:` line in a SKILL.md's front matter (none when it has no front matter)."""
+    m = re.match(r"\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", text, re.S)
+    values = re.findall(r"(?m)^license:[ \t]*(.*?)[ \t\r]*$", m.group(1)) if m else []
+    return [re.sub(r"\s+#.*\Z", "", v).strip("\"'") or "nothing" for v in values]
 
 
 def _base_license(text: str) -> str:
@@ -2634,6 +2931,27 @@ def cmd_ls(a) -> int:
     unpinned = sum(1 for r in rows if r.get("pin_kind") in UNPINNED)
     print(ui.dim(f"{len(rows)} extensions · {unpinned} unpinned (observed or url) · dev ext ls -v adds why"))
     return 0
+
+
+def acknowledge(items: list) -> bool:
+    """Acknowledge acceptances the developer answered for in the terminal that showed them (setup.ask_extension_changes):
+    they leave the list, each with its `ext.ack` record. Never for an agent: False, and nothing changes. False too
+    when the list could not be written, so they stay listed."""
+    from . import audit, state
+    if not items or not core.set_by_developer():
+        return False
+    done = {p.get("record") for p in items}
+
+    def drop(doc):
+        doc["pending"] = [p for p in doc.get("pending") or [] if not (isinstance(p, dict) and p.get("record") in done)]
+    try:
+        state.update(accepted_file(), drop, indent=1)
+    except (state.StateBusy, OSError):
+        return False
+    for p in items:
+        audit.record("ext.ack", p["id"], f"acknowledged: {p.get('what') or p['id']}; asked by dev install; tty "
+                                         f"{_tty() or 'none'}", "ok", id=p.get("record") or "")
+    return True
 
 
 def cmd_ack(a) -> int:

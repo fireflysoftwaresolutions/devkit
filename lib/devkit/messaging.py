@@ -105,6 +105,7 @@ def validate_body(text, *, redact=False):
 
 
 def check_capacity(record):
+    """Refuse a record whose JSON would pass STORE_MAX."""
     if len(encoded(record)) > STORE_MAX:
         raise MessageError("capacity", "message store exceeds 16 MiB; existing content was retained")
 

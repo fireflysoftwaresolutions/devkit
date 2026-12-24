@@ -14,7 +14,7 @@ import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit 
 
 from devkit import approvals as ap, core, gates  # noqa: E402
 from tests.test_approvals import REPORT  # noqa: E402
-from tests.test_crew_gates import GateCase, KID, SCOUT  # noqa: E402
+from tests.test_crew_gates import GateCase, KID, SCOUT, git  # noqa: E402
 
 
 class ExplicitVerdicts(unittest.TestCase):
@@ -93,6 +93,14 @@ class CurrentApprovalTokens(GateCase):
 
 
 class CodexExecutionProofs(GateCase):
+    def setUp(self):
+        super().setUp()
+        flow = self.repo / ".github" / "workflows" / "ci.yml"  # `dev ci --run` is owed where a pipeline exists
+        flow.parent.mkdir(parents=True)
+        flow.write_text("on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make test\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "pipeline")
+
     def test_spoofed_interpreters_and_wrappers_cannot_claim_source_execution(self):
         source = shlex.quote(str(core.DEVKIT_HOME / "bin" / "dev"))
         for name, suffix in (("python3", f"{source} grep something"),

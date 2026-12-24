@@ -1,6 +1,6 @@
 ---
 name: testing
-description: "Tests that pay for themselves—a test strategy per kind of code, tests that can fail for a real bug (and how devkit checks it with `dev test audit` and `dev test prove`), TDD done right, and running only what a change can break (`dev test`: failed first, then the blast radius; the full suite once before the push). Also flaky tests, mutation testing and diff coverage, and diagnosing a slow or noisy suite in an old or external project. Use whenever you write, change, review, run or debug tests, plan a test strategy, or a suite is slow, flaky or failing."
+description: "Write tests that can fail for a real bug and run only those a change can break: strategy per kind of code, TDD, `dev test`, `dev test audit`, `dev test prove`, flaky and slow suites. Use whenever you write, change, review, run or debug tests, or plan a test strategy."
 ---
 
 # Testing
@@ -36,6 +36,25 @@ test, or asserts what a mock was told to return, proves nothing.
 - **Fewer, sharper tests** beat many shallow ones. Do not add a test that duplicates one that already exists, and do not
   pad a change with tests that only execute lines for coverage.
 
+**Ask what wrong program would pass.** Before you use a criterion, name a wrong program that satisfies its examples. When
+there is one, add the case it fails: "a vote needs more than half" with 6 of 10 passes `>=` too, so add 5 of 10.
+
+**One behavior, one test, at the lowest level that catches it.** A second level only when a different bug can hide there.
+
+**The tests we do not write:**
+
+| Not this | For example |
+| --- | --- |
+| Framework behavior | that the router returns 404 for an unknown path |
+| Simple accessors | that `name` returns the name |
+| Mocks of our own code | that the service called the repository once |
+| A copy of the formula | `assertEqual(total(3), 3 * PRICE)` |
+| Snapshots nobody reads | 400 lines of HTML accepted in each update |
+| Tests written for coverage | a call with no assertion about its result |
+
+Doubles stand only for outside providers, the clock, and randomness, and they misbehave as the real ones do: late, twice,
+with a lost answer, or timing out after they acted.
+
 devkit checks this mechanically:
 
 ```bash
@@ -50,6 +69,11 @@ tests get the same audit when it stops (the crew gates).
 
 `dev test prove` runs the tests in a copy of the working tree that carries the checkout's git repository, and it
 counts a changed test helper or fixture as part of the change, so a fix that lives only in a helper is proven too.
+Only a failure inside a test's body is proof: a failing fixture or `setUp`, a skip, or an import error is "cannot be
+proven." A test of a module the branch adds stops at its import, so prove a later change to that module against the
+commit before it (`dev test prove --since <ref>`, or `--since HEAD` for uncommitted changes). `--only <file>…` undoes
+only the files you name and keeps the rest of the branch. A run that hangs is stopped (`--timeout <minutes>`, 10 by
+default) and the test that was running is named.
 An exported copy (`git archive`) has no `.git`: a test that runs git on the repository root
 fails there. Build test repositories from files: copy what the test needs into a temporary folder, `git init`, and
 commit.
@@ -58,13 +82,21 @@ commit.
 
 1. **Red, for the right reason.** Write the test, run it, and read the failure: it must fail because the behavior is
    missing (an assertion with the expected value), not because of an import error, a typo, or a missing fixture.
+   `dev test red` checks that and records it with the commit; a module of yours that does not exist yet counts as
+   missing behavior.
 2. **Green, with the simplest code** that passes.
 3. **Refactor** with the test green, then run the affected tests again (`dev test`).
 
-When tests come after the code (a bug fix, a legacy change), `dev test prove` replaces the red step: it runs the new
-tests against the code without your change and reports any test that still passes ("does not test your change").
+The two records prove different things. `dev test red` proves that the test failed on that tree, not the minute the code
+was typed. `dev test prove` proves that it fails without the finished change; for legacy code that had no test, it is
+the only one you can have. The reviewer runs them; a sentence is no evidence.
 
-For a bug: first a test that reproduces it and fails, then the fix (the `systematic-debugging` skill).
+**Code that has no tests yet.** Before you change it, write tests that pin what it does now, right or wrong, on the lines you
+will touch. They pass at once, so a red run cannot prove them: `dev test mutants <file> --lines <a-b>` does. Then write the
+red test for the new behavior. A refactor has no new behavior: planted faults are its proof.
+
+For a bug: first a test that reproduces it and fails, then the fix (the `systematic-debugging` skill). A fix gets the
+same review as a feature: what does it open, and how would somebody go around it?
 
 ## 4. Run only what the change can break
 
@@ -82,9 +114,10 @@ changed source file selects the tests that import it (directly or through other 
 change to build files, lockfiles, test configuration or shared fixtures (`conftest.py`, `jest.config.*`, `pom.xml`,
 `package.json`, `go.mod`, …) selects everything, because everything can break. When the radius is everything, devkit
 says which file caused it and how long the full run takes, instead of starting hours of tests silently. On a branch
-100 or more files from its base whose changes reach 50 or more test files, plain `dev test` starts none of them: it
-gives the count and the estimate, names the tests of your uncommitted changes as `dev test run <files>`, and exits 2.
-Run that command, or `dev test --affected` for the whole selection.
+100 or more files from its base whose changes reach 50 or more test files, plain `dev test` runs only the tests your
+uncommitted changes reach and says how many it left out: a partial pass is evidence for those changes only. With
+nothing uncommitted it starts none, exits 2, and names the command for your last commit (`dev test --since HEAD~1`).
+`dev test --affected` runs the whole selection.
 
 The loop:
 
@@ -121,9 +154,11 @@ be flaky, and the flaky test goes in the handoff note.
 
 - **Diff coverage, not global coverage:** the lines you changed must be covered (`diff-cover` with the coverage report).
   A global percentage is a floor, never a goal.
-- **Mutation testing on the changed module**, not the whole repository: mutmut or cosmic-ray (Python), Stryker
-  (JavaScript, TypeScript, C#), PIT (Java), Infection (PHP), go-mutesting (Go). A surviving mutant is a behavior no test
-  checks: add the assertion that kills it, or accept it with a reason.
+- **Planted faults where a mistake costs most** (money, permissions, votes, legal dates, data isolation): `dev test
+  mutants <file>` changes one operator, number, or result at a time in a copy and runs the tests that reach it. Kill each
+  survivor with a case, or accept it with its reason (`--accept "<id>: <why>"`). Never set a percentage as the goal: a
+  wrong count of votes hides in the last few. For a whole module, use the stack's own tool: mutmut or cosmic-ray
+  (Python), Stryker (JavaScript, TypeScript, C#), PIT (Java), Infection (PHP), go-mutesting (Go).
 - **History:** a test that never failed in a year and duplicates another one is a candidate for deletion.
 
 ## 7. Diagnose an existing suite (old or external projects)
@@ -137,10 +172,19 @@ be flaky, and the flaky test goes in the handoff note.
 
 Record the findings as tasks (`dev task add`) and lessons when a mistake could repeat (`learning-loop`).
 
+## 8. Leave no dead code
+
+`dev dead` lists what your change adds or leaves that nothing uses, or that can never run; the end of a turn sends sure
+findings back. Use it, or delete it with its tests. Code that something outside the repository calls stays with its
+reason: `dev dead --accept "<id>: <why>"`, and commit `.devkit/dead-code.json`. Do not add a call, a mention, or a test
+only to silence it. A `likely` finding is a question: look for who uses the name before you delete it. In an old
+project, start with `dev dead --baseline --why "…"`, so that only new dead code fails.
+
 ## Done when
 
-- Every new test fails without your change (`dev test prove`) and passes with it.
-- `dev test audit --changed` reports no high findings.
+- Every new test was red before the code (`dev test red`), fails without your change (`dev test prove`), and passes with
+  it. In a run with a risk, no planted fault survives without a reason (`dev test mutants`).
+- `dev test audit --changed` reports no high findings, and `dev dead` no sure ones.
 - The affected tests pass (`dev test`), and the full suite passed once before the push (`dev ci --run`).
 
 For lesson-prevention evidence, ordinary `dev test prove` is causal output only. Use

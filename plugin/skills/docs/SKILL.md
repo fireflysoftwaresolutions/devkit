@@ -1,6 +1,6 @@
 ---
 name: docs
-description: Write and maintain project documentation to the devkit standard—README anatomy with a branded hero, Diátaxis structure (tutorials, how-to guides, reference, explanation), Google developer documentation style, SVG diagrams, CHANGELOG with CalVer, and `dev docs check` (markdownlint, link and anchor checks, Vale) until clean. Use when creating or updating a README, a docs/ folder, a guide, a reference page, a runbook, a CHANGELOG or release notes, or when the user asks to document something or to make docs look professional.
+description: "Write and maintain project documentation to the devkit standard: README anatomy, Diátaxis, Google style, CHANGELOG, and `dev docs check` until clean. Use when creating or updating a README, a guide, a reference page, a runbook, a CHANGELOG or release notes."
 ---
 
 # Documentation to the devkit standard

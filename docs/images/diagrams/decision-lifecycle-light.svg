@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1160" height="504" viewBox="0 0 1160 504" role="img" aria-labelledby="dk-title dk-desc">
 <title id="dk-title">Life of a guided crew decision</title>
-<desc id="dk-desc">In guided mode, a crew member's dev crew ask --decision makes a pending decision, which waits for you. Auto records the recommended option instead, except for a decision that approves steps, which waits for you in both modes because only your answer approves a step. When the member that asked has ended and no step waits on it, the decision is moot: still pending, but it needs nobody. A pending or moot decision ends in one of three states: decided by your answer, withdrawn by the tech lead with a reason, or closed with the reason when its run ends or is replaced.</desc>
+<desc id="dk-desc">In guided mode, a crew member's dev crew ask --decision makes a pending decision, which waits for you. Auto takes a technical decision with its recommended option instead. A decision of taste, one only you may take, and one that approves steps wait for you in both modes. When the member that asked has ended and no step waits on it, the decision is moot: still pending, but it needs nobody. A pending or moot decision ends in one of three states: decided by your answer, withdrawn by the tech lead with a reason, or closed with the reason when its run ends or is replaced.</desc>
 <rect width="1160" height="504" fill="#F3F1EB"/>
 <g font-family="Manrope, 'Manrope Variable', system-ui, -apple-system, 'Segoe UI', Arial, sans-serif">
 <circle cx="68" cy="74" r="4" fill="#FFB34A"/>
@@ -8,9 +8,9 @@
 <g transform="translate(12.0,152.0)">
 <rect x="312.0" y="-48.0" width="768.0" height="160.0" rx="12" fill="#EAE7DF" stroke="#D8D4CA" stroke-width="1" stroke-dasharray="6 4"/>
 <text x="328.0" y="-24.0" font-size="12" font-weight="600" fill="#62645B" text-anchor="start" letter-spacing="0.48">STATE PENDING</text>
-<path d="M76.0,40.0 L328.5,40.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="336.0,40.0 328.0,44.0 328.0,36.0" fill="#62645B"/>
-<rect x="156.1" y="28.0" width="99.8" height="24.0" rx="11.0" fill="#F3F1EB"/>
-<text x="206.0" y="44.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">ask --decision</text>
+<path d="M74.0,40.0 L328.5,40.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="336.0,40.0 328.0,44.0 328.0,36.0" fill="#62645B"/>
+<rect x="155.1" y="28.0" width="99.8" height="24.0" rx="11.0" fill="#F3F1EB"/>
+<text x="205.0" y="44.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">ask --decision</text>
 <path d="M480.0,40.0 L904.5,40.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="912.0,40.0 904.0,44.0 904.0,36.0" fill="#62645B"/>
 <rect x="605.2" y="28.0" width="181.6" height="24.0" rx="11.0" fill="#EAE7DF"/>
 <text x="696.0" y="44.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">asker ended · no step waits</text>
