@@ -2457,6 +2457,7 @@ _dev__crew__ask() {
     '--pending-launch[bind once to the next unique matching native launch]' \
     '--decision[a decision point]' \
     '--options=[2 to 4 options, each with its letter, separated by |]:options: ' \
+    '--why=[with --decision]:why: ' \
     '--recommend=[the letter of the option you recommend, e.g. A]:recommend: ' \
     '--approves=[with --decision]:plan step: _dev_live steps -' \
     '*:text: '

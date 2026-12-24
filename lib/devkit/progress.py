@@ -2761,6 +2761,7 @@ def _claim_lane(run: dict, aid: str, now: float, member_wide: bool = True, told=
         given = (coord.intent(s) or {}).get("lane")
         coord.claim(run, aid, now, why, named, member_wide, review=is_review_step, who=member_id)
         _remember_step(lane, s)
+        _pass_on_unread(run, aid, s, now)
         lane.pop("unnamed", None)
         lane.pop("handed_over", None)
         _audit("crew.claim", s["name"], why, project=run.get("project") or "", agent_id=aid[:16])
@@ -2943,6 +2944,7 @@ def _take_step(run: dict, aid: str, s: dict, now: float) -> bool:
     coord.add_author(s, aid)
     coord.drop_intent(s)
     _remember_step(lane, s)
+    _pass_on_unread(run, aid, s, now)
     lane.pop("handed_over", None)
     lane.pop("unnamed", None)
     return True
@@ -3609,17 +3611,57 @@ def _reply_to(run, aid: str, now: float | None = None, own: bool = True) -> str:
     return aid
 
 
-def _ended_asker_notice(run, recipient: str, what: str, now: float):
-    """A reply (an answer, a decision's result, a withdrawal) stays addressed to the lane that asked (_reply_to). When
-    that lane has ended, nobody reads it there: a devkit notice tells the tech lead, who forwards it to a lane that
-    works (dev crew ask --to) or launches the member again. The caller saves the run."""
+def _ended_asker_notice(run, recipient: str, what: str, now: float, sender: str = "main"):
+    """A message to a lane (an answer, a decision's result, a withdrawal, or one sent to its exact id) stays addressed
+    to it (_reply_to). When that lane has ended, nobody reads it there until it is resumed or the lane that takes its
+    step hears it (_pass_on_unread): a devkit notice tells `sender` (the tech lead) so, who forwards it when neither
+    comes. The caller saves the run."""
     lane = (run.get("agents") or {}).get(recipient)
     if recipient in ("", "main") or not isinstance(lane, dict) or lane.get("state") not in ENDED_LANE + ("unverified",):
         return
     who = _name_of(run, recipient)
-    _post(run, "devkit", "main", f"{who} ended before {what} reached them: it stays addressed to their lane, which "
-          f"nobody reads now. Forward it (dev crew ask --to <member> \"…\") or launch them again.", now,
-          from_name="devkit", kind="notice")
+    _post(run, "devkit", sender, f"{who} ended before {what} reached them. devkit gives it to them if they are resumed, "
+          f"and to the lane that takes their step next; for any other lane, forward it (dev crew ask --to <member> "
+          f"\"…\").", now, from_name="devkit", kind="notice")
+
+
+def _unread_of(run: dict, aid: str) -> list:
+    """The messages an agent sent lane `aid` (questions, answers, results of its decisions) that it never read."""
+    return [m for m in run.get("messages") or [] if m.get("to") == aid and not m.get("closed")
+            and m.get("from") not in NOTICE_SENDERS and m.get("from_name") != "devkit"
+            and not m.get("delivered") and not (m.get("receipts") or {}).get(aid)]
+
+
+def _pass_on_unread(run: dict, aid: str, s: dict, now: float):
+    """Lane `aid` took step `s`, which a lane of the same member that has ended ran before it: each message that lane
+    never read reaches this one as a devkit notice that names its sender and its reference. The message itself stays
+    the old lane's, unread, and this lane may read it whole (`passed_to`, _readable_message)."""
+    agents = run.get("agents") or {}
+    me = member_id((agents.get(aid) or {}).get("persona") or (agents.get(aid) or {}).get("label"))
+    for old in coord.authors(s):
+        lane = agents.get(old) or {}
+        unread = _unread_of(run, old) if old != aid and me and \
+            member_id(lane.get("persona") or lane.get("label")) == me else []
+        if not unread or not (lane.get("state") in ENDED_LANE or
+                              lane_gone(old, lane, lane_states(run, now, own=True))):
+            continue  # nothing unread, or the lane still works and reads its own
+        for m in unread:
+            if aid in (m.get("passed_to") or []):
+                continue
+            m["passed_to"] = (m.get("passed_to") or []) + [aid]
+            text = " ".join(str(m.get("text") or "").split())
+            whole = len(text) <= PASSED_ON_MAX
+            _post(run, "devkit", aid, f"devkit: {_role_of(m.get('from_name'))} sent {m['id']} to the lane on "
+                  f"“{_short(s['name'])}” before you" + ("" if whole else f" (whole: dev crew read {m['id']} --json)")
+                  + f": {text if whole else text[:PASSED_ON_MAX] + '…'}", now, from_name="devkit", kind="notice")
+
+
+PASSED_ON_MAX = 70  # characters of a passed-on message its notice quotes, so the notice's own preview holds them
+
+
+def _role_of(name) -> str:
+    from . import crew
+    return crew.who(name or "main")
 
 
 def _name_of(run, addr: str) -> str:
@@ -3680,6 +3722,8 @@ def _ask_in(run: dict, text: str, to, frm: str, now: float, kind: str = "message
         return m, False
     if m["to"].startswith("name:"):
         m["pending_launch"] = str(to)
+    if frm not in NOTICE_SENDERS and kind != "notice":
+        _ended_asker_notice(run, m["to"], f"your message {m['id']}", now, frm)
     told = _waits_notice(run, m, frm, now) if m["to"].startswith("name:") and frm not in NOTICE_SENDERS else ""
     if told:  # never silently: the sender learns with its next tool call that nobody reads it now
         _post(run, "devkit", frm, told, now, from_name="devkit", kind="notice")
@@ -4108,7 +4152,7 @@ def _readable_message(ref, from_agent=None, cwd=None):
         next((m for m in settled_messages(run) if m.get("id") == bare), None)
     if not item:
         raise messaging.MessageError("not_found", "message is unavailable")
-    if lane != "main" and lane not in (item.get("from"), item.get("to")):
+    if lane != "main" and lane not in (item.get("from"), item.get("to"), *(item.get("passed_to") or [])):
         raise messaging.MessageError("not_recipient", "reference belongs to another lane")
     return run, item, lane
 
@@ -4510,6 +4554,7 @@ def _take_recommended(run, now: float) -> list:
 
 
 DECISION_QUESTION_MAX = 300  # characters: one plain question the developer reads at a glance
+DECISION_WHY_MAX = 600  # characters: the reason shown beside it
 _LETTERED = re.compile(r"([A-Za-z])\s*:\s*(\S.*)")
 
 
@@ -4579,7 +4624,7 @@ def _ask_context(run: dict, d: dict) -> str:
         f"; it blocks {', '.join(f'“{b}”' for b in blocks)}" if blocks else "") + "."
     if d.get("approves"):
         out += f" Your answer approves or sends back {', '.join(f'“{s}”' for s in d['approves'])}."
-    return out
+    return out + (f" Why: {d['why']}" if d.get("why") else "")
 
 
 def _recommended(d: dict):
@@ -4620,13 +4665,20 @@ def ask_calls(run: dict, ids=None) -> dict:
 
 
 def crew_decision(question: str, options=None, recommend: str = "", from_agent: str | None = None,
-                  cwd: str | None = None, now: float | None = None, approves: str = "") -> dict:
-    """A decision point. -> the decision record. In auto mode a decision with a recommendation is taken at once with
+                  cwd: str | None = None, now: float | None = None, approves: str = "", why: str = "") -> dict:
+    """A decision point. -> the decision record. `why`: what the developer needs to know to choose, or why the
+    recommendation is the best one; it is shown beside the question (_ask_context) and kept. In auto mode a decision with a recommendation is taken at once with
     it; in guided mode, without a recommendation, or when it approves steps (only the developer's answer approves
     them: approvals.verdicts), it waits for the developer: the asking member's lane waits and its step is blocked
     until the tech lead records the answer (crew_decide)."""
     from . import messaging
     messaging.validate_body(question)
+    why = " ".join(str(why or "").split())
+    if why:
+        messaging.validate_body(why)
+    if len(why) > DECISION_WHY_MAX:
+        raise StepError(f"the reason has {len(why)} characters: keep --why under {DECISION_WHY_MAX}, and put the rest "
+                        f"in your report")
     now = now or time.time()
     from_agent = _as_lane(from_agent, cwd)
     agent, sid = current_session(cwd)
@@ -4643,6 +4695,8 @@ def crew_decision(question: str, options=None, recommend: str = "", from_agent: 
         d = {"id": _next_id(decs, "D"), "ts": round(now), "question": question, "options": opts,
              "recommend": rec, "from": from_agent or "main", "from_name": _name_of(run, from_agent or "main"),
              "state": "pending", "answer": "", "by": ""}
+        if why:
+            d["why"] = why
         if approves:  # the developer's answer approves these steps (approvals.verdicts)
             from . import approvals
             try:
@@ -8205,6 +8259,9 @@ def _on_subagent(agent: str, data: dict, started: bool, now: float | None = None
                 _audit("crew.finish", lane.get("persona") or lane.get("label") or aid,
                        f"{active_minutes(run, lane.get('started'), now, now, aid):.1f} active minutes",
                        project=run.get("project") or "", agent_id=aid[:16])
+                late = [m["id"] for m in _unread_of(run, aid)]
+                if late:
+                    _ended_asker_notice(run, aid, ", ".join(late), now)
             passed = _passed_now(token, lane or {}, now)
             spent.append(passed)
             heard = judged if not passed and _passed_now(judged.get("ts"), lane or {}, now) else None
@@ -8291,6 +8348,9 @@ def _or_names(run: dict, writers: list) -> str:
     from . import crew
     names = [crew.who(_name_of(run, k)) for k in writers[:3]] + ([f"{len(writers) - 3} more"] if len(writers) > 3 else [])
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
+
+
+POSSIBLE_WRITES_S = 15 * 60  # seconds between two notices that a reading lane may have written files
 
 
 def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None = None,
@@ -8381,7 +8441,11 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
                 text = (f"devkit: during a shell call of {name}, which works {level}, {' and '.join(maybe)} changed; "
                         "this does not unverify its report.")
             listed = f" The review after {', '.join(marked)} lists these files." if marked else ""
-            _post(run, aid, "main", text + listed, now, from_name="devkit", kind="notice")
+            # a possible write changes nothing the tech lead decides: one notice per lane in POSSIBLE_WRITES_S, while
+            # the audit trail and the step keep each one; a certain write is always told
+            if held.get("certain") or now - (lane.get("writes_told") or 0) >= POSSIBLE_WRITES_S:
+                lane["writes_told"] = now
+                _post(run, aid, "main", text + listed, now, from_name="devkit", kind="notice")
             _save(run)
         writes = dict(lane.get("scope_writes") or {}) or None
     for k, mine in owned.items():

@@ -139,6 +139,31 @@ class LaunchForStepTests(BindingCase):
         self.assertEqual(self.held("refunds"), ("a_new", "running"))
 
 
+class SecondLaneTests(BindingCase):
+    # one member in two lanes, each launched for its own step while the other works
+    def test_each_lane_closes_its_own_step_by_name(self):
+        self.plan("doors", "codes")
+        self.give("doors")
+        launch("a_doors", "devkit:tank", "Tank: doors", at=self.m(1))
+        self.give("codes", at=2)
+        launch("a_codes", "devkit:tank", "Tank: codes", at=self.m(3))
+        self.assertTrue(self.done("codes", "a_codes", 9)["lane_outcome"]["closed"])
+        self.assertTrue(self.done("doors", "a_doors", 10)["lane_outcome"]["closed"])
+        with self.assertRaisesRegex(pg.StepError, "no step “refunds”"):
+            self.done("refunds", "a_codes", 11)
+
+    def test_the_second_lane_closes_the_step_the_first_had_joined(self):
+        # the first lane closed its step and the next one joined it before the second launch started
+        self.plan("doors", "codes")
+        self.give("doors")
+        launch("a_doors", "devkit:tank", "Tank: doors", at=self.m(1))
+        self.give("codes", at=2)
+        self.done("doors", "a_doors", 3)
+        launch("a_codes", "devkit:tank", "Tank: codes", at=self.m(4))
+        self.assertTrue(self.done("codes", "a_codes", 9)["lane_outcome"]["closed"])
+        self.assertEqual(self.held("codes"), ("a_codes", "done"))
+
+
 class EvidenceTests(BindingCase):
     def setUp(self):
         super().setUp()

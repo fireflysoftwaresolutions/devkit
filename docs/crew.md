@@ -731,11 +731,14 @@ tech lead's idle session wakes for the question through its own `dev watch --wai
 Messages target an exact native lane or the main session. A role or label works only when it resolves uniquely;
 otherwise use the exact recipient from the refusal. `--pending-launch` explicitly binds a message once to the next
 unique matching native launch. Replies stay with the original lane; an ended or interrupted lane does not silently
-redirect them to another member with the same role. When an answer, a decision's result, or a withdrawal reaches a
-lane that already ended, devkit also sends the tech lead a notice that names it, so the lead forwards it or launches
-the member again.
+redirect them to another member with the same role. When a message, an answer, a decision's result, or a withdrawal
+reaches a lane that already ended, or a lane ends before it reads one, devkit sends a notice that names it to its
+sender (the tech lead for a reply). The message reaches the member when it is resumed. The next lane of the same
+member that takes the step the ended lane worked on hears it too: a devkit notice names the sender and the reference
+and quotes the start, and that lane may read the original with `dev crew read`. The original stays addressed to the
+ended lane, with no receipt, and a lane of that member on another step hears nothing.
 
-If a recipient lane is replaced, the tech lead reads every page of the original message and sends a new message
+If a recipient lane is replaced and nothing of its work passes on, the tech lead reads every page of the original message and sends a new message
 explicitly to the exact replacement lane. Include the original reference and enough context to continue the work.
 The new message is authored by the lead; preserve the original author, receipt, and history. Never impersonate
 the old recipient or acknowledge on its behalf. No transfer or reopen command exists for this workflow.
@@ -929,6 +932,7 @@ was still in flight (the tech lead's included), or when a writing shell call ove
 a working member's scope holds the file, only that member's shell calls and the tech lead's count. A scope alone
 credits nobody, so a write into an idle member's files unverifies the review. An edit tool's temporary file
 (`<file>.tmp.<pid>.<hex>`) counts as its file.
+The tech lead hears of possible writes of one lane at most once in 15 minutes; a certain write is told every time.
 An open step whose scope holds it keeps it, and the review that follows that step lists it (`scope.write` in the
 audit trail). Keeping the step open while gate findings remain is planned.
 

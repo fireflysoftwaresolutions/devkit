@@ -17,7 +17,13 @@
 - `dev crew brief --step` holds its step for the launch it starts, and a launch takes the step it names from a lane that
   the step had only joined from the queue.
 - A member's `dev progress step` without `--step` no longer closes a step that joined its lane after its earlier work.
+- After a compaction gives the conversation a new session id, or it goes back to its first one, a new
+  `dev watch --wait` waits instead of ending at once with exit 3.
 - `dev progress begin` starts a working member's step in that member's lane, so the member can close it.
 - A member can read a long crew message from a command that carries only its call token, such as a loop or a pipe.
+- A message a member's lane ended without reading reaches the lane that takes its step next, and its sender is told.
+- `dev crew ask --decision` takes `--why`, shown beside the question, and the help of `ask` and `answer` gives the
+  limits.
+- The tech lead hears at most every 15 minutes that a reading member's lane may have changed files.
 - The tech lead's `dev watch --wait` in the background knows its caller while many crew lanes keep the session's record
   busy.

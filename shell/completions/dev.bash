@@ -427,7 +427,7 @@ _dev_spec() {
     'crew show') o='-h --help' p='*l:crew:-::' ;;
     'crew brief') o='-h --help --scope --step --activity' v='--scope=n --step=l:steps:-:: --activity=l:activities:-::' p='l:crew:-:: *n' ;;
     'crew sync') o='-h --help --check' ;;
-    'crew ask') o='-h --help --text-file --stdin --request-id --to --pending-launch --decision --options --recommend --approves' v='--text-file=n --request-id=n --to=l:crew:-:: --options=n --recommend=n --approves=l:steps:-::' p='*n' ;;
+    'crew ask') o='-h --help --text-file --stdin --request-id --to --pending-launch --decision --options --why --recommend --approves' v='--text-file=n --request-id=n --to=l:crew:-:: --options=n --why=n --recommend=n --approves=l:steps:-::' p='*n' ;;
     'crew answer') o='-h --help --text-file --stdin --request-id' v='--text-file=n --request-id=n' p='n *n' ;;
     'crew read') o='-h --help --cursor --json' v='--cursor=n' p='n' ;;
     'crew ack') o='-h --help --sha256 --generation' v='--sha256=n --generation=n' p='n' ;;

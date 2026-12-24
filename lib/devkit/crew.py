@@ -1760,7 +1760,7 @@ def _ask_decision(a, me) -> int:
     question = messaging.input_text(a, authorize_text_file)  # the text, --text-file or --stdin: exactly one
     opts, rec = progress.decision_shape(question, a.options or "", a.recommend or "", getattr(a, "approves", "") or "")
     d = progress.crew_decision(question, options=opts, recommend=rec, from_agent=me,
-                               approves=getattr(a, "approves", "") or "")
+                               approves=getattr(a, "approves", "") or "", why=getattr(a, "why", "") or "")
     if d["state"] == "decided":
         print(f"{ui.OK} auto mode: go ahead with {_option(d, d['answer'])} ({d['id']}, recorded; the developer can "
               "revisit it with dev crew decisions)")
@@ -2057,6 +2057,9 @@ def _messages(a, act) -> int:
             return _decisions(a)
         if act == "ask" and a.decision:
             return _ask_decision(a, me)
+        if act == "ask" and getattr(a, "why", None):
+            ui.err("--why goes with --decision: put the reason in the question's own text")
+            return 2
         if act == "ask":
             m = progress.crew_ask(messaging.input_text(a, authorize_text_file), to=a.to, from_agent=me,
                                   pending_launch=a.pending_launch,
@@ -2420,7 +2423,8 @@ def register(add):
     x.add_argument("--check", action="store_true", help="only report the files that differ (exit 1 if any)")
     x = sp.add_parser("ask", help="a question to the tech lead (default) or a crew member; --decision: one for the "
                                   "developer")
-    x.add_argument("text", nargs="*", help="the question or request")
+    x.add_argument("text", nargs="*", help="the question or request, up to 65,536 bytes; with --decision, a question "
+                                           "of at most 300 characters")
     from . import messaging
     messaging.input_options(x)
     x.add_argument("--to", help="the tech lead (default), a crew name or a lane label")
@@ -2429,13 +2433,16 @@ def register(add):
                    help="a decision point: in auto mode the recommendation is taken and recorded; otherwise it waits "
                         "for the developer")
     x.add_argument("--options", help="2 to 4 options, each with its letter, separated by |: \"A: rewrite the parser "
-                                     "| B: patch it\"")
+                                     "| B: patch it\". Keep them short: together they fit one audit record, and a "
+                                     "refusal gives the characters left for each")
+    x.add_argument("--why", help="with --decision: what the developer needs to know to choose, at most 600 characters")
     x.add_argument("--recommend", help="the letter of the option you recommend, e.g. A (the developer sees it first)")
     x.add_argument("--approves", help="with --decision: the finished steps the developer's answer approves, "
                                       "\"api, screens\" (checked against the plan)")
     x = sp.add_parser("answer", help="answer a crew message by its id")
     x.add_argument("id", help="the message id, e.g. M3")
-    x.add_argument("text", nargs="*")
+    x.add_argument("text", nargs="*", help="the answer, up to 65,536 bytes; its first 180 characters are the preview "
+                                           "the reader gets, and it reads the rest with dev crew read")
     messaging.input_options(x)
     x = sp.add_parser("read", help="read one bounded page of an authorized message")
     x.add_argument("id")
