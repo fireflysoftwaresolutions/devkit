@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Write attribution for review-only and read-only lanes (progress.scope_written).
 
-A review lane's shell call is a window: every file `git status` shows changed during it is judged. A file is
-another writer's when its own edit tool touched it then (the edit record). Otherwise it is "possible" when another
-writer, a builder lane or the tech lead, had a shell call that overlapped the reviewer's call, still open or already
-closed, and "certain" when nobody else could have written it. Only "certain" makes the review unverified. A builder's
-scope alone is no alibi (tests/test_progress.py ScopeWriteTests keeps that case).
+A review lane's shell call is a window: every file `git status` shows changed during it is judged. A file belongs to
+the caller whose tool call names it as changed: an edit tool's file, or a shell command that names the file and writes
+it, still open or already closed. It is held against the reviewer only when its own command names it: "certain" when no
+other call does, "possible" when one does. A file no call names has an unknown writer, and nobody is accused. Only
+"certain" makes the review unverified.
 
 Seen live in one run: about 15 notices held the Security engineer's `python3 - <<'EOF'` rewrites of a module, and
 the tech lead's own heredoc and `sed -i` edits, against the Code reviewer, because those calls had closed before the
@@ -41,7 +41,9 @@ class ShellOverlap:
 
     agent, sid = "claude", "s1"
 
-    def call(self, aid, tid, at, cmd="python3 - <<'EOF'\nprint('x')\nEOF", tool="Bash", key="command"):
+    HEREDOC = "python3 - <<'EOF'\nopen('docs/audit.md', 'w').write('x')\nEOF"
+
+    def call(self, aid, tid, at, cmd=HEREDOC, tool="Bash", key="command"):
         data = {"session_id": self.sid, "tool_use_id": tid, "tool_name": tool, "hook_event_name": "PreToolUse",
                 "cwd": "/repo", "tool_input": {key: cmd}}
         if aid != "main":
@@ -88,9 +90,15 @@ class ClaudeShellOverlapTests(ShellOverlap, unittest.TestCase):
                                   "last_assistant_message": REVIEW_REPORT}, False, now=self.t0 + 60)
         return next(st for st in pg.load_run("claude", "s1")["plan"] if st["name"] == "review")
 
-    def test_a_builders_shell_call_that_closed_during_the_reviewers_call_makes_its_file_possible(self):
+    def test_a_builders_shell_call_that_closed_during_the_reviewers_call_owns_the_file_it_names(self):
         # this run's case: the builder's heredoc rewrote its own file and closed before the reviewer's call ended
         self.ran("a_neo", "toolu_neo_heredoc", self.t0 + 2, self.t0 + 8)
+        self.assertIsNone(self.written(["docs/audit.md"]))
+        self.assertEqual((self.told(), self.scope_audit()), ([], [("Neo", "attributed: docs/audit.md")]))
+
+    def test_a_file_both_commands_name_is_possible(self):
+        self.ran("a_neo", "toolu_neo_heredoc", self.t0 + 2, self.t0 + 8)
+        self.call("a_seraph", "toolu_seraph_2", self.t0 + 3)
         flagged = self.written(["docs/audit.md"])
         self.assertEqual((flagged["paths"], flagged["certainty"]), (["docs/audit.md"], "possible"))
         (text,) = self.told()
@@ -99,30 +107,36 @@ class ClaudeShellOverlapTests(ShellOverlap, unittest.TestCase):
 
     def test_a_review_whose_files_are_only_possible_ends_done_on_its_check(self):
         self.ran("a_neo", "toolu_neo_heredoc", self.t0 + 2, self.t0 + 8)
-        self.written(["docs/audit.md"])
+        self.call("a_seraph", "toolu_seraph_2", self.t0 + 3)
+        self.assertEqual(self.written(["docs/audit.md"])["certainty"], "possible")
         gates_passed("a_seraph", at=self.t0 + 60)  # the reviewer's report passes the crew gates
         self.assertEqual(self.review_ends()["state"], "done")
 
-    def test_the_tech_leads_shell_call_that_closed_during_the_reviewers_call_makes_a_file_possible(self):
+    def test_a_call_that_closed_before_the_reviewers_call_names_nothing(self):
         # the tech lead's `sed -i` lasts a second; the Backend engineer's call closed before the reviewer's opened
-        self.ran("a_tank", "toolu_tank_early", self.t0 - 20, self.t0 - 10)
+        self.ran("a_tank", "toolu_tank_early", self.t0 - 20, self.t0 - 10, cmd="echo x > lib/x.py")
         self.ran("main", "toolu_main_sed", self.t0 + 3, self.t0 + 4, cmd="sed -i '' 's/a/b/' lib/x.py")
-        flagged = self.written(["lib/x.py"])
-        self.assertEqual((flagged["paths"], flagged["certainty"]), (["lib/x.py"], "possible"))
-        (text,) = self.told()
-        self.assertIn("possibly the shell call of Tech lead (Morpheus)", text)
-        self.assertNotIn("Backend engineer (Tank)", text)
+        self.assertIsNone(self.written(["lib/x.py"]))
+        self.assertEqual(self.scope_audit(), [("Morpheus", "attributed: lib/x.py")])
 
-    def test_the_tech_leads_open_shell_call_makes_a_file_possible(self):
-        self.call("main", "toolu_main_open", self.t0 + 25)
-        self.assertEqual(self.written(["lib/x.py"])["certainty"], "possible")
+    def test_many_lanes_at_work_never_charge_the_reviewer_with_a_file_its_command_does_not_name(self):
+        # ten writers in one tree: each owns what its command names, and the rest has no known writer
+        for k, aid in enumerate(("a_neo", "a_tank", "main") * 3):
+            self.ran(aid, f"toolu_many_{k}", self.t0 + k, self.t0 + k + 2, cmd=f"cp seed.json api/part{k}.json")
+        self.assertIsNone(self.written([f"api/part{k}.json" for k in range(9)] + ["api/stray.json"]))
+        got = dict(self.scope_audit())
+        self.assertEqual(sorted(got), ["Morpheus", "Neo", "Tank", "unknown writer"])
+        self.assertEqual(got["Tank"], "attributed: api/part1.json, api/part4.json, api/part7.json")
+        self.assertEqual(got["unknown writer"], "unknown: api/stray.json")
 
     def test_only_a_shell_call_that_ran_counts_as_another_writer(self):
         # the Backend engineer's call was refused before it ran (a hook of the harness): api/x.py stays the reviewer's
-        self.closed(self.call("a_tank", "toolu_tank_refused", self.t0 + 5), self.t0 + 5, event="PreToolUse")
+        self.closed(self.call("a_tank", "toolu_tank_refused", self.t0 + 5, cmd="echo x > api/x.py"), self.t0 + 5,
+                    event="PreToolUse")
         self.ran("a_neo", "toolu_neo_heredoc", self.t0 + 6, self.t0 + 9)
         self.written(["api/x.py", "docs/audit.md"])
-        self.assertEqual(self.scope_audit(), [("Seraph", "certain: api/x.py"), ("Seraph", "possible: docs/audit.md")])
+        self.assertEqual(self.scope_audit(), [("Neo", "attributed: docs/audit.md"),
+                                              ("unknown writer", "unknown: api/x.py")])
 
 
 class CodexOverlap(ShellOverlap):
@@ -164,12 +178,10 @@ class CodexOverlap(ShellOverlap):
 
 
 class CodexShellOverlapTests(CodexOverlap, unittest.TestCase):
-    def test_a_codex_builders_exec_command_during_the_reviewers_call_makes_its_file_possible(self):
-        self.ran(TANK, "exec-tank", self.t0 + 2, self.t0 + 6, tool="exec_command", key="cmd")
-        flagged = self.written(["api/x.py"])
-        self.assertEqual((flagged["paths"], flagged["certainty"]), (["api/x.py"], "possible"))
-        (text,) = self.told()
-        self.assertIn("possibly the shell call of Backend engineer (Tank)", text)
+    def test_a_codex_builders_exec_command_during_the_reviewers_call_owns_the_file_it_names(self):
+        self.ran(TANK, "exec-tank", self.t0 + 2, self.t0 + 6, cmd="echo x > api/x.py", tool="exec_command", key="cmd")
+        self.assertIsNone(self.written(["api/x.py"]))
+        self.assertEqual(self.scope_audit(), [("Tank", "attributed: api/x.py")])
 
     def test_a_codex_builders_apply_patch_during_the_reviewers_call_is_credited_to_it(self):
         patch = "*** Begin Patch\n*** Update File: api/x.py\n@@\n-a\n+b\n*** End Patch\n"
@@ -182,10 +194,8 @@ class CodexShellOverlapTests(CodexOverlap, unittest.TestCase):
 
 
 class ReaderCallTests(CodexOverlap, unittest.TestCase):
-    """A shell call that cannot write files is nobody's alibi: a Codex tech lead waits for the crew in the foreground
-    with `dev watch --wait --timeout 10`, again and again, so one of its calls is open across nearly every review.
-    The call counts by what it runs, for the tech lead and the builders alike: devkit's own record commands and tools
-    that only read are no writers; a test run, a script or any other program that runs code is one."""
+    """Which command names a file as its write, for the tech lead and the builders alike: one that redirects into it or
+    runs a program that may write it. One that only reads the file, or tests it, does not: its writer stays unknown."""
 
     plan = "api=10m [backend]; review=10m [review]"  # the review runs beside the work it reads
 
@@ -196,42 +206,45 @@ class ReaderCallTests(CodexOverlap, unittest.TestCase):
 
     def test_a_codex_tech_leads_open_dev_watch_is_no_alibi_for_the_reviewers_write(self):
         self.exec("main", "exec-main-watch", self.t0 + 2, "dev watch --wait --timeout 10")
+        self.exec(REVIEWER, "exec-review-write", self.t0 + 3, "echo x > lib/x.py")
         flagged = self.written(["lib/x.py"])
         self.assertEqual((flagged["paths"], flagged["certainty"]), (["lib/x.py"], "certain"))
         self.assertEqual(self.review_ends()["state"], "unverified")
 
     def judged(self, caller, cmds, prefix, open_while_judged=False):
-        """The certainty of the reviewer's write of one file per command, each in a reviewer call of its own that
-        starts after every call of the commands before it; the caller's call opens 2 s into it and closes 2 s later,
-        or stays open until the write is judged."""
+        """Whose write one file per command is, `{path}` in the command: "theirs" or "unknown", each in a reviewer call
+        of its own that starts after every call of the commands before it; the caller's call opens 2 s into it and
+        closes 2 s later, or stays open until the write is judged."""
         review, out = self.review, {}
         for k, cmd in enumerate(cmds):
             at, path = self.t0 + 100 * k, f"{prefix}{k}.py"
             if k:
                 self.closed(review, at - 1)
                 review = self.exec(REVIEWER, f"exec-review-{k}", at, "python3 -m unittest tests.test_api")
-            call = self.exec(caller, f"exec-{k}", at + 2, cmd)
+            call = self.exec(caller, f"exec-{k}", at + 2, cmd.replace("{path}", path))
             if not open_while_judged:
                 self.closed(call, at + 4)
-            flagged = pg.scope_written(self.agent, self.sid, REVIEWER, [path], now=at + 30)
+            self.assertIsNone(pg.scope_written(self.agent, self.sid, REVIEWER, [path], now=at + 30))
             self.closed(call, at + 40)
-            out[cmd] = "certain" if path in flagged["certain"] else "possible"
+            out[cmd] = next("theirs" if d.startswith("attributed") else "unknown" for _, d in self.scope_audit()
+                            if path in d)
         return out
 
-    def test_the_tech_leads_call_is_an_alibi_only_when_it_can_write(self):
-        rows = {"sed -i '' 's/a/b/' lib/x.py": "possible",
-                "python3 - <<'EOF'\nopen('lib/x.py', 'w').write('x')\nEOF": "possible",
-                "python3 -m unittest tests.test_api": "possible",  # a test run runs code that can write
-                "dev crew sync": "possible",  # it writes the generated agent files
-                "find . -name '*.pyc' -delete": "possible",
-                "cd /repo && dev watch --wait --timeout 10 2>&1 | tail -5": "certain",
-                "git diff --stat; dev session inbox": "certain",
-                "grep -rn call_reads lib | wc -l": "certain"}
+    def test_the_tech_leads_call_owns_a_file_only_when_it_names_and_may_write_it(self):
+        rows = {"sed -i '' 's/a/b/' {path}": "theirs",
+                "python3 - <<'EOF'\nopen('{path}', 'w').write('x')\nEOF": "theirs",
+                "make report | tee {path}": "theirs",
+                "python3 tools/rewrite.py {path}": "theirs",
+                "python3 tools/rewrite.py": "unknown",  # it may write anything, and names nothing
+                "python3 -m unittest {path}": "unknown",  # a test run of it does not write it
+                "cat {path}; git diff --stat": "unknown",
+                "grep -rn call_reads {path} | wc -l": "unknown"}
         self.assertEqual(self.judged("main", list(rows), "lib/x"), rows)
 
-    def test_a_builders_call_is_an_alibi_only_when_it_can_write(self):
-        # api/** is the Backend engineer's scope; its call is still open when the reviewer's write is judged
-        rows = {"python3 -m unittest tests.test_api": "possible", "git status --short": "certain"}
+    def test_a_builders_open_call_owns_a_file_only_when_it_names_and_may_write_it(self):
+        # api/** is the Backend engineer's scope, which names nobody by itself; its call is still open when judged
+        rows = {"cp seed.py {path}": "theirs", "python3 -m unittest tests.test_api": "unknown",
+                "git status --short": "unknown"}
         self.assertEqual(self.judged(TANK, list(rows), "api/x", open_while_judged=True), rows)
 
 
@@ -247,16 +260,24 @@ class CodexReviewerHookTests(CodexCrew):
         self.assertNotEqual(spec.get("permissionDecision"), "deny", spec)
         return s.finish(s.execute({"call": call, "ran": (spec.get("updatedInput") or {}).get("cmd") or cmd}))
 
-    def test_a_codex_reviewers_shell_write_that_no_one_else_could_have_made_ends_its_review_unverified(self):
+    def test_a_file_a_codex_reviewers_test_run_wrote_has_an_unknown_writer(self):
         s = self.lead(plan="api=30m [backend]; review=20m [review]")
         s.ok("progress", "assign", "review", "--to", "Seraph")
         self.spawn(s, REVIEWER, "seraph", "review")
-        # a check the review lane may run, whose test writes into the repository (no other writer is at work)
         (self.api / "tests").mkdir(exist_ok=True)
         (self.api / "tests" / "test_notes.py").write_text(
             "import unittest\n\n\nclass Notes(unittest.TestCase):\n    def test_notes(self):\n"
             "        open('notes.md', 'w').write('x')\n")
         self.exec_call(s, REVIEWER, "seraph", "python3 -m unittest tests.test_notes", "exec-review-1")
+        run = s.run_doc()
+        self.assertNotIn("scope_writes", run["agents"][REVIEWER])
+        self.assertIn("notes.md", run["unknown_writes"])
+
+    def test_a_codex_reviewers_command_that_writes_a_file_it_names_ends_its_review_unverified(self):
+        s = self.lead(plan="api=30m [backend]; review=20m [review]")
+        s.ok("progress", "assign", "review", "--to", "Seraph")
+        self.spawn(s, REVIEWER, "seraph", "review")
+        self.exec_call(s, REVIEWER, "seraph", "echo x > notes.md", "exec-review-1")
         self.assertEqual((s.run_doc()["agents"][REVIEWER].get("scope_writes") or {}).get("certainty"), "certain")
         for again in (False, True):  # the crew gates send the first stop back once (no `dev progress step`)
             s.hook("subagent-stop", s.payload(

@@ -25,7 +25,10 @@ class CodexPatchAttributionTests(CodexCrew):
     def writes(self, s):
         return s.run_doc()["agents"][REVIEWER].get("scope_writes") or {}
 
-    def test_pending_patch_is_possible_only_for_its_declared_path_and_later_is_exact(self):
+    def unknown(self, s):
+        return sorted(s.run_doc().get("unknown_writes") or {})
+
+    def test_a_pending_patch_owns_only_its_declared_path_and_later_is_exact(self):
         s = self.setup_lanes()
         review = s.begin("git status --short", REVIEWER, "seraph")
         self.assertFalse(review["denied"], review)
@@ -35,14 +38,13 @@ class CodexPatchAttributionTests(CodexCrew):
         (self.api / "api" / "x.py").write_text("value = 1\n")
         (self.api / "api" / "unexplained.py").write_text("unknown = 1\n")
         s.finish(s.execute(review))
-        self.assertEqual(self.writes(s).get("certain"), ["api/unexplained.py"])
-        self.assertEqual(self.writes(s).get("paths"), ["api/unexplained.py", "api/x.py"])
+        self.assertEqual((self.unknown(s), self.writes(s)), (["api/unexplained.py"], {}))
         s.hook("post-tool", s.payload("PostToolUse", tool_response={"success": True}, **patch))
         edits = json.loads((self.state / "calls" / s.sid / ".edits.json").read_text())["edits"]
         self.assertEqual([(e["caller"], e["path"]) for e in edits], [(TANK, str(self.api / "api" / "x.py"))])
         again = s.begin("git status --short", REVIEWER, "seraph")
         s.finish(s.execute(again))
-        self.assertEqual(self.writes(s).get("certain"), ["api/unexplained.py"])
+        self.assertEqual((self.unknown(s), self.writes(s)), (["api/unexplained.py"], {}))
 
     def test_an_out_of_scope_patch_gets_advice_and_a_failed_patch_supplies_no_exact_edit(self):
         s = self.setup_lanes()
@@ -57,7 +59,7 @@ class CodexPatchAttributionTests(CodexCrew):
         self.assertEqual(json.loads(path.read_text()).get("edits", []) if path.exists() else [], [])
         self.assertFalse((self.state / "calls" / s.sid / "patch-builder.json").exists())
 
-    def test_failed_closed_patch_keeps_only_its_targets_possible(self):
+    def test_a_failed_closed_patch_still_owns_only_its_targets(self):
         s = self.setup_lanes()
         review = s.begin("git status --short", REVIEWER, "seraph")
         patch, verdict = self.patch_call(s)
@@ -66,9 +68,7 @@ class CodexPatchAttributionTests(CodexCrew):
         (self.api / "api" / "unexplained.py").write_text("unknown = 1\n")
         s.hook("post-tool", s.payload("PostToolUse", tool_response={"success": False}, **patch))
         s.finish(s.execute(review))
-        writes = self.writes(s)
-        self.assertEqual(writes.get("paths"), ["api/unexplained.py", "api/x.py"])
-        self.assertEqual(writes.get("certain"), ["api/unexplained.py"])
+        self.assertEqual((self.unknown(s), self.writes(s)), (["api/unexplained.py"], {}))
 
     def test_a_successful_patch_in_another_repository_does_not_clear_an_unknown_writer(self):
         s = self.setup_lanes()
@@ -84,7 +84,7 @@ class CodexPatchAttributionTests(CodexCrew):
         s.hook("post-tool", s.payload("PostToolUse", tool_response={"success": True}, **call))
         (self.api / "api" / "x.py").write_text("unknown = 1\n")
         s.finish(s.execute(review))
-        self.assertEqual(self.writes(s).get("certain"), ["api/x.py"])
+        self.assertEqual((self.unknown(s), self.writes(s)), (["api/x.py"], {}))
 
 
 if __name__ == "__main__":

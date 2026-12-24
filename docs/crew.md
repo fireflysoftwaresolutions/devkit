@@ -554,6 +554,12 @@ scope check, `dev crew owner`, and the overlap check of `assign` all match it th
 - The edit check (the Write and Edit tools) also judges the file a write lands on: with links resolved, that file
   must be in the scope too: `docs/**` does not let a member edit `docs/core.py` when it links to `lib/core.py`.
   A new file is judged by its nearest existing folder, and the advice names where the write would land.
+- A glob that starts with `!` leaves files out: `identity/**,!identity/tokens.py` holds everything under `identity/`
+  but that file, wherever the exclusion stands in the list, and a link to an excluded file is excluded too. One
+  member can then own a folder while another works on one file of it: `assign` refuses two scopes only when a file could
+  be in both, and it counts an exclusion only when the exclusion clearly covers the shared files. A scope of
+  exclusions alone is refused. A step's exclusions count for its own globs, so a lane that runs two scoped steps still
+  holds, for everyone else, each file one of them names.
 - A scope whose entries all start with `+` or `-` changes the one the step has: `--scope "+docs/api.md,-lib/old/**"`
   adds a glob and takes one out, written as the step holds it, and the checkout stays. A mix of signed and plain
   entries is refused, and so is a change that leaves no scope.
@@ -957,8 +963,17 @@ uncommitted changes, so its pass alone proves nothing. `dev test plan`, help out
 `dev ci --run --evidence` inspect or describe checks; they do not prove that checks ran. An explicit project override
 must establish that the command checked the same checkout as the reviewed change.
 
-A proof piped into a read-only filter (`dev test | tail -40`) shows it ran, but its receipt holds the filter's exit
-code, so a positive report needs the proof run alone. `dev progress step` is the exception: when the member's lane
+The transcript holds one exit code per shell call. Inside a pipe (`dev test | tail -40`), a redirect, a compound
+command (`dev test; echo done`), or a time limit wrapper (`perl -e 'alarm shift; exec @ARGV' 600 dev test`), that code
+is not the proof's own. For that reason a `dev` command that can be a proof records its own result as it ends: its arguments,
+folder, exit code, and the lines that say what it verified, under the call that ran it. The gates judge that record as
+they judge a proof run alone, so a failure, a partial run, or a run of no tests counts as what it is, whatever the
+shell reported. The record needs the call token, which names the call and the member
+([Who is calling](#who-is-calling)), and it counts only for a call whose text names the proof, in this repository.
+
+With no record, the gates refuse the call as before: the wrapper killed the command, the command never ran, or its
+call carried no token (a permission mode that checks your rules). Then nothing but the shell's code is left, which
+says nothing about the proof, so a positive report needs the proof run alone. `dev progress step` is the exception: when the member's lane
 holds the update that same command recorded (its text and Check) since the call started, the gate takes that record
 as the proof, and the audit trail keeps the warning that the pipe hid the command's exit code. As for every proof,
 the latest call decides: an earlier step of the lane, even one with the same text, never stands in for a later call
@@ -996,16 +1011,23 @@ When the member stops for good, its step ends on evidence: done with a Check ✓
 no report at all, with its own last `dev progress step --check` that starts with ✓. A report without a readable
 status block never borrows an earlier ✓. Otherwise the step ends unverified, for the tech lead to close with evidence
 or reopen. A review-only or
-read-only member whose shell call wrote files ends unverified too. devkit records every Write, Edit, and MultiEdit
-call with its file and its caller. A file that changed during the read-only member's shell call counts as the write
-of whoever's own edit call touched it during that call (a working member, its helper, or the tech lead), and
-nothing is flagged for it. Any other file counts as the read-only member's own write, even inside a working
-member's scope, since a script of the read-only member can write there. It is `possible` when another writer was at
-work on the file, and `certain` otherwise. Another writer was at work when an Edit, Write, or MultiEdit of the file
-was still in flight (the tech lead's included), or when a writing shell call overlapped the read-only member's; when
-a working member's scope holds the file, only that member's shell calls and the tech lead's count. A scope alone
-credits nobody, so a write into an idle member's files unverifies the review. An edit tool's temporary file
-(`<file>.tmp.<pid>.<hex>`) counts as its file.
+read-only member whose shell call wrote files ends unverified too. A file that changed during such a member's shell
+call is credited to the tool call that names it as its own change, never to whoever is left when the others are ruled
+out:
+
+- **An edit call** (Write, Edit, MultiEdit, a Codex patch) of another caller for that file, done or still in flight:
+  the file is that caller's, and nothing is flagged. An edit tool's temporary file (`<file>.tmp.<pid>.<hex>`) counts
+  as its file.
+- **A shell call** that ran meanwhile and whose command names the file and writes it: a redirection into it, `sed -i`,
+  `cp`, or a script whose text names it. A command that only reads the file, or a test run of it, names nothing.
+- **The read-only member's own command** names it: the write is `certain` when no other call names the file, which
+  ends its report unverified, and `possible` when one does.
+- **No call names it:** its writer is unknown, for example a test that writes files, a script, or a program outside
+  the session. Nobody is accused, and no report changes. The tech lead hears of each such file once.
+
+With many lanes in one checkout, ruling out was wrong most of the time: it charged reviewers with other lanes' files.
+The cost is that a read-only member's script that writes a file its command does not name no longer ends the report
+unverified by itself: that file reaches the tech lead, and the next review, as an unknown writer's.
 The tech lead hears of possible writes of one lane at most once in 15 minutes; a certain write is told every time.
 An open step whose scope holds it keeps it, and the review that follows that step lists it (`scope.write` in the
 audit trail). Keeping the step open while gate findings remain is planned.
@@ -1229,7 +1251,7 @@ dashboard and the handoff read, and devkit's audit trail (`dev audit`), publishe
 | `crew.message-closed` | a question that still waited for an answer closed because its run ended or was replaced, with the reason (never its text) |
 | `crew.message-answered`, `crew.message-moot` | a question answered by a SendMessage that names it (with the channel), or one nobody waits on any more because its member ended and holds no open step (with the reason) |
 | `watch.wake` | a `dev watch --wait` woke its agent: the kinds of events, how many, and the time from the oldest event to the wake |
-| `scope.write` | a file a read-only member's shell call changed, counted for whoever's own edit call touched it during that call, otherwise flagged for the read-only member |
+| `scope.write` | a file that changed during a read-only member's shell call: credited to the caller whose tool call names it, flagged for the read-only member when its own command names it, else an unknown writer's |
 | `crew.delegate`, `crew.decline` | work handed to another member, or handed back |
 | `raci.override` | a step assigned to a member the RACI does not make Responsible, with the reason |
 | `caller.refused`, `caller.unverified` | a tech lead's command refused because its caller is not the main session, or allowed without verification in a Codex session whose hook never stamped a call token |

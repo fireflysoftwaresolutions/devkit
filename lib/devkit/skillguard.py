@@ -312,7 +312,7 @@ def executions(agent: str, transcript: str, cwd: str = "") -> list:
         # ts: when the call started (its own record's time), None when no record gives it
         receipts.append({"command": call["command"], "cwd": call["cwd"], "ok": code == 0 and ok,
                          "exit_code": code, "output": output, "context_ok": call.get("context_ok", True),
-                         "ts": call.get("ts")})
+                         "ts": call.get("ts"), "id": call.get("id")})
 
     def invocation(inp, here, rec):
         command = _shell_command(inp)
@@ -368,7 +368,7 @@ def executions(agent: str, transcript: str, cwd: str = "") -> list:
                         and argv[1] in ("-c", "-lc") \
                         and os.path.realpath(argv[0]) in shells and ran[0] not in overridden \
                         and code_default and not any(key in item for key in ("shell", "env", "environment", "PATH"))
-                    finish({"command": ran[0], "cwd": ran[1], "context_ok": default},
+                    finish({"command": ran[0], "cwd": ran[1], "context_ok": default, "id": item.get("id")},
                            code, str(item.get("aggregated_output") or ""),
                            item["status"] == "completed")
                 continue
@@ -386,7 +386,7 @@ def executions(agent: str, transcript: str, cwd: str = "") -> list:
                 if not isinstance(inp, dict):
                     continue
                 if name in SHELL_TOOLS:
-                    calls[use] = invocation(inp, cwd, rec)
+                    calls[use] = dict(invocation(inp, cwd, rec), id=use)
                 elif name == "write_stdin" and str(inp.get("session_id")) in sessions:
                     calls[use] = sessions[str(inp["session_id"])]
             elif p.get("type") == "function_call_output" and use in calls:
@@ -424,7 +424,7 @@ def executions(agent: str, transcript: str, cwd: str = "") -> list:
             if rec.get("type") == "assistant" and c.get("type") == "tool_use":
                 inp = c.get("input") or {}
                 if c.get("name") in SHELL_TOOLS and c.get("id"):
-                    calls[c["id"]] = invocation(inp, cwd, rec)
+                    calls[c["id"]] = dict(invocation(inp, cwd, rec), id=c["id"])
                 elif c.get("name") in gates.READ_TOOLS and c.get("id"):
                     reads[c["id"]] = gates._task_of(inp)
             elif rec.get("type") == "user" and c.get("type") == "tool_result":

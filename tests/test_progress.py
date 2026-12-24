@@ -2337,10 +2337,9 @@ class EstimateRoundingTests(unittest.TestCase):
 
 class ScopeWriteTests(unittest.TestCase):
     # The Code reviewer works review-only while the Senior engineer's step scope holds docs/audit.md. A file that
-    # changed during the reviewer's shell call is the write of whoever's own Write, Edit or MultiEdit touched it
-    # during that call (B-fy1ae3k2ao6: the Security engineer's and the QA engineer's edits were held against the
-    # Business analyst). Every other file is the reviewer's, even inside a working member's scope: a script of the
-    # reviewer can write there, so a scope is no alibi
+    # changed during the reviewer's shell call belongs to the caller whose tool call names it as changed
+    # (B-fy1ae3k2ao6: the Security engineer's and the QA engineer's edits were held against the Business analyst): the
+    # reviewer's when its own command names it, and an unknown writer's when none does
     def setUp(self):
         self.state = TempState().__enter__()
         self.addCleanup(self.state.__exit__, None, None, None)
@@ -2367,6 +2366,10 @@ class ScopeWriteTests(unittest.TestCase):
     def written(self, paths):
         return pg.scope_written("claude", "s1", "a_seraph", paths, now=self.t0 + 30)
 
+    def reviewer_runs(self, command):
+        pg.call_opened("claude", {"session_id": "s1", "tool_use_id": "toolu_seraph_2", "agent_id": "a_seraph",
+                                  "tool_input": {"command": command}}, now=self.t0 + 1)
+
     def test_files_members_edited_during_the_readers_call_are_theirs_and_only_the_rest_is_held(self):
         # this run's case: two members edit with their Edit tool (no shell call open) while the reader's call runs
         from devkit import audit
@@ -2375,6 +2378,7 @@ class ScopeWriteTests(unittest.TestCase):
         launch("a_mouse", "devkit:mouse", "Mouse: audit tests")
         self.edited("a_neo", "docs/audit.md", self.t0 + 5)
         self.edited("a_mouse", "tests/test_audit.py", self.t0 + 6)
+        self.reviewer_runs("sed -i '' 's/a/b/' lib/x.py")
         flagged = self.written(["docs/audit.md", "tests/test_audit.py", "lib/x.py"])
         self.assertEqual((flagged["paths"], flagged["certainty"]), (["lib/x.py"], "certain"))
         self.assertEqual(sorted((r["target"], r["detail"]) for r in audit.query(action="scope.write")),
@@ -2394,10 +2398,24 @@ class ScopeWriteTests(unittest.TestCase):
         self.assertEqual(self.told(), [])
         self.assertNotIn("scope_writes", pg.load_run("claude", "s1")["agents"]["a_seraph"])
 
-    def test_a_readers_write_into_a_working_members_scope_with_no_edit_of_theirs_is_held(self):
-        # the hiding case: the reader's script writes docs/audit.md; the Senior engineer edited it before the call
+    def test_a_file_no_call_names_has_an_unknown_writer_and_is_told_once(self):
+        # the Senior engineer edited docs/audit.md before the call, and the reviewer's script does not name it
         from devkit import audit
         self.edited("a_neo", "docs/audit.md", self.t0 - 60)
+        for _ in range(3):
+            self.assertIsNone(self.written(["docs/audit.md"]))
+        told = [m["text"] for m in pg.load_run("claude", "s1")["messages"] if "unknown writer" in m["text"]]
+        self.assertEqual(len(told), 1, told)
+        self.assertIn("docs/audit.md changed, and no tool call of the session names it", told[0])
+        self.assertNotIn("Seraph", told[0])
+        self.assertEqual({(r["target"], r["detail"]) for r in audit.query(action="scope.write")},
+                         {("unknown writer", "unknown: docs/audit.md")})
+
+    def test_a_readers_command_that_names_a_working_members_file_is_held(self):
+        # the hiding case: the reader's own command writes docs/audit.md, inside the Senior engineer's scope
+        from devkit import audit
+        self.edited("a_neo", "docs/audit.md", self.t0 - 60)
+        self.reviewer_runs("python3 - <<'EOF'\nopen('docs/audit.md', 'a').write('x')\nEOF")
         flagged = self.written(["docs/audit.md"])
         self.assertEqual((flagged["paths"], flagged["certainty"]), (["docs/audit.md"], "certain"))
         (text,) = self.told()
@@ -2407,13 +2425,18 @@ class ScopeWriteTests(unittest.TestCase):
 
     def test_a_file_in_the_scope_of_a_member_whose_shell_call_was_open_is_held_as_possible(self):
         pg.call_opened("claude", {"session_id": "s1", "tool_use_id": "toolu_neo_sh", "agent_id": "a_neo",
-                                  "tool_input": {"command": "python3 -m unittest tests.test_audit"}}, now=self.t0 + 1)
+                                  "tool_input": {"command": "sed -i '' 's/a/b/' docs/audit.md"}}, now=self.t0 + 1)
+        self.reviewer_runs("echo done > docs/audit.md")
         flagged = self.written(["docs/audit.md"])
         self.assertEqual((flagged["paths"], flagged["certainty"]), (["docs/audit.md"], "possible"))
         (text,) = self.told()
         self.assertIn("possibly the shell call of Senior engineer (Neo)", text)
 
     def test_the_review_step_lists_the_files_another_lane_changed_in_the_scope_of_the_work_it_follows(self):
+        self.written(["docs/audit.md"])
+        lines = pg.render_update(pg.load_run("claude", "s1"), branch="b")
+        self.assertIn("changed by another lane: docs/audit.md (unknown writer, unknown)", lines)
+        self.reviewer_runs("echo done > docs/audit.md")
         self.written(["docs/audit.md"])
         lines = pg.render_update(pg.load_run("claude", "s1"), branch="b").splitlines()
         review = next(ln for ln in lines if " 2. review" in ln)
@@ -2423,10 +2446,9 @@ class ScopeWriteTests(unittest.TestCase):
 class ReaderWriteCreditTests(unittest.TestCase):
     # M138 and M146 of release 26.11.16's run: while the review-only Code reviewer's test run was open, the Senior
     # engineer's Edit of a file in his own step's scope reached the disk before its PostToolUse recorded it (the
-    # record came 0.2 s after the reviewer's check), and the reviewer was held to have written it "while no other
-    # writer was at work", its report unverified. An allowed edit is on record from its PreToolUse, so a reading
-    # lane's check meanwhile credits its caller, the tech lead's included; a builder's scope alone is still no alibi
-    # (ScopeWriteTests): only a change nobody else was at work on is the reader's, as certain
+    # record came 0.2 s after the reviewer's check), and the reviewer was held to have written it, its report
+    # unverified. An edit is on record from its PreToolUse, so a reading lane's check meanwhile credits its caller, the
+    # tech lead's included
     def setUp(self):
         from devkit import hooks
         self.hooks = hooks
@@ -2474,39 +2496,37 @@ class ReaderWriteCreditTests(unittest.TestCase):
                                   "last_assistant_message": report}, False, now=time.time())
         return next(st for st in pg.load_run("claude", "s1")["plan"] if st["name"] == "review")
 
-    def test_a_builders_edit_in_flight_when_the_reviewer_is_judged_is_its_possible_write(self):
+    def attributed(self):
+        from devkit import audit
+        return [(r["target"], r["detail"]) for r in audit.query(action="scope.write")]
+
+    def test_a_builders_edit_in_flight_when_the_reviewer_is_judged_is_the_builders(self):
         # M138: the Senior engineer's Edit of a file in his scope is allowed, and the reviewer's check runs before
         # the Edit's PostToolUse
         self.hook("pre-tool", dict(self.edit("a_neo", "tests/test_caller_identity.py", "toolu_neo_edit"),
                                 hook_event_name="PreToolUse"))
-        flagged = self.written(["tests/test_caller_identity.py"])
-        self.assertEqual((flagged["paths"], flagged["certainty"]), (["tests/test_caller_identity.py"], "possible"))
-        (text,) = self.told()
-        self.assertIn("tests/test_caller_identity.py (possibly written by Senior engineer (Neo))", text)
-        self.assertNotIn("unverified", text)
+        self.assertIsNone(self.written(["tests/test_caller_identity.py"]))
+        self.assertEqual((self.told(), self.attributed()),
+                         ([], [("Neo", "attributed: tests/test_caller_identity.py")]))
         gates_passed("a_seraph")  # the reviewer's report passes the crew gates
         self.assertEqual(self.review_ends()["state"], "done")
 
-    def test_a_builders_scope_is_an_alibi_only_while_the_builder_is_at_work_on_the_file(self):
-        # the Code reviewer's finding L1: the same write into the Senior engineer's scope is the reviewer's while he
-        # is idle, and his possible write while his Edit of it is open
-        from devkit import audit
+    def test_a_builders_scope_names_nobody_and_his_open_edit_names_him(self):
+        # the same change of a file in the Senior engineer's scope: an unknown writer's while he is idle, his while
+        # his Edit of it is open
         self.written(["tests/test_caller_identity.py"])
         self.hook("pre-tool", dict(self.edit("a_neo", "tests/test_caller_identity.py", "toolu_neo_edit"),
                                 hook_event_name="PreToolUse"))
         self.written(["tests/test_caller_identity.py"])
-        self.assertEqual([(r["target"], r["detail"]) for r in audit.query(action="scope.write")],
-                         [("Seraph", "certain: tests/test_caller_identity.py"),
-                          ("Seraph", "possible: tests/test_caller_identity.py")])
+        self.assertEqual(self.attributed(), [("unknown writer", "unknown: tests/test_caller_identity.py"),
+                                             ("Neo", "attributed: tests/test_caller_identity.py")])
 
     def test_the_tech_leads_edit_reaches_the_record_before_its_result_so_a_check_meanwhile_credits_it(self):
         # the tech lead's Edit of a file no lane holds: it runs, the file is written, and the reviewer's call is
         # judged before the Edit's PostToolUse
         self.hook("pre-tool", dict(self.edit("main", "lib/x.py", "toolu_main_edit"), hook_event_name="PreToolUse"))
-        flagged = self.written(["lib/x.py"])
-        self.assertEqual((flagged["paths"], flagged["certainty"]), (["lib/x.py"], "possible"))
-        (text,) = self.told()
-        self.assertIn("lib/x.py (possibly written by Tech lead (Morpheus))", text)
+        self.assertIsNone(self.written(["lib/x.py"]))
+        self.assertEqual(self.attributed(), [("Morpheus", "attributed: lib/x.py")])
 
     def test_an_edit_outside_the_scope_runs_with_advice_so_it_names_its_writer(self):
         # the Senior engineer's Edit outside his scope is advised, never refused: it runs, so his file has another
@@ -2516,22 +2536,24 @@ class ReaderWriteCreditTests(unittest.TestCase):
         self.assertNotIn("permissionDecision", out)
         self.assertIn("outside Senior engineer (Neo)'s scope", out)
         self.hook("pre-tool", dict(self.edit("main", "lib/y.py", "toolu_main_edit"), hook_event_name="PreToolUse"))
-        flagged = self.written(["lib/x.py", "lib/y.py"])
-        self.assertEqual((flagged["paths"], flagged["certainty"]), (["lib/x.py", "lib/y.py"], "possible"))
+        self.assertIsNone(self.written(["lib/x.py", "lib/y.py"]))
+        self.assertEqual(sorted(self.attributed()), [("Morpheus", "attributed: lib/y.py"),
+                                                     ("Neo", "attributed: lib/x.py")])
 
     def test_an_edit_that_failed_names_its_caller_no_longer(self):
         data = self.edit("main", "lib/x.py", "toolu_main_failed")
         self.hook("pre-tool", dict(data, hook_event_name="PreToolUse"))
-        self.assertEqual(self.written(["lib/x.py"])["certainty"], "possible")  # in flight: it may have written
+        self.assertIsNone(self.written(["lib/x.py"]))  # in flight: it may have written
         self.hook("post-tool-failure", dict(data, hook_event_name="PostToolUseFailure", error="old_string not found"))
-        self.assertEqual(self.written(["lib/x.py"])["certainty"], "certain")
+        self.written(["lib/x.py"])
+        self.assertEqual(self.attributed(), [("Morpheus", "attributed: lib/x.py"),
+                                             ("unknown writer", "unknown: lib/x.py")])
 
     def test_the_atomic_temp_file_of_an_edit_is_credited_with_it(self):
         # M146: Claude Code writes an edit through <file>.tmp.<pid>.<hex> and renames it into place
         self.hook("pre-tool", dict(self.edit("main", "lib/x.py", "toolu_main_edit"), hook_event_name="PreToolUse"))
-        flagged = self.written(["lib/x.py.tmp.48356.daac1215b767"])
-        self.assertEqual(flagged["certainty"], "possible")
-        self.assertIn("possibly written by Tech lead (Morpheus)", self.told()[0])
+        self.assertIsNone(self.written(["lib/x.py.tmp.48356.daac1215b767"]))
+        self.assertEqual(self.attributed(), [("Morpheus", "attributed: lib/x.py.tmp.48356.daac1215b767")])
 
 
 LANE_REPORT = ("**[Firefly> DevKit · Security engineer (The Keymaker)]** acme/api · `main` · {task}\n"

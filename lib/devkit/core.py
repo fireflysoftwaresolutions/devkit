@@ -1291,15 +1291,12 @@ def _json_deeper(v, text) -> bool:
     brackets = (b"[", b"{") if isinstance(text, (bytes, bytearray)) else ("[", "{")
     if sum(text.count(b) for b in brackets) <= JSON_MAX_DEPTH:
         return False
-    todo = [(v, 1)]
-    while todo:
-        x, depth = todo.pop()
-        items = x.values() if isinstance(x, dict) else x if isinstance(x, list) else None
-        if items is None:
-            continue
+    level, depth = [v] if type(v) in (dict, list) else [], 0  # one level at a time, and only what can nest further
+    while level:
+        depth += 1
         if depth > JSON_MAX_DEPTH:
             return True
-        todo.extend((y, depth + 1) for y in items)
+        level = [y for x in level for y in (x.values() if type(x) is dict else x) if type(y) in (dict, list)]
     return False
 
 
