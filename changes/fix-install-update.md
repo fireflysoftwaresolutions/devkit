@@ -1,0 +1,6 @@
+### Fixed
+
+- With Claude Code or Codex turned off in `dev setup`, `dev config` no longer lists every skill as removed from that
+  agent, and `dev config repair` no longer reinstalls every skill at each session start.
+- `dev bug report --title` sends one report, yours. It also sent an automatic copy without your description, and
+  every such copy landed on one bug nobody could act on. A copy still waiting on your Mac is dropped, not sent.

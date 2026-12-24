@@ -37,6 +37,9 @@ BUGS = core.STATE / "bugs"
 CRASHES = core.STATE / "crashes"
 SOURCE = core.DEVKIT_HOME  # the devkit copy that runs; frames under its lib/devkit are devkit's own
 KINDS = ("crash", "hook", "guard", "command")
+# The kinds automatic capture reports. A `command` misbehaves without an error, so only its reporter's words tell it,
+# and an automatic report carries none: file_report queues the titled report itself, with nothing captured beside it
+AUTOMATIC_KINDS = tuple(k for k in KINDS if k != "command")
 IMPACT = {"blocked": 3.0, "detoured": 1.0, "minor": 0.3}
 LOCAL = "<local>"
 MAX_FRAMES = 5
@@ -442,11 +445,13 @@ def capture_report(occ: dict) -> dict:
     result = {"status": "invalid", "fingerprint": ""}
     if occ.get("_authority") is not _CAPTURE_AUTHORITY or getattr(_CAPTURING, "active", False):
         return result
+    if occ.get("kind") == "command":  # told only in its reporter's words: file_report queues those, titled
+        return {**result, "status": "manual"}
     _CAPTURING.active = True
     try:
         payload = _automatic_payload(occ)
         result["fingerprint"] = payload["fingerprint"]
-        if len(json.dumps(payload).encode()) > _AUTOMATIC_LIMIT or payload["kind"] not in KINDS:
+        if len(json.dumps(payload).encode()) > _AUTOMATIC_LIMIT or payload["kind"] not in AUTOMATIC_KINDS:
             return result
         private = bool(occ.get("security"))
         destination = "private" if private else "public"
@@ -3086,6 +3091,12 @@ def _flush_automatic(client, now):
                 counts["held"] += 1
                 continue
             if item["state"] in _SETTLED:
+                continue
+            if item["payload"]["kind"] not in AUTOMATIC_KINDS:  # the copy devkit 26.11.19 to 26.12.0 queued
+                # beside a titled report: no description, so nothing to act on; the titled report goes on its own
+                item.update(state="expired", error_code="no_description")
+                _write_json(path, item)
+                counts["retired"] += 1
                 continue
             stem = _digest([item["payload"]["fingerprint"], item["destination"], item["payload"]["version"]])
             canonical = box / (stem + ".json")
