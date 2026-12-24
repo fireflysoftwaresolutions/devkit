@@ -332,7 +332,7 @@ process the work gets, so a one-line fix stays a one-line fix.
 
 | Size | When | What it gets |
 | --- | --- | --- |
-| Fix | One cause, one place, no contract changes | A failing test, the fix, and a check; a typo in a text needs no test. No plan, no document |
+| Fix | One cause, one place, no contract changes | A failing test, the fix, and a check; a typo in a text needs no test. No plan, no document, and no message before the end |
 | Feature | New behavior inside an existing design | A short spec with criteria, tests first, build, review |
 | Product | A new system or module, several contracts, or a change of architecture | Every stage below, with a gate |
 
