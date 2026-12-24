@@ -1221,10 +1221,10 @@ first error line, and the path to the full log.
 
 | Command | Effect |
 | --- | --- |
-| `dev test` | Last failures first; if they pass, the affected tests. On a branch 100 or more files from its base whose changes reach 50 or more test files, it starts none of them and names the tests of the files you touched now (`dev test --affected` runs them all) |
+| `dev test` | Last failures first; if they pass, the affected tests. On a branch 100 or more files from its base whose changes reach 50 or more test files, it runs only those your uncommitted changes reach and says what it left out (`partial` in `--json`); with nothing uncommitted it starts none and names the command for your last commit (`dev test --affected` runs them all) |
 | `dev test run [<paths>…] [--failed \| --affected \| --all]` | These test files, directories, or runner ids; or only the last failures, only the affected tests, or the full suite. With none of them, what `dev test` runs, and it starts a wide branch's selection too |
 | `dev test plan [--all]` | What would run and why (changed file → tests), with the time estimate; runs nothing. `--all`: the whole suite, its full-run time, and the slowest files |
-| `dev test prove [<tests>…] [--runs N]` | For each new or changed test, in a temporary copy: it passes `N` times with your change (default 5) and fails with the production files, the changed test helpers and fixtures, and the changed helper code of a Python test module (outside its tests), restored from the base. Each case of a parametrized test has its own row. A test proves the change only by its own failure, never by another test's error. Verdicts: proves the change, does not test the change, flaky, fails with the change, did not run without the change, and cannot be proven when, without the change, it imports a file the change adds or stops at an import or in its class or module setup, before any assertion. A test no runner here can run, or a named file that is no test, is listed as not proven with the reason |
+| `dev test prove [<tests>…] [--runs N]` | For each new or changed test, in a temporary copy: it passes `N` times with your change (default 5) and fails with the production files, the changed test helpers and fixtures, and the changed helper code of a Python test module (outside its tests), restored from the base. Each case of a parametrized test has its own row. A test proves the change only by its own failure, never by another test's error. Verdicts: proves the change, does not test the change, flaky, fails with the change, did not run without the change, and cannot be proven when, without the change, it imports a file the change adds, stops at an import, fails in its setup or teardown (a fixture, `setUp`, a class or module setup) rather than in its body, or is skipped. A test no runner here can run, or a named file that is no test, is listed as not proven with the reason |
 | `dev test audit [<paths>…] [--changed] [--min-severity low\|medium\|high] [--rule RULE]` | Tests that cannot fail: no or trivial assertions, empty bodies, swallowed failures, skips without a reason, sleeps, and more. `--changed`: only test files changed on this branch, staged, unstaged, or untracked. Default severity shown: medium and up. `--rule` repeats |
 
 In a crew lane, `dev test`, `dev test plan`, and `dev test prove` without named tests take only the changed files
@@ -1252,9 +1252,9 @@ first three, and says that `dev test run <test files>` runs them (`outside_lane`
 
 Exit codes: `0` when the tests pass or nothing needs to run, `1` when a test fails, and `2` when a selection ran no
 test at all (a mistyped path, a filter that matches nothing), no runner fits, or plain `dev test` did not start a wide
-branch's selection. `dev test prove` exits `0` when every test that ran proves the change (a test skipped in every run is listed as
-skipped, neither proven nor failing), `1` when one does not, and `2` when none could be proven or no test is left that
-a runner here can run; `dev test audit` exits `1` on a high finding.
+branch's selection. `dev test prove` exits `0` when a test proves the change and none fails to (a skipped test and one
+that cannot be proven are listed and change nothing), `1` when a test passes without the change, fails with it, is flaky,
+or did not run, and `2` when none could be proven or no test is left that a runner here can run; `dev test audit` exits `1` on a high finding.
 
 `dev test prove --isolated-imports [test files] --runs N [--since REF] [--json]` uses the current Python's
 isolated direct-unittest path for eligible prevention receipts. Ordinary `prove` keeps causal output but writes

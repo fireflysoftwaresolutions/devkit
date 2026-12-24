@@ -61,6 +61,13 @@ is one only inside the `testpaths` of the nearest pytest configuration (`pytest.
 `pyproject.toml` and tests (a worker package), has its own runner: the outer project's full pytest run leaves its
 folder out, so the two suites never share one process.
 
+A package with no pytest configuration of its own takes the one of the nearest parent folder, as pytest does. When that configuration's
+`testpaths` hold the package's tests, or when it belongs to a uv workspace that has the package as a member, devkit runs
+the package's tests from that folder: a test that imports `packages.lockers.tests.helpers` finds it, and its id is
+`packages/lockers/tests/test_size.py::test_small[1]`, as `uv run pytest` prints it there. Without a `.venv`,
+`uv run --project packages/lockers` keeps the package's own environment. Any other package runs in its own folder, and so
+does one whose tests a CI step or the delivery policy runs there: the command that the project declares wins.
+
 devkit runs `node` itself, not `npm test`, so it gives no runner to a script it cannot reproduce exactly: one that
 builds before its tests (a `pretest` script, `tsc && node --test dist/test/`, `npm run build && node --test`), which
 would leave the tests to run on stale output, one that passes a Node option devkit does not know without `=`
@@ -85,7 +92,7 @@ devkit maps the files you changed to the tests that can see them:
 | A file that a code file names by its whole path (`'lib/devkit/state.py'` in a script) | the tests of that code file |
 | Any file under a folder that a test walks (`(ROOT / "lib" / "devkit").rglob("*.py")`, `os.walk("pkg")`) | that test, though it imports nothing |
 | Lint, format, or release tool configuration | nothing |
-| Documentation | nothing, unless code reads the file by name |
+| Documentation | nothing, unless code names the file outside its comments |
 | A file no test maps to | the tests of its directory or package, widened up to all tests, never nothing |
 | Build files, lockfiles, test configuration, shared fixtures, CI files | everything: they can break any test |
 
@@ -96,19 +103,25 @@ When the radius is everything, devkit runs the part it selected, names the file 
 full run takes, instead of starting hours of tests on its own. Run the full suite once, before the push: `dev ci --run`.
 
 A branch far from its base, such as a long-lived integration branch, reaches much of the suite the same way. When the
-branch differs from its base in 100 or more files and they reach 50 or more test files, plain `dev test` does not start
-them. It says how many test files and how long they take, names the tests of the files you touched now (your
-uncommitted changes), and exits with code `2`:
+branch differs from its base in 100 or more files and they reach 50 or more test files, plain `dev test` runs only the
+tests that your uncommitted changes reach. Its exit code is theirs, and it says what it left out (`partial` in `--json`,
+with the files that ran and the ones left out):
+
+```text
+! partial: this branch reaches 205 test file(s), too many to start here, so only those of your uncommitted changes ran
+  → the other 204 (~110m00s): dev test --affected, or dev ci --run before the push
+```
+
+A partial pass is evidence for your uncommitted changes only. When nothing is uncommitted, or the uncommitted changes
+reach 50 or more test files too, it starts nothing and exits with code `2`:
 
 ```text
 ! not started: this branch differs from origin/main in 1,388 file(s), which reach 205 test file(s) (~111m00s)
-  → the tests of the files you touched now: dev test run tests/test_parser.py
+  → the 3 test file(s) your last commit reaches: dev test --since HEAD~1
   → or compare with the commit your work started from: dev test --since <ref> · all 205 of them: dev test --affected
 ```
 
-Run the command it names, compare with the commit your work started from (`dev test --since <ref>`), or run the whole
-selection with `dev test --affected`. Only plain `dev test` holds back: `dev test run`, with or without paths, starts
-what it selects.
+Only plain `dev test` holds back: `dev test run`, with or without paths, starts what it selects.
 
 Mapping is fast: under half a second on repositories of a few thousand files.
 
@@ -116,6 +129,13 @@ Mapping is fast: under half a second on repositories of a few thousand files.
 
 A selection that runs no test (a mistyped name, a filter that matches nothing) exits with code 2 and says which
 selector and which changed files were involved. A runner's own "no tests found" is not accepted as success.
+
+### Nothing keeps running after a run
+
+Each run has a session of its own. When the runner ends, devkit stops what the tests left running in it, such as a
+server that a test started and never closed. Ctrl-C, a stopped agent task, and a closed terminal stop the runner and
+every process it started too, and `dev test prove` then removes its copy. A process that moves to a session of its own
+(a daemon) and a container are outside devkit's reach: stop them in the test's teardown.
 
 ### Interrupted runs are incomplete
 
@@ -353,9 +373,23 @@ run ends. A run that crashed or was killed leaves its copy behind: the next `dev
 than a day whose process is gone, and says how many. `dev du` names them, with their size, on its devkit scratch
 files row.
 
+Only a failure inside a test's body proves the change. When, without your change, what fails is around the body (a pytest
+fixture's setup or teardown, unittest's `setUp` or `tearDown`, a class or module setup), or the runner skips the test
+or expects its failure, the test "cannot be proven": its own assertions said nothing. When the body fails and its
+teardown fails too, the body's failure counts. devkit cannot tell a failing hook from a failing body for the other
+runners (a `beforeEach` in Jest, Vitest, or Node, JUnit's `@BeforeEach`) or in a unittest cleanup (`addCleanup`), so
+read the failure's message there.
+
 A test that its runner skips in every run with your change (a `skipif`, a missing dependency) ran neither way: it is
-listed as skipped, with a warning, as neither proven nor failing. The command exits `0` when every test that ran proves
-the change, `1` when one does not, and `2` when none could be proven because each was skipped.
+listed as skipped, with a warning, as neither proven nor failing. A test that is skipped or cannot be proven leaves the
+exit code to the others: the command exits `0` when a test proves the change and none fails to, `1` when a test passes
+without the change, fails with it, is flaky, or did not run, and `2` when none could be proven.
+
+**A new module, and a later change to it.** A test of a module that your branch adds stops at its import without the
+branch, before any assertion, so it is listed as "imports a file the change adds," and the command exits with `2` when
+there is nothing else to prove. That is the honest answer: no run without the module can reach the assertion. To prove a
+later change on the same branch, name the commit before it, so that only that change is undone:
+`dev test prove --since <ref>`, or `--since HEAD` for your uncommitted changes. The output says so when it applies.
 
 - **Each case on its own.** A parametrized test is reported case by case, by its id (`test_label[None]`,
   `test_label[a]`), each with its own result with and without the change.
@@ -364,6 +398,10 @@ the change, `1` when one does not, and `2` when none could be proven because eac
   that folder imports or names in quotes is a helper (a harness, a fake), so it counts as part of the change. Name it
   to prove it as a test: `dev test prove test/protocol.mjs`. A plain script fails by its exit code, never on an
   assertion, so one that imports a changed helper cannot be proven.
+- **Specs that compile together.** A runner that builds all its specs as one program (an Angular project's `ng test`)
+  reports no test when that build fails. If the specs use a name that only your change adds, the run without the change
+  does not compile, and none of them can be proven. Undo less with `--since <ref>`, or change the behavior by hand (one
+  wrong value that still compiles), see the test fail, and put the code back.
 - **What cannot run here is listed, not fatal.** A changed test that no runner here can run (no runner for its
   language, `node` missing, or left out by `--runner`) and a named file that is no test are listed under "not proven"
   with the reason; the other tests are proven. When nothing is left to prove, the command exits with `2` and lists
