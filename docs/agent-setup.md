@@ -347,6 +347,8 @@ Codex's SessionEnd hook, whose limit is 3 seconds, has 2.4 seconds, not the 8 of
 - **Bookkeeping gives way.** Work that the next hook does again (reconciling the main session's calls, continuity,
   the shell prompt's facts, the status block's record, message delivery, and the scratch-folder checks) starts only
   while more than half of the budget is left. What a run skipped is written once to `hooks.log`.
+- **The required-skills check has 4 seconds.** It reads the turn's transcript. When it takes longer, the turn goes on
+  without being asked for a skill, `hooks.log` says so, and the next check reads on from where this one stopped.
 - **A large run costs little to read.** A hook process reads a run once while the run is unchanged, however many of
   its parts need it. A run file that no one wrote for 12 hours is not parsed to learn that it is idle (24 hours for
   the check that finds a member's stop under a new session ID). Messages settled for a day leave the live run for its
