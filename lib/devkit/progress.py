@@ -8838,9 +8838,10 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
       the file and may write it (_names_write).
     A file only other callers' calls name is theirs: audited as attributed, and nothing is flagged. One the reading
     lane's own command names is held against it in `scope_writes`: "certain" when no other call names it, "possible"
-    when one does. Only a certain file makes the lane's report unverified (_end_member_step). A file no call names has
-    an unknown writer (a script, a test that writes, a program outside the session): nobody is accused, and the tech
-    lead hears of it once (_tell_unknown_writes). An open step whose scope holds a held or unknown file keeps it
+    when one does. A file no call names is the reading lane's too, certain, when nobody else could have written it
+    (_nobody_else); else it has an unknown writer (a script, a test that writes, a program outside the session): nobody
+    is accused, and the tech lead hears of it once (_tell_unknown_writes). Only a certain file makes the lane's report
+    unverified (_end_member_step). An open step whose scope holds a held or unknown file keeps it
     (`other_writes`), which the review step after it lists; the audit trail gets a scope.write record per kind. -> the
     lane's scope_writes, or None without a lane or when it has none."""
     from . import crew
@@ -8872,18 +8873,23 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
                 out.append((str(e.get("caller") or ""), False))
         return out
     named = {p: naming(p) for p in paths}
+    alone = not all(named.values()) and _nobody_else(agent, sid, aid, base, start, now, calls, edits)
     with _tx(agent, sid):
         run = load_run(agent, sid)
         lane = ((run or {}).get("agents") or {}).get(aid)
         if not lane:
             return None
         chain = set(lane_chain(run, aid))
-        owned, held, maybe_by, unknown = {}, {}, {}, []
+        alone = alone and not any(k != aid for k, _ in running_agents(run))  # a lane may have started meanwhile
+        owned, held, maybe_by, unknown, by_exclusion = {}, {}, {}, [], []
         for p in paths:
             # the reading lane's own edit call is advice's to judge, never evidence here
             who_ = list(dict.fromkeys(k for k, edit in named[p] if not (edit and k in chain)))
             others = [k for k in who_ if k not in chain]
-            if not who_:
+            if not who_ and alone:
+                held.setdefault("certain", []).append(p)
+                by_exclusion.append(p)
+            elif not who_:
                 unknown.append(p)
             elif len(others) == len(who_):
                 owned.setdefault(others[0], []).append(p)
@@ -8906,9 +8912,13 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
             maybe = [f"{_shown(files)} (possibly the shell call of {_or_names(run, list(ks))})"
                      for ks, files in maybe_by.items()]
             if held.get("certain"):
-                text = (f"devkit: {name} works {level}, and its shell call wrote {_shown(held['certain'])}: the command "
-                        "names it, and no other call does. Its report counts as unverified: check the change (git "
-                        "diff), keep or revert it, then close its step with evidence." +
+                by_name = [p for p in held["certain"] if p not in by_exclusion]
+                why = "; ".join(x for x in (
+                    f"its command names {_shown(by_name)}, and no other call does" if by_name else "",
+                    f"no call names {_shown(by_exclusion)}, and {NOBODY_ELSE}" if by_exclusion else "") if x)
+                text = (f"devkit: {name} works {level}, and its shell call wrote {_shown(held['certain'])}: {why}. Its "
+                        "report counts as unverified: check the change (git diff), keep or revert it, then close its "
+                        "step with evidence." +
                         (f" Also changed during it: {'; '.join(maybe)}." if maybe else ""))
             else:
                 text = (f"devkit: during a shell call of {name}, which works {level}, {' and '.join(maybe)} changed; "
@@ -8930,7 +8940,8 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
                lane=k[:16], paths=mine[:20], count=len(mine), project=run.get("project") or "",
                why=f"a tool call of {_name_of(run, k)} during {who}'s shell call names it")
     for c, files in held.items():
-        extra = {"severity": "warning"} if c == "certain" else \
+        extra = {"severity": "warning", **({"why": f"no call names {_shown(by_exclusion)}, and {NOBODY_ELSE}"}
+                                           if by_exclusion else {})} if c == "certain" else \
             {"writers": sorted({_name_of(run, k) for ks in maybe_by for k in ks})}
         _audit("scope.write", who, f"{c}: {', '.join(files[:20])}"[:600], "detected", lane=aid[:16],
                paths=files[:20], certainty=c, count=len(files), project=run.get("project") or "", **extra)
@@ -8939,6 +8950,82 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
                paths=unknown[:20], certainty="unknown", count=len(unknown), project=run.get("project") or "",
                why=f"changed during {who}'s shell call, and no tool call names it")
     return writes
+
+
+NOBODY_ELSE = ("nobody else could have written it: no other crew member works or left a command running, the tech lead "
+               "had no call that writes, and no other agent session is open in this checkout")
+# a command that may leave a process of its own behind when its call ends: `… &`, nohup, setsid, disown
+_DETACHES = re.compile(r"(?<![&>|])&(?![&>\d])|\b(?:nohup|setsid|disown)\b")
+
+
+def _nobody_else(agent: str, sid: str, aid: str, base: str, start: float, now: float, calls: list, edits: list) -> bool:
+    """Is lane `aid` the only one that could have written into checkout `base` since `start`? True only when devkit can
+    read all of it and finds nobody else; anything it cannot read makes it False, so a doubt accuses nobody:
+    - no other lane of the run, a helper's or its member's included, works or ended since `start`, and no launch waits
+      for its agent; none of the ended ones left a command running in the background;
+    - no other caller has a call open that may write, ran one or an edit since `start`, or ran one whose process may
+      still live (it failed, was cut off, or detached a process). A call that only reads (call_reads), such as the
+      tech lead's `dev watch --wait`, writes nothing;
+    - the tech lead has no command in the background but one that only reads;
+    - no other agent session is live in that checkout (_other_session_in).
+    Codex keeps no record devkit can read of the commands that run on after their result, so there it is False."""
+    from . import continuity, gates
+    try:
+        if agent != "claude" or not base:
+            return False
+        sess, run = state.read(session_path(agent, sid)), load_run(agent, sid)
+        if not isinstance(sess, dict) or not isinstance(run, dict):
+            return False
+        lanes_ = {k: v for k, v in (run.get("agents") or {}).items() if k != aid}
+        if any(v.get("state") == "running" or not isinstance(v.get("finished"), (int, float)) or v["finished"] >= start
+               for v in lanes_.values()) or any(k != aid for k in sess.get("subagents") or {}):
+            return False
+        if any(v.get("state") == "pending" and now - (v.get("ts") or now) < LAUNCH_TTL
+               for v in (sess.get("launches") or {}).values() if isinstance(v, dict)):
+            return False
+        if any(str(e.get("caller")) != aid for e in edits) or \
+                any(str(e.get("caller")) != aid and not e.get("reads") for e in calls):
+            return False
+        for c in shells_since(sid, 0, now, strict=True):
+            if str(c.get("caller")) == aid or c.get("reads"):
+                continue
+            left = not c.get("exited") and not c.get("background")  # the transcript says how a background one ended
+            if (c.get("closed") or now) >= start or left or _DETACHES.search(str(c.get("cmd") or "")):
+                return False
+        main = str(sess.get("transcript") or "")
+        for path in [main] + [continuity.member_transcript(main, k) for k in lanes_]:
+            if not path or not 0 < os.path.getsize(path) <= gates.MAX_BYTES:  # past it, only the end would be read
+                return False
+            for job in gates.background_work(path):
+                if job["id"] != aid and not call_reads(job["command"], base):
+                    return False
+        return not _other_session_in(base, agent, sid)
+    except Exception:  # noqa: BLE001 - what cannot be read rules nobody out
+        return False
+
+
+def _other_session_in(base: str, agent: str, sid: str) -> bool:
+    """May another agent session of this Mac be at work in checkout `base`: one whose record names it, a folder in it or
+    one that holds it (a session started in ~), or whose run has a working lane there? A session that ended, whose
+    process is gone, or whose conversation goes on under a newer id is none; one whose record or process devkit cannot
+    read may be."""
+    from . import approvals
+    here = core.real(base)
+    for f in SESSIONS.glob("*.json"):
+        rec = state.read(f)
+        if not isinstance(rec, dict):
+            return True
+        if (rec.get("agent"), str(rec.get("session"))) == (agent, str(sid)) or rec.get("ended") or \
+                rec.get("superseded_by") or rec.get("run_moved_to"):
+            continue
+        if approvals.pid_alive(rec.get("pid"), rec.get("pid_start")) is False:
+            continue
+        run = load_run(str(rec.get("agent") or ""), str(rec.get("session") or ""))
+        places = [rec.get("top") or rec.get("cwd") or here] + [
+            v.get("checkout") for _, v in running_agents(run or {}) if v.get("checkout")]
+        if any(core.is_under(here, core.real(str(p))) or core.is_under(core.real(str(p)), here) for p in places):
+            return True
+    return False
 
 
 def _names_write(base: str, rel: str, cmd: str) -> bool:

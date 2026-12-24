@@ -8,9 +8,9 @@
 
 ### Changed
 
-- A file that changes during a reviewer's command is credited to the call that names it. A file no call names has an
-  unknown writer: the tech lead hears of it once, and the reviewer is not blamed. A read-only member's script that
-  writes a file its command does not name no longer ends its report unverified.
+- A file that changes during a reviewer's command is credited to the call that names it. A file no call names is the
+  reviewer's, and ends its report unverified, only when nobody else could have written it. Otherwise its writer is
+  unknown: the tech lead hears of it once, and the reviewer is not blamed.
 
 ### Fixed
 
