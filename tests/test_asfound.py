@@ -121,6 +121,7 @@ class MapTests(unittest.TestCase):
                                       f"| Load | {answer} | {source} |\n")
         self.assertEqual(left("40 a minute"), ["Load: no source"])
         self.assertEqual(left("unknown"), ["Load: unknown, and not how to learn it"])
+        self.assertEqual(left("pendiente"), ["Load: no answer"])
         self.assertEqual(left("unknown: read the November access log"), [])
         self.assertEqual(left("40 a minute", "the November access log"), [])
 

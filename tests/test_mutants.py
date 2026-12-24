@@ -78,6 +78,18 @@ class MutantTests(LockersRepo):
         ids = re.findall(r"✗ (\w{8}) ·", re.sub(r"\x1b\[\d+m", "", out))
         self.assertEqual(len(ids), len(set(ids)), out)
 
+    def test_an_accepted_fault_stays_with_its_function(self):
+        one = "def late(days):\n    return days > 3\n"
+        twin = "def early(days):\n    return days > 3\n\n\n" + one
+        def ids(code):
+            return {(where, said): k for k, where, said in mutants.named("fees.py", code)}
+        before, after = ids(one), ids(twin)
+        self.assertEqual(before[("late", "> to >=")], after[("late", "> to >=")])
+        self.assertNotEqual(after[("early", "> to >=")], after[("late", "> to >=")])
+
+    def test_a_form_feed_in_another_language_keeps_the_line_numbers(self):
+        self.assertEqual([n for n, s, _ in mutants.text_faults("a = 1;\n\x0c\nb = a < 3;\n") if s == "< to <="], [3])
+
     def test_a_bad_range_and_a_file_that_is_no_text_are_refused_plainly(self):
         self.assertEqual(self.plant(EDGES, "--lines", "abc")[0], 2)
         (self.top / "lockers" / "old.py").write_bytes("# caf\xe9\nx = 1\n".encode("latin-1"))

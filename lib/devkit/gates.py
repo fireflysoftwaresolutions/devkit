@@ -938,7 +938,7 @@ def _attempts(proof, receipts, cwd, agent, repo=""):
             missed = receipt["unproven"]
         if any(w in ("--help", "-h", "--version") for w in words):
             continue
-        if proof == "dev test" and words[:3] == ["dev", "test", "audit"]:
+        if proof == "dev test" and words[:2] == ["dev", "test"] and words[2:3] in (["audit"], ["red"], ["mutants"]):
             continue  # an audit proves its own procedure, not that tests executed
         if _ran(proof, [words]):
             relevant.append((receipt, "dev test prove" if words[:3] == ["dev", "test", "prove"] else proof, words))

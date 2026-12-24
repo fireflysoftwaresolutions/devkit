@@ -66,6 +66,8 @@ def close(project: str, topic: str, words, said: str, day: str = "") -> dict:
     if not words:
         raise ValueError("give the words that name the topic, in each language it may be asked in: --words "
                          "\"pilot, piloto\"")
+    if any(not re.search(r"\w", _plain(w)) for w in words):
+        raise ValueError("a word of signs alone finds no question: give one with letters")
     topic, said = _one_line(topic, "the topic"), _one_line(said, "what the developer said: --said \"…\"")
     n = max([int(t["id"][1:]) for t in load(project)] or [0]) + 1
     line = (f"- C{n} · {day or time.strftime('%Y-%m-%d')} · {topic} · words: {', '.join(words)} · said: “{said}”")
@@ -89,14 +91,23 @@ def reopen(project: str, topic_id: str, why: str) -> dict:
 def _plain(text) -> str:
     """Words as they sound the same however they are typed: no case, no accents, one space for any other sign."""
     bare = "".join(c for c in unicodedata.normalize("NFKD", str(text or "")) if not unicodedata.combining(c))
-    return " " + re.sub(r"[\W_]+", " ", bare.casefold()).strip() + " "
+    return " " + " ".join(re.sub(r"[^\w+#]|_", " ", bare.casefold()).split()) + " "
+
+
+# scripts written without spaces between words: there, the topic's word is looked for inside the text
+_NO_SPACES = re.compile("[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+
+
+def _names(asked: str, word: str) -> bool:
+    w = _plain(word)
+    return bool(re.search(r"\w", w)) and (w.strip() in asked if _NO_SPACES.search(w) else w in asked)
 
 
 def match(project: str, text: str):
     """The closed topic `text` asks about, or None."""
     asked = _plain(text)
     for t in load(project):
-        if not t["open"] and any(_plain(w) in asked for w in t["words"] if _plain(w).strip()):
+        if not t["open"] and any(_names(asked, w) for w in t["words"]):
             return t
     return None
 

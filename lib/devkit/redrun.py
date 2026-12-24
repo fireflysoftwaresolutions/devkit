@@ -41,17 +41,26 @@ _NOT_COMPILED = re.compile(r"cannot find symbol|unresolved reference|undefined: 
                            r"the (?:current context|namespace)|does not contain a definition for|has no exported member|"
                            r"Property '\w+' does not exist on type|Cannot find name '\w+'|Call to undefined (?:method|"
                            r"function)|Class \S+ not found|cannot find (?:function|value|struct|type) `", re.I)
+# the name a compiler misses, and the names a test framework gives: a missing one of those is a missing import
+_MISSED = re.compile(r"[Nn]ame '(\w+)'|symbol:\s+(?:class|method|variable)\s+(\w+)|undefined: (\w+)|reference:? '?(\w+)")
+_FRAMEWORK = re.compile(r"(describe|it|test|expect|jest|vi|Test|Assertions?|Assert\w*|assert\w+|(before|after)(Each|All)|"
+                        r"(Before|After)(Each|All)|ParameterizedTest|Fact|Theory|testing|require)")
 _NO_FUNCTION = re.compile(r"\bis not a (?:function|constructor)\b")
 
 
 def _own_module(top, name: str) -> bool:
-    """Is the missing module the project's own: a relative path, or a package or module somewhere in its tree?"""
+    """Is the missing module the project's own: a relative path, or a package or module Python could import from a
+    folder of the tree (one that is no package itself)? At the root, src and lib a folder needs no __init__.py."""
     from . import testx
     if name.startswith((".", "@/", "~/")):
         return True
     first = name.split(".")[0]
-    return any(first in f.split("/")[:-1] or f.rpartition("/")[2] == f"{first}.py"
-               for f in testx._ls(str(top), "-co", "--exclude-standard"))
+    files = set(testx._ls(str(top), "-co", "--exclude-standard"))
+    if any(f.startswith(f"{d}{first}/") and f.endswith(".py") for f in files for d in ("", "src/", "lib/")):
+        return True
+    homes = [f[:-len(tail)] for f in files for tail in (f"{first}/__init__.py", f"{first}.py")
+             if f == tail or f.endswith("/" + tail)]
+    return any(f"{h}__init__.py" not in files for h in homes)
 
 
 def _own_name(top, name: str) -> bool:
@@ -59,8 +68,11 @@ def _own_name(top, name: str) -> bool:
     if "." in name:
         return _own_module(top, name)
     from . import testx
-    return _own_module(top, name) or bool(testx._git(str(top), "grep", "-lIwE", "--untracked",
-                                                    f"(class|def|function|func|fun)[[:space:]]+{re.escape(name)}"))
+    if _own_module(top, name):
+        return True
+    repo = testx._Repo(str(top))  # a class or a helper of the test itself is the test's mistake, not code to come
+    return any(f and not repo.is_test(f) for f in testx._git(
+        str(top), "grep", "-lIwE", "--untracked", f"(class|def|function|func|fun)[[:space:]]+{re.escape(name)}").splitlines())
 
 
 def judge(top, case: dict) -> tuple:
@@ -90,7 +102,13 @@ def _not_compiled(res) -> str:
         text = Path(res.get("log") or "").read_text(errors="replace") if res.get("rc") else ""
     except OSError:
         return ""
-    return next((_first(ui.ANSI_RE.sub("", ln)) for ln in text.splitlines() if _NOT_COMPILED.search(ln)), "")
+    lines = ui.ANSI_RE.sub("", text).splitlines()
+    for i, ln in enumerate(lines):
+        if _NOT_COMPILED.search(ln):  # javac names the symbol on one of the next lines
+            m = _MISSED.search("\n".join(lines[i:i + 5]))
+            if not (m and _FRAMEWORK.fullmatch(next(g for g in m.groups() if g))):
+                return _first(ln)
+    return ""
 
 
 def _first(message: str) -> str:

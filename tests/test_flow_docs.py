@@ -140,8 +140,16 @@ class DocTests(unittest.TestCase):
         head = "| Id | Where | Difference | Settled by |\n| --- | --- | --- | --- |\n"
         for cell in ("abierto", "Pendiente", "open: ask Ana", "OPEN", "por decidir", "", "?", "sin resolver"):
             self.assertEqual(len(self.check("differences", head + f"|X1|a|b|{cell}|")), 1, repr(cell))
-        for cell in ("the API's name (A4)", "openid names win", "no: both stay, A5"):
+        for cell in ("**open**", "still open", "aún abierto", "_pendiente_", "TODO: ask"):
+            self.assertEqual(len(self.check("differences", head + f"|X1|a|b|{cell}|")), 1, repr(cell))
+        for cell in ("the API's name (A4)", "openid names win", "no: both stay, A5", "Open API wins (A3)",
+                     "todo el flujo usa el nombre del API"):
             self.assertEqual(self.check("differences", head + f"| X1 | a | b | {cell} |"), [], cell)
+
+    def test_a_heading_with_a_note_behind_it_is_the_same_heading(self):
+        body = "## Decided by the developer (this week)\n\n## Taken automatically (…)\n\n| Id | D | C | R |\n" \
+               "| --- | --- | --- | --- |\n| A1 | x | take | |\n"
+        self.assertEqual(self.check("decisions", body), ["A1 has no reason"])
 
     def test_a_byte_order_mark_and_quotes_do_not_hide_a_document(self):
         f = self.dir / "d.md"

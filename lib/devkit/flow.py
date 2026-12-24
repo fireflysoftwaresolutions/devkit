@@ -72,8 +72,9 @@ def split_stage(spec: str) -> tuple:
     of work it stands for put in its place when the spec declares none. A tag that is no stage is left alone."""
     import re
     spec = str(spec or "")
-    end = re.search(r"(?:\s*\[[A-Za-z0-9_-]+\])+\s*$", spec)  # tags close the spec; one inside a name is the name's
-    tags = [m for m in re.finditer(r"\[([A-Za-z0-9_-]+)\]", spec) if end and m.start() >= end.start()]
+    # tags close the spec, or stand before its `after`; one inside a name is the name's
+    end = re.search(r"((?:\s*\[[A-Za-z0-9_-]+\])+)\s*(?:\safter\s[^\[\]]+)?$", spec, re.I)
+    tags = [m for m in re.finditer(r"\[([A-Za-z0-9_-]+)\]", spec) if end and end.start(1) <= m.start() < end.end(1)]
     m = next((t for t in tags if t.group(1).lower() in TAGS), None)
     if m is None:
         return spec, ""
@@ -123,12 +124,18 @@ def _needed(run) -> list:
     return [s for s in BEFORE if s != "direction" or looks]
 
 
+def _for_later(run) -> list:
+    """The names of the steps of a later slice's design: research, direction and detail added once the gate had passed
+    for the first time. They hold no gate, before or after they are done, whoever does them."""
+    passed = min([s.get("first_finished") or s.get("finished") or 0 for s in _steps(run, "gate")
+                  if s.get("state") == "done"] or [0])
+    return [s["name"] for st in LATER for s in _steps(run, st) if passed and (s.get("added") or 0) > passed]
+
+
 def _open_in(run, stage: str) -> list:
-    """The stage's steps that hold the gate: those not done or skipped, except research, direction and detail added
-    after the gate passed, which belong to a later slice."""
-    passed = max([s.get("finished") or 0 for s in _steps(run, "gate") if s.get("state") == "done"] or [0])
-    late = stage in LATER and passed
-    return [s for s in _steps(run, stage) if s.get("state") not in DONE and not (late and (s.get("added") or 0) > passed)]
+    """The stage's steps that hold the gate: those not done or skipped, but none of a later slice (_for_later)."""
+    later = _for_later(run)
+    return [s for s in _steps(run, stage) if s.get("state") not in DONE and s["name"] not in later]
 
 
 def _gate_problem(run) -> str:
@@ -142,7 +149,8 @@ def _gate_problem(run) -> str:
     if not steps:
         return "no review step: dev progress add \"gate review=30m after <the alignment> [gate]\""
     agents = run.get("agents") or {}
-    s = ([x for x in steps if x.get("state") != "skipped"] or steps)[-1]  # the last review is the one that counts
+    # the last review is the one that counts; skipping one takes back no request for changes
+    s = ([x for x in steps if x.get("state") != "skipped" or x.get("verdict") == "changes"] or steps)[-1]
     name = f"“{s.get('name')}”"
     if s.get("verdict") == "changes" and s.get("state") != "done":
         return f"{name} asked for changes"
@@ -156,14 +164,16 @@ def _gate_problem(run) -> str:
     me = coord.lane_member(agents.get(by), s.get("label") or "") if by != "main" else None
     if not me:
         return f"nobody but the tech lead read {name}: give it to a member who wrote none of the design"
-    design = [x for st in BEFORE for x in _steps(run, st)]
+    later = _for_later(run)
+    design = [x for st in BEFORE for x in _steps(run, st) if x["name"] not in later]
     wrote = [x["name"] for x in design
              if any(coord.lane_member(agents.get(a), x.get("label") or "") == me for a in coord.authors(x))]
     if wrote:
         return f"{name} was closed by the author of “{wrote[0]}”: another member reviews it"
     began = s.get("taken") or s.get("started") or 0
-    late = [x["name"] for x in design if (x.get("finished") or 0) > began and x.get("state") == "done"
-            and not (stage_of(x) in LATER and (x.get("added") or 0) > (s.get("finished") or 0))]
+    # when its work ended, not when it was closed: the review itself may close work that ended unverified before it
+    late = [x["name"] for x in design if x.get("state") == "done"
+            and (x.get("ended") or x.get("finished") or 0) > began]
     if late:
         return f"{name} began before “{late[0]}” was finished: review it again (dev progress reopen, or a new [gate] step)"
     return ""

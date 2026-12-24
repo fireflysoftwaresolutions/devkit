@@ -2353,6 +2353,8 @@ def _finish_step(run, s, now, agent, sid, by: str = "main", check: str = ""):
     else:
         s["ended"] = now
     s.update(state="done", finished=now, closed_by=str(by or "main")[:80])
+    if flow.stage_of(s) == "gate":
+        s.setdefault("first_finished", now)
     _keep_promises(run, s, now, check)
     _rechecked(run, s)
     s["started"] = s.get("started") or now
@@ -2464,6 +2466,9 @@ def _raci_assign(run: dict, s: dict, label: str, why: str, now: float, activity:
             if not why and flow.declared(was) and flow.waits(run, was) and not flow.waits(run, now_):
                 raise StepError(f"“{s['name']}” is declared as {was['activity']} work, which waits for {flow.GATE}, and "
                                 f"{act['id']} work does not: say why it is that, --why \"…\"")
+            if why and flow.waits(run, was) and not flow.waits(run, now_):
+                _log_change(run, s, s.get("state"), s.get("state"), "main", f"{was.get('activity') or 'no kind'} is "
+                            f"{act['id']} work now, which waits for no gate: {why}", now)
             s["activity"], s["activity_from"] = act["id"], src
         if not mem:
             return
@@ -4908,7 +4913,8 @@ def crew_decision(question: str, options=None, recommend: str = "", from_agent: 
         if rec and opts and not any(o.lower().startswith(rec.lower()) for o in opts):
             raise StepError(f"the recommendation “{rec}” is not one of the options: {' | '.join(opts)}")
         from . import topics
-        shut = topics.match(run.get("project") or "", " | ".join([question] + opts))
+        shut = topics.match(run.get("project") or "",
+                            " | ".join([question] + [re.sub(r"^\s*[A-Za-z]\s*:\s*", "", o) for o in opts]))
         if shut:
             raise StepError(topics.refusal(shut))
         if kind and kind not in CLASSES:
@@ -5922,7 +5928,10 @@ def _note_growth(run, now: float):
     base = run.setdefault("planned", {"steps": sum(1 for s in run["plan"] if not s.get("added"))})
     since = [s for s in run["plan"] if (s.get("added") or 0) > (base.get("ts") or 0)]
     n = step_counts(run)[1]
-    if not flow.judged(run) or not base["steps"] or len(since) < 3 or n < 1.5 * base["steps"]:
+    if not base["steps"]:  # started without a plan: its first steps are the plan
+        run["planned"] = {"steps": n, "ts": now}
+        return
+    if not flow.judged(run) or len(since) < 3 or n < 1.5 * base["steps"]:
         return
     was = run.get("estimate") or 0
     if was:

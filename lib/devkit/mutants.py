@@ -92,7 +92,8 @@ def python_faults(text: str) -> list:
 
 def text_faults(text: str) -> list:
     """The same for another language: one operator or whole number changed per fault, outside comments and strings."""
-    out, lines = [], text.splitlines(keepends=True)
+    out, lines = [], [ln + "\n" for ln in text.split("\n")]
+    lines[-1] = lines[-1][:-1]
     for i, ln in enumerate(lines):
         if _COMMENT.match(ln):
             continue
@@ -117,10 +118,45 @@ def _accepted_file(top) -> Path:
     return core.STATE / "mutants" / (hashlib.sha256(core.real(str(top)).encode()).hexdigest()[:16] + ".json")
 
 
-def key(rel: str, line_text: str, said: str, nth: int = 0) -> str:
-    """A fault's name that survives edits elsewhere in the file: the file, the line as written, the change, and which
-    of the same faults on the same words it is (`nth`), so accepting one accepts no twin of it."""
-    return hashlib.sha256(f"{rel}\0{line_text.strip()}\0{said}\0{nth}".encode()).hexdigest()[:8]
+def key(rel: str, line_text: str, said: str, where: str = "", nth: int = 0) -> str:
+    """A fault's name that survives edits elsewhere in the file: the file, the function it is in (`where`, Python only),
+    the line as written, the change, and which of the same faults there it is (`nth`), so accepting one accepts no
+    twin of it."""
+    return hashlib.sha256(f"{rel}\0{where}\0{line_text.strip()}\0{said}\0{nth}".encode()).hexdigest()[:8]
+
+
+def _functions(text: str) -> list:
+    """[(first line, last line, "Class.method")] of a Python module, the inner ones last."""
+    out = []
+
+    def walk(node, above):
+        for x in ast.iter_child_nodes(node):
+            name = above
+            if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                name = f"{above}.{x.name}".strip(".")
+                out.append((x.lineno, x.end_lineno, name))
+            walk(x, name)
+    walk(ast.parse(text), "")
+    return out
+
+
+def faults_of(rel: str, text: str) -> list:
+    """[(key, function, line, what changes, the source line, the text with that fault)] of a file."""
+    python = rel.endswith(".py")
+    spans, seen, out = _functions(text) if python else [], Counter(), []
+    lines = text.split("\n")
+    for line, said, new in python_faults(text) if python else text_faults(text):
+        where = next((n for a, b, n in reversed(spans) if a <= line <= b), "")
+        src = lines[line - 1]
+        same = (where, src.strip(), said)
+        out.append((key(rel, src, said, where, seen[same]), where, line, said, src, new))
+        seen[same] += 1
+    return out
+
+
+def named(rel: str, text: str) -> list:
+    """[(key, function, what changes)] of a file's faults."""
+    return [(k, where, said) for k, where, _, said, _, _ in faults_of(rel, text)]
 
 
 def _verdict(res) -> str:
@@ -183,16 +219,9 @@ def command(a, top, runners) -> int:
             return testx._refuse("the tests do not pass before any fault is planted", "dev test run " + " ".join(tests))
         for f in files:
             whole = (Path(dest) / f).read_text()
-            twins = Counter()
-            faults = []
-            for line, said, text in python_faults(whole) if f.endswith(".py") else text_faults(whole):
-                src = whole.split("\n")[line - 1]
-                same = (src.strip(), said)
-                if lines[0] <= line <= lines[1]:
-                    faults.append((line, said, text, src, key(f, src, said, twins[same])))
-                twins[same] += 1
+            faults = [x for x in faults_of(f, whole) if lines[0] <= x[2] <= lines[1]]
             left += max(0, len(faults) - a.max)
-            for line, said, text, src, k in faults[:a.max]:
+            for k, _, line, said, src, text in faults[:a.max]:
                 (Path(dest) / f).write_text(text)
                 told = run_all()
                 if told == "caught":

@@ -275,6 +275,51 @@ class GateTests(FlowScenario):
         pg.add_step("second look=20m after split the service [gate]", now=self.m(71))
         self.assertIn("“second look” is pending", " ".join(flow.missing(self.run_())))
 
+    def gated(self, **gate):
+        """A product whose design ended at minute 10 and whose gate Seraph passed from minute 20 to 25."""
+        self.product("api=1h [backend]")
+        self.close_design()
+        run = self.run_()
+        run["agents"]["a_gate"] = {"persona": "Seraph", "state": "done"}
+        next(s for s in run["plan"] if s["name"] == "gate").update(
+            {"state": "done", "owner": "a_gate", "closed_by": "a_gate", "taken": self.m(20), "finished": self.m(25), **gate})
+        return run, {s["name"]: s for s in run["plan"]}
+
+    def test_work_that_ended_before_the_review_and_closed_with_it_is_reviewed_work(self):
+        run, plan = self.gated()
+        plan["contracts"].update(ended=self.m(10), finished=self.m(25))
+        self.assertEqual(flow.missing(run), [])
+
+    def test_the_design_of_later_slices_never_shuts_an_open_gate(self):
+        run, plan = self.gated()
+        run["plan"] += [{"name": "second look", "stage": "gate", "activity": "review", "state": "done", "owner": "a_gate",
+                         "closed_by": "a_gate", "taken": self.m(60), "finished": self.m(65), "added": self.m(50)},
+                        {"name": "returns screen", "stage": "detail", "activity": "ux", "state": "pending",
+                         "added": self.m(40)}]
+        self.assertEqual(flow.missing(run), [], "still open")
+        run["plan"][-1].update(state="done", finished=self.m(90), owner="a_gate", authors=["a_gate"])
+        self.assertEqual(flow.missing(run), [], "finished later, by the reviewer")
+
+    def test_skipping_a_review_that_asked_for_changes_opens_nothing(self):
+        run, _ = self.gated()
+        run["plan"].append({"name": "second look", "stage": "gate", "activity": "review", "state": "skipped",
+                            "verdict": "changes"})
+        self.assertEqual(flow.missing(run), ["Gate: “second look” asked for changes"])
+
+    def test_the_reason_code_became_something_else_is_kept(self):
+        self.product("api=1h [backend]")
+        pg.assign("api", "Ghost", activity="docs", why="it only writes the guide", now=self.m(1))
+        self.assertIn("it only writes the guide", " ".join(h["why"] for h in self.run_()["history"]))
+
+    def test_a_tag_before_after_is_read_too(self):
+        run = self.product("last look=30m [gate] after align")
+        self.assertEqual((run["plan"][-1]["stage"], run["plan"][-1]["after"]), ("gate", ["align"]))
+
+    def test_words_free_no_delegated_code_from_the_gate(self):
+        self.product()
+        dispatch.delegate("debug and write the new checkout api", to="Neo", now=self.m(1))
+        self.assertEqual(flow.waits(self.run_(), self.run_()["plan"][-1]), [flow.GATE])
+
     def test_the_tech_lead_cannot_confirm_a_gate(self):
         self.product("api=1h [backend]")
         self.close_design()

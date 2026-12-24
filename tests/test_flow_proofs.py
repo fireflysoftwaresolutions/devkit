@@ -31,6 +31,9 @@ class FlowProofTests(base.GateCase):
         self.assertIn("dev test red", self.owed())
         self.assertNotIn("dev test red", self.owed(RED))
 
+    def test_a_red_run_is_no_run_of_passing_tests(self):
+        self.assertIn("dev test", self.owed(RED, PLANTED))
+
     def test_planted_faults_stand_in_for_a_red_run(self):
         self.assertNotIn("dev test red", self.owed(PLANTED))
 

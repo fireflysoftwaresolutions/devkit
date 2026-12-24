@@ -325,7 +325,7 @@ def unanswered(text: str) -> list:
     for r in flowdocs._rows(flowdocs._section(text, "What the code cannot say")):
         answer = r[1] if len(r) > 1 else ""
         bare = re.fullmatch(r"unknown[\s:.,]*", answer, re.I)
-        if not flowdocs._filled(answer) or bare:
+        if flowdocs.unsettled(answer) or bare:
             out.append(f"{r[0]}: " + ("unknown, and not how to learn it" if bare else "no answer"))
         elif not re.match(r"unknown\b", answer, re.I) and (len(r) < 3 or not flowdocs._filled(r[2])):
             out.append(f"{r[0]}: no source")

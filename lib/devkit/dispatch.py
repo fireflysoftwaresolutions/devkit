@@ -291,8 +291,12 @@ def delegate(task: str, to: str = "auto", files=None, scope: str = "", after: st
         if progress.flow.product(run):  # its member's kind of work says whether it waits for the architecture gate
             from . import raci
             kind = raci.member_activity(m["id"], task)
+            kind = kind["id"] if isinstance(kind, dict) else kind
+            codes = [x["id"] for x in raci.roles_of(m["id"])["R"] if x["id"] in progress.flow.BUILDS]
+            if kind and kind not in progress.flow.BUILDS and codes:
+                kind = codes[0]  # its words chose a kind that waits for nothing, for a member who writes code
             if kind:
-                s["activity"], s["activity_from"] = kind["id"] if isinstance(kind, dict) else kind, "member"
+                s["activity"], s["activity_from"] = kind, "member"
         if entries:  # as dev progress assign keeps it: repository-relative, the form the edit advice matches, or the
             # real path in this project's plans folder or the member's own scratch folders for this step
             globs, rewrites = _repository_globs(entries, run.get("project") or "", cwd, member=m["id"],

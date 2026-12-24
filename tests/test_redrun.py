@@ -91,6 +91,18 @@ class RedRunTests(LockersRepo):
         self.assertTrue(redrun.judge(self.top, {"status": "failed", "message": "Cannot find module '@/lib/refund' from "
                                                                                "'a.test.ts'"})[0])
 
+    def test_a_mistake_in_the_test_itself_is_no_missing_behavior(self):
+        (self.top / "api" / "requests").mkdir(parents=True)
+        (self.top / "api" / "requests" / "pay.txt").write_text("x")
+        for head, body in (("", "self.asertEqual(1, 2)"), ("def helper(a):\n    return a\n", "helper(1, 2)"),
+                           ("import requests_like_nothing", "pass"), ("import requests.nothing_like_it", "pass")):
+            rc, out, _ = self.red(head, body)
+            self.assertEqual(rc, 1, out)
+        for text in ("error TS2304: Cannot find name 'describe'.",
+                     "FeesTest.java:9: error: cannot find symbol\n  @Test\n   ^\n  symbol:   class Test"):
+            (self.top / "run.log").write_text(text)
+            self.assertEqual(redrun._not_compiled({"rc": 1, "log": str(self.top / "run.log")}), "", text)
+
     def test_an_import_that_fails_says_that_no_assertion_ran(self):
         _, out, _ = self.red("from lockers import refunds", "self.assertTrue(True)")
         self.assertIn("no assertion ran yet", out)

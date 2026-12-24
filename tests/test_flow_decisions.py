@@ -125,6 +125,17 @@ class TopicTests(DecisionScenario):
                   "¿Una prueba pilóto?"):
             self.assertIsNotNone(topics.match("acme/api", q), q)
 
+    def test_a_topic_made_of_signs_or_of_words_without_spaces(self):
+        self.feature()
+        topics.close("acme/api", "C++", ["C++"], "no C++")
+        self.assertEqual(self.ask("take")["state"], "decided", "the letters of the options are no topic")
+        self.assertIsNotNone(topics.match("acme/api", "Rewrite it in C++?"))
+        self.assertIsNone(topics.match("acme/api", "Rewrite it in C?"))
+        topics.close("acme/api", "a trial", ["試験"], "no")
+        self.assertIsNotNone(topics.match("acme/api", "最初に試験をしますか"))
+        with self.assertRaisesRegex(ValueError, "word"):
+            topics.close("acme/api", "signs", ["+++"], "no")
+
     def test_the_dialog_reads_what_the_developer_sees_and_no_field_names(self):
         self.feature()
         topics.close("acme/api", "the options screen", ["options"], "no")
@@ -256,6 +267,12 @@ class GrowthTests(DecisionScenario):
                       pg.render_update(run, "b", self.m(2)))
         pg.note("on it", now=self.m(3))
         self.assertNotIn("Scope", pg.render_update(pg.note("on it", now=self.m(4)), "b", self.m(4)))
+
+    def test_a_run_without_a_plan_counts_from_its_first_steps(self):
+        pg.start("Export", size="feature", estimate="1h", now=self.m(0))
+        pg.add_step(["a=5m", "b=5m", "c=5m", "d=5m"], now=self.m(1))
+        run = pg.add_step(["e=5m", "f=5m", "g=5m"], now=self.m(2))
+        self.assertIn("Scope: grew from 4 to 7", pg.render_update(run, "b", self.m(2)))
 
     def test_a_run_that_started_without_a_plan_did_not_grow(self):
         pg.start("Export", size="feature", now=self.m(0))
