@@ -908,8 +908,9 @@ dev delivery apply -i platform --set release_train="bom → parent → services,
 
 ### `dev sec scan [<query>] [--history] [--config RULES] [-v]`
 
-Scans the current repository (or `<query>`) for security problems. A `<query>` that is a folder outside any checkout,
-such as `.`, scans that folder; a project that is not on this Mac is refused with the `dev clone` command that brings
+Scans the current repository (or `<query>`) for security problems. A `<query>` that names a folder (`.`, `docs`,
+`~/exports/lockers`) scans the checkout that holds it, or the folder itself outside any checkout; a folder here wins
+over a project of the same name, and the first line of the scan says what it reads. A project that is not on this Mac is refused with the `dev clone` command that brings
 it. Each scanner is optional; a missing one is reported with its install command and skipped. A skipped scanner
 provides no coverage for its checks.
 
@@ -938,7 +939,8 @@ not read as literal data, the scan says why. Only a scan of a checkout's top fol
 | Trivy | High and critical vulnerabilities, misconfiguration (Dockerfile, Terraform, Kubernetes) and secrets; telemetry and version checks are off; `node_modules`, `.venv`, `venv`, `vendor`, `dist`, `build`, `target`, `.git`, `.worktrees`, and `.next` are skipped at any depth |
 | zizmor | GitHub Actions workflows: template injection, untrusted triggers, unpinned actions, broad permissions (runs offline, medium severity and up) |
 
-`-v` lists up to 60 findings per scanner instead of 8.
+Each scanner's findings are listed worst first, 8 of them, or 60 with `-v`, and the last line says how many more there
+are.
 
 OSV's no-packages exit is accepted without JSON output and shown as `no lockfiles`; it does not establish dependency
 coverage. Valid empty reports are accepted, including Trivy's report with a schema version and no results.

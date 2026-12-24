@@ -4851,9 +4851,9 @@ def cmd_docs(a):
 def cmd_sec(a):
     from . import security
     where, query = os.getcwd(), a.query
-    # a folder (".", "~/x", "/x"): scanned where it is, in its checkout when it has one; a project by name matching
-    # would read "." as a name that starts with "." (a portfolio project such as owner/.github)
-    if query and query.startswith(("/", "~", ".")) and os.path.isdir(os.path.expanduser(query)):
+    # a folder (".", "docs", "~/x", "/x"): scanned where it is, in its checkout when it has one; a project by name
+    # matching would read "." as a name that starts with "." (a portfolio project such as owner/.github)
+    if query and os.path.isdir(os.path.expanduser(query)):
         where, query = os.path.realpath(os.path.expanduser(query)), None
     top = core.gitout(where, "rev-parse", "--show-toplevel") or where
     if query:  # a project: only one on this Mac has files to scan
@@ -5520,7 +5520,7 @@ def build_parser(only: str = None):
                    "repository reviewed and accepted stays recorded in that repository's own qualification gate "
                    "(devkit's: scripts/security_corpus.py).")
     p.add_argument("scan", choices=["scan"])
-    p.add_argument("query", nargs="?", help="a project on this Mac, or a folder (., ~/…, /…) to scan where it is "
+    p.add_argument("query", nargs="?", help="a folder (., docs, ~/…, /…) to scan where it is, or a project on this Mac "
                                             "(default: the project or folder you are in)")
     p.add_argument("--history", action="store_true", help="also scan the git history for secrets")
     p.add_argument("--config", default="p/default", help="Semgrep rule set (default p/default)")
