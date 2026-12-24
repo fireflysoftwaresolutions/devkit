@@ -1939,11 +1939,9 @@ class WideBranchTests(unittest.TestCase):
             write(r, {f"web/w{i}.test.mjs": "" for i in range(5)})  # tests no runner here takes: not counted
             git(r, "add", "-A")
             git(r, "commit", "-q", "-m", "feat: renumber")
-            write(r, {"src_007.py": "N = 2007\n"})
             rc, out, err = dev(r)
             self.assertEqual(rc, 2, out + err)
             self.assertIn("110 test file(s)", out + err)
-            self.assertIn("dev test run tests/test_src_007.py", out + err)
             self.assertEqual(state(e), {})  # nothing ran, nothing recorded
             rc, out, _ = dev(r, "plan")  # the plan says so too
             self.assertEqual(rc, 0)

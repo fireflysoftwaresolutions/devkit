@@ -3,8 +3,8 @@
 """`dev test`: the tests that failed last time, then the tests a change can affect, and proof that new tests test it.
 
   dev test                       1) the last failures (stop if one still fails)  2) the blast radius of the changes;
-                                 a branch WIDE_CHANGES files from its base that reaches WIDE_TESTS test files is not
-                                 started: it names the tests of the files touched now (--affected runs them all)
+                                 on a branch WIDE_CHANGES files from its base that reaches WIDE_TESTS test files, only
+                                 the tests of the uncommitted changes, and it says so (--affected runs them all)
   dev test run [paths…]          --failed · --affected · --all · --since REF · --runner NAME · --json; with none of
                                  them, what plain `dev test` runs, started on a wide branch too
   dev test plan [--all]          what would run, why (changed file → tests), the estimate; runs nothing
@@ -64,7 +64,7 @@ TMP_ROOT = None          # parent of `dev test prove` copies; None means core.TM
 AUDIT_MODULE = "testaudit"
 RUNS = 5                 # `dev test prove`: green runs a new test needs with the change present
 WIDE_CHANGES = 100       # plain `dev test` does not start the blast radius of a branch with this many changed files…
-WIDE_TESTS = 50          # …when it reaches this many test files; it names the tests of the files touched now instead
+WIDE_TESTS = 50          # …when it reaches this many test files; it runs those of the uncommitted changes instead
 
 PY_EXT = {".py"}
 JS_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte"}
@@ -3351,30 +3351,37 @@ def _advice(st, radius, runners, json_out, top, ran=()):
     return text
 
 
-def _wide(top, st, runners, changed, reach, json_out) -> str:
-    """The branch differs from its base in so many files that they reach a large part of the suite (`reach`, the test
-    files a runner here takes): say so with the estimate, and name the tests of the files touched now (the uncommitted
-    changes) to run instead."""
-    _, label = base_ref(top)
-    repo = _Repo(top)
-    secs = []
+def _reach_cost(top, st, runners, reach) -> str:
+    """How long the test files `reach` take, from history, as ` (~3m10s)`; empty when it is not known."""
+    repo, secs = _Repo(top), []
     for r in runners:
         mine = [t for t in reach if owner(runners, t) is r]
         if mine:
             secs.append(estimate(st, r, mine, n_files=sum(1 for t in repo.tests if owner(runners, t) is r)))
-    took = "" if not secs or None in secs else f" (~{_fmt(sum(secs))})"
-    now = lane_files(top, changed_files(top, "HEAD"))[0]
-    near = [t for t in (blast_radius(top, now)["tests"] if now else []) if owner(runners, t)]
-    n = len(reach)
-    if near and len(near) <= 8:
-        mine = f"the tests of the files you touched now: dev test run {' '.join(near)}"
-    elif near:
+    return "" if not secs or None in secs else f" (~{_fmt(sum(secs))})"
+
+
+def _near(top, runners, since) -> tuple:
+    """What changed since `since`, inside the lane's scope -> (the changed files, the test files they reach here)."""
+    now = lane_files(top, changed_files(top, since))[0]
+    return now, [t for t in (blast_radius(top, now)["tests"] if now else []) if owner(runners, t)]
+
+
+def _wide(top, st, runners, changed, reach, near, json_out) -> str:
+    """The branch differs from its base in so many files that they reach a large part of the suite (`reach`, the test
+    files a runner here takes), and its uncommitted changes give no small selection to run instead (`near`): say so
+    with the estimate and name the commands that run less."""
+    _, label = base_ref(top)
+    if near:
         mine = f"the {len(near)} test file(s) your uncommitted changes reach: dev test --since HEAD"
     else:
-        mine = "the tests of the files you touched: dev test run <test files>"
+        last = _near(top, runners, "HEAD~1")[1] if _git(top, "rev-parse", "--verify", "-q", "HEAD~1^{commit}") else []
+        mine = f"the {len(last)} test file(s) your last commit reaches: dev test --since HEAD~1" if last else \
+            "the tests of the files you touched: dev test run <test files>"
+    n = len(reach)
     text = (f"not started: this branch differs from {label} in {len(changed):,} file(s), which reach {n} test "
-            f"file(s){took}\n  {ui.ARROW} {mine}\n  {ui.ARROW} or compare with the commit your work started from: "
-            f"dev test --since <ref> · all {n} of them: dev test --affected")
+            f"file(s){_reach_cost(top, st, runners, reach)}\n  {ui.ARROW} {mine}\n  {ui.ARROW} or compare with the "
+            f"commit your work started from: dev test --since <ref> · all {n} of them: dev test --affected")
     if not json_out:
         print(f"{ui.WARN} {text}", file=sys.stderr)
     return text
@@ -3476,16 +3483,25 @@ def _flow(a, top, runners):
     groups, orphans = _group_tests(top, runners, radius["tests"], changed)
     reach = [t for t in radius["tests"] if t not in set(orphans)]
     plain = getattr(a, "test_cmd", None) is None and not (a.affected or a.since)  # `dev test run` starts what it selects
+    partial_of = 0  # the test files a wide branch reaches, when only those of its uncommitted changes run
     if groups and plain and len(changed) >= WIDE_CHANGES and len(reach) >= WIDE_TESTS:
-        data["advice"] = _wide(top, st, runners, changed, reach, json_out)
-        return finish(2)
+        now, near = _near(top, runners, "HEAD")
+        if not near or len(near) >= WIDE_TESTS:
+            data["advice"] = _wide(top, st, runners, changed, reach, near, json_out)
+            return finish(2)
+        left = [t for t in reach if t not in set(near)]
+        partial_of, changed = len(reach), now
+        radius = data["radius"] = dict(blast_radius(top, now), mode="some")
+        groups, orphans = _group_tests(top, runners, near, now)
+        data["partial"] = {"ran": near, "left_out": left}
     if orphans and not json_out:
         print(f"{ui.WARN} no runner here for: {', '.join(orphans[:5])}", file=sys.stderr)
     results = []
     if groups:
         n = len(radius["tests"])
         step = _run_step(top, groups, stream, json_out, "affected",
-                         f"{len(data['steps']) + 1} · Affected by {len(changed)} changed file(s) · {n} test file(s)")
+                         f"{len(data['steps']) + 1} · Affected by {len(changed)} "
+                         f"{'uncommitted' if partial_of else 'changed'} file(s) · {n} test file(s)")
         data["steps"].append(step)
         record(top, step["runs"], "affected")
         results = step["runs"]
@@ -3498,8 +3514,15 @@ def _flow(a, top, runners):
             ([t for t in _Repo(top).tests for r in results if r["all"] and owner(runners, t) and
               owner(runners, t)["name"] == r["runner"] and owner(runners, t)["root"] == r["root"]])
         data["advice"] = _advice(st, radius, runners, json_out, top, ran)
+    if partial_of:
+        left = data["partial"]["left_out"]
+        data["advice"] = (f"partial: this branch reaches {partial_of} test file(s), too many to start here, so only those "
+                          f"of your uncommitted changes ran\n  {ui.ARROW} the other {len(left)}"
+                          f"{_reach_cost(top, st, runners, left)}: dev test --affected, or dev ci --run before the push")
+        if not json_out:
+            print(f"{ui.WARN} {data['advice']}")
     if results:
-        return finish(_verdict(results, json_out, "affected", advised=radius["mode"] == "all"))
+        return finish(_verdict(results, json_out, "affected", advised=partial_of or radius["mode"] == "all"))
     return finish(code)
 
 
@@ -3697,7 +3720,7 @@ def _plan(a, top, runners) -> int:
     reach = [t for t in radius["tests"] if t not in set(orphans)]
     if runs and not a.since and len(changed) >= WIDE_CHANGES and len(reach) >= WIDE_TESTS:
         print(f"  {ui.WARN} {len(changed):,} changed files reach {len(reach)} test files: plain `dev test` does not "
-              f"start them, and names the tests of the files you touched now · all of them: dev test --affected")
+              f"start them, and runs the tests of your uncommitted changes · all of them: dev test --affected")
     if radius["mode"] == "all":
         print(f"  {ui.WARN} the changes can affect every test (see above); `dev test` runs the selection above "
               f"and says so · full suite ~{_fmt(full_total)}: dev test --all, or dev ci --run before the push")
