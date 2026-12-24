@@ -707,7 +707,7 @@ def _ran_in_background(entry: dict, data: dict) -> bool:
 def call_closed(data: dict, ended: str = ""):
     """PostToolUse or PostToolUseFailure of a shell call, or the hook refused it: its entry leaves the ledger. A call
     that ran stays in the record of closed shell calls for SHELL_KEEP, {tool_use_id, caller, opened, closed,
-    cmd_sha256, background, ended, exited, reads (when it writes no file, call_reads)}, so write detection knows who
+    cmd_sha256, background, ended, exited, reads (when it writes no file, call_reads), else cmd (its start)}, so write detection knows who
     else had a writing shell call during a reading lane's call even when it closed first (scope_written), and the
     text pin knows which closed call may still have a running shell (identity._later_calls). `ended`: how the call
     ended when it got no clean result ("failed"; "" when it did); `exited`: a Claude Code foreground call that got its
@@ -739,7 +739,8 @@ def call_closed(data: dict, ended: str = ""):
                                  "background": background, "ended": ended,
                                  "exited": e.get("agent") == "claude" and not ended and not background
                                  and not interrupted,
-                                 **({"reads": True} if e.get("reads") else {}),
+                                 # what it ran, so a file it names is its write (scope_written)
+                                 **({"reads": True} if e.get("reads") else {"cmd": str(e.get("cmd") or "")[:2000]}),
                                  **({"edit_paths": e["edit_paths"]} if e.get("agent") == "codex" and
                                     e.get("edit_paths") else {})}])[-SHELL_MAX:]
     try:
@@ -8808,20 +8809,8 @@ def _shown(paths: list) -> str:
     return ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
 
 
-def _shell_writers(run: dict, calls: list, chain: set) -> set:
-    """Of the callers of these shell calls (ledger entries or closed records), those whose shell may write files:
-    main (the tech lead), and each lane outside the reading lane's chain that works with build or all tools, a
-    helper's call counting for the lanes above it. A call that reads (call_reads) counts for nobody."""
-    callers = {str(e.get("caller") or "") for e in calls if not e.get("reads") and
-               not (run.get("agent") == "codex" and "edit_paths" in e)}
-    out = {"main"} if "main" in callers else set()
-    for c in callers - {"main", ""}:
-        out.update(k for k in lane_chain(run, c) if k not in chain and lane_tools(run, k) in ("build", "all"))
-    return out
-
-
 def _certain_writes(writes: dict) -> list:
-    """The files of a lane's scope_writes that nobody else could have written (a record from before the certain list
+    """The files of a lane's scope_writes that its own command names and no other call does (a record from before the certain list
     names its paths when its certainty is certain)."""
     if "certain" in writes:
         return list(writes.get("certain") or [])
@@ -8839,70 +8828,69 @@ POSSIBLE_WRITES_S = 15 * 60  # seconds between two notices that a reading lane m
 
 
 def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None = None,
-                  call: dict | None = None) -> dict | None:
-    """A review or read-only lane's shell call wrote these files (write detection). A file is credited to whoever's
-    own edit call (Write, Edit, MultiEdit, Codex apply_patch) touched that path during the call (note_edit: a build
-    lane, its helper or the tech lead, never the reading lane itself): devkit audits it as attributed and flags
-    nothing, since the edit record is exact. An edit tool's temporary file (<file>.tmp.<pid>.<hex>) counts as its
-    file. Every other file is held against the reading lane in `scope_writes`. It is "possible" when another writer
-    was at work on it: an edit call of that file still in flight (edits_open: the tool writes before its result is
-    recorded), or a shell call that overlapped the reading lane's call, still open or already closed (open_calls,
-    shells_since), whose caller, for a file in a working build lane's scope, must be that lane or the tech lead.
-    Codex also keeps accepted patch calls pending or closed, as possible writers only of their declared paths. A call
-    that writes no file (call_reads: `git status`, `dev watch --wait`) makes nobody a writer. With no such writer it
-    is "certain": a script of the reading lane can write into a working member's scope, so a scope alone is no alibi.
-    Only a certain file makes the lane's report unverified (_end_member_step). An open step whose scope holds a held
-    file keeps it (`other_writes`), which the review step after it lists; Morpheus gets one short crew notice naming
-    the files and the possible writers; and the audit trail a scope.write record per certainty. -> the lane's
-    scope_writes, or None without a lane or when it has none."""
+                  call: dict | None = None, base: str = "") -> dict | None:
+    """Files changed in the checkout `base` during a review or read-only lane's shell call (write detection). Each is
+    credited to the tool call that names it as its own change, never to whoever is left when the others are ruled out:
+    - an edit call (Write, Edit, MultiEdit, Codex apply_patch) of any other caller for that file, done during the call
+      (edits_since) or still in flight (edits_open: the tool writes before its result is recorded). An edit tool's
+      temporary file (<file>.tmp.<pid>.<hex>) counts as its file;
+    - a shell call that overlapped the reading lane's, open or closed (open_calls, shells_since), whose command names
+      the file and may write it (_names_write).
+    A file only other callers' calls name is theirs: audited as attributed, and nothing is flagged. One the reading
+    lane's own command names is held against it in `scope_writes`: "certain" when no other call names it, "possible"
+    when one does. Only a certain file makes the lane's report unverified (_end_member_step). A file no call names has
+    an unknown writer (a script, a test that writes, a program outside the session): nobody is accused, and the tech
+    lead hears of it once (_tell_unknown_writes). An open step whose scope holds a held or unknown file keeps it
+    (`other_writes`), which the review step after it lists; the audit trail gets a scope.write record per kind. -> the
+    lane's scope_writes, or None without a lane or when it has none."""
     from . import crew
     now = now or time.time()
     paths = sorted({str(p) for p in paths or [] if p})
     if not paths:
         return None
-    states = lane_states(load_run(agent, sid) or {}, now, own=True)  # read before the lock: it reads other runs
+    # every call is read before the lock: commands are parsed, and the other lanes' hooks wait for that lock
+    calls = open_calls(sid, now)
+    current = call_entry(call) if call else {}
+    base = base or current.get("wt_base") or ""
+    start = current.get("ts") or min((e.get("ts") or now for e in calls if e.get("caller") == aid),
+                                    default=now - CALL_TTL)
+    shells = [e for e in calls + shells_since(sid, start, now) if not e.get("reads")]
+    edits = edits_since(sid, start, now) + edits_open(sid, now)
+
+    def matches(path, rel):
+        return core.real(path) == core.real(os.path.join(base, rel)) if base else _edited(path, rel)
+
+    def naming(p):  # [(caller, by an edit tool)] of the tool calls that name file `p` as changed
+        names = {p, _EDIT_TEMP.sub("", p)}  # an edit tool writes <file>.tmp.<pid>.<hex>, then renames it
+        out = [(str(e.get("caller")), True) for e in edits if any(matches(e.get("path"), n) for n in names)]
+        for e in shells:
+            if e.get("edit_paths"):  # a Codex patch call names its files, never a command
+                hit = any(matches(x, n) for x in e["edit_paths"] for n in names)
+            else:
+                hit = any(_names_write(base, n, str(e.get("cmd") or "")) for n in names)
+            if hit:
+                out.append((str(e.get("caller") or ""), False))
+        return out
+    named = {p: naming(p) for p in paths}
     with _tx(agent, sid):
         run = load_run(agent, sid)
         lane = ((run or {}).get("agents") or {}).get(aid)
         if not lane:
             return None
         chain = set(lane_chain(run, aid))
-        builders = [k for k, v in run["agents"].items() if k not in chain and v.get("state") == "running"
-                    and (states.get(k) or {}).get("state", "working") == "working"
-                    and lane_tools(run, k) in ("build", "all")]
-        layers = {k: lane_scope(run, k) for k in builders}
-        calls = open_calls(sid, now)
-        current = call_entry(call) if agent == "codex" and call else {}
-        start = current.get("ts") or min((e.get("ts") or now for e in calls if e.get("caller") == aid),
-                                        default=now - CALL_TTL)
-        overlap = calls + shells_since(sid, start, now)
-        shells = _shell_writers(run, overlap, chain)  # who else had a writing shell call
-        edits = [e for e in edits_since(sid, start, now) if str(e.get("caller") or "") not in chain]
-        inflight = [e for e in edits_open(sid, now) if str(e.get("caller") or "") not in chain]
-        base = current.get("wt_base")
-
-        def matches(path, rel):
-            return core.real(path) == core.real(os.path.join(base, rel)) if base else _edited(path, rel)
-
-        owned, held, maybe_by = {}, {}, {}  # credited by edit; held against the reading lane; possible files by writers
+        owned, held, maybe_by, unknown = {}, {}, {}, []
         for p in paths:
-            names = {p, _EDIT_TEMP.sub("", p)}  # an edit tool writes <file>.tmp.<pid>.<hex>, then renames it
-            by = next((str(e.get("caller")) for e in edits for n in names if matches(e.get("path"), n)), None)
-            if by:
-                owned.setdefault(by, []).append(p)
-                continue
-            holders = {k for k in builders for n in names if layers[k] and in_scope(n, layers[k])}
-            editing = {str(e.get("caller")) for e in inflight for n in names if matches(e.get("path"), n)}
-            pending = _shell_writers(run, [{k: v for k, v in e.items() if k != "edit_paths"} for e in overlap
-                                          if agent == "codex" and base and
-                                          any(matches(path, p) for path in e.get("edit_paths") or [])], chain)
-            candidates = shells | pending
-            by_shell = ((candidates & holders) if holders else candidates - {"main"}) | (candidates & {"main"})
-            writers = sorted((by_shell | editing) - {"main"}) + sorted((by_shell | editing) & {"main"})
-            held.setdefault("possible" if writers else "certain", []).append(p)
-            if writers:
-                how = "the shell call of" if set(writers) <= by_shell else "written by"
-                maybe_by.setdefault((tuple(writers), how), []).append(p)
+            # the reading lane's own edit call is advice's to judge, never evidence here
+            who_ = list(dict.fromkeys(k for k, edit in named[p] if not (edit and k in chain)))
+            others = [k for k in who_ if k not in chain]
+            if not who_:
+                unknown.append(p)
+            elif len(others) == len(who_):
+                owned.setdefault(others[0], []).append(p)
+            else:
+                held.setdefault("possible" if others else "certain", []).append(p)
+                if others:
+                    maybe_by.setdefault(tuple(sorted(others)), []).append(p)
         who = lane.get("persona") or lane.get("label") or aid
         name = crew.who(who)
         loose = sorted(p for files in held.values() for p in files)
@@ -8915,12 +8903,12 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
             for c, files in held.items():
                 marked += [n for n in _mark_other_writes(run, files, chain, aid, name, c, now) if n not in marked]
             level = "review-only" if lane_tools(run, aid) == "review" else "read-only"
-            maybe = [f"{_shown(files)} (possibly {how} {_or_names(run, list(ks))})"
-                     for (ks, how), files in maybe_by.items()]
+            maybe = [f"{_shown(files)} (possibly the shell call of {_or_names(run, list(ks))})"
+                     for ks, files in maybe_by.items()]
             if held.get("certain"):
-                text = (f"devkit: {name} works {level}, and its shell call wrote {_shown(held['certain'])} while no "
-                        "other writer was at work. Its report counts as unverified: check the change (git diff), keep "
-                        "or revert it, then close its step with evidence." +
+                text = (f"devkit: {name} works {level}, and its shell call wrote {_shown(held['certain'])}: the command "
+                        "names it, and no other call does. Its report counts as unverified: check the change (git "
+                        "diff), keep or revert it, then close its step with evidence." +
                         (f" Also changed during it: {'; '.join(maybe)}." if maybe else ""))
             else:
                 text = (f"devkit: during a shell call of {name}, which works {level}, {' and '.join(maybe)} changed; "
@@ -8931,18 +8919,56 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
             if held.get("certain") or now - (lane.get("writes_told") or 0) >= POSSIBLE_WRITES_S:
                 lane["writes_told"] = now
                 _post(run, aid, "main", text + listed, now, from_name="devkit", kind="notice")
+        if unknown:
+            _mark_other_writes(run, unknown, chain, "", "unknown writer", "unknown", now)
+            _tell_unknown_writes(run, unknown, now)
+        if loose or unknown:
             _save(run)
         writes = dict(lane.get("scope_writes") or {}) or None
     for k, mine in owned.items():
         _audit("scope.write", _name_of(run, k), f"attributed: {', '.join(mine[:20])}"[:600], "attributed",
                lane=k[:16], paths=mine[:20], count=len(mine), project=run.get("project") or "",
-               why=f"edited by {_name_of(run, k)} with its own edit tool during {who}'s shell call")
+               why=f"a tool call of {_name_of(run, k)} during {who}'s shell call names it")
     for c, files in held.items():
         extra = {"severity": "warning"} if c == "certain" else \
-            {"writers": sorted({_name_of(run, k) for ks, _ in maybe_by for k in ks})}
+            {"writers": sorted({_name_of(run, k) for ks in maybe_by for k in ks})}
         _audit("scope.write", who, f"{c}: {', '.join(files[:20])}"[:600], "detected", lane=aid[:16],
                paths=files[:20], certainty=c, count=len(files), project=run.get("project") or "", **extra)
+    if unknown:
+        _audit("scope.write", "unknown writer", f"unknown: {', '.join(unknown[:20])}"[:600], "detected",
+               paths=unknown[:20], certainty="unknown", count=len(unknown), project=run.get("project") or "",
+               why=f"changed during {who}'s shell call, and no tool call names it")
     return writes
+
+
+def _names_write(base: str, rel: str, cmd: str) -> bool:
+    """Does shell command `cmd` name file `rel` of checkout `base` and write it, or run a program that may
+    (gates._shell_write: a redirection into it, sed -i, cp, a script that names it)? A command that only reads it, or a
+    test run of it, does not. Without a checkout the path is taken as the command writes it."""
+    from . import gates
+    top = base or os.sep
+    try:
+        return bool(gates._shell_write(top, os.path.realpath(os.path.join(top, rel)), cmd))
+    except Exception:
+        return False  # a command the reader cannot take ties nothing
+
+
+def _tell_unknown_writes(run: dict, paths: list, now: float):
+    """Files whose writer no tool call names: the tech lead hears of each once in the run, the new ones of
+    POSSIBLE_WRITES_S together, by file and never by member. `unknown_writes` keeps them ({path: told})."""
+    kept = run.setdefault("unknown_writes", {})
+    for p in paths:
+        kept.setdefault(p, False)
+    while len(kept) > 200:
+        kept.pop(next(iter(kept)))
+    new = [p for p, told in kept.items() if not told]
+    if not new or now - (run.get("unknown_told") or 0) < POSSIBLE_WRITES_S:
+        return
+    run["unknown_told"] = now
+    kept.update({p: True for p in new})
+    _post(run, "devkit", "main", f"devkit: {_shown(new)} changed, and no tool call of the session names "
+          f"{'it' if len(new) == 1 else 'them'}: unknown writer (a script or a test that writes, or a program outside "
+          f"the session). Nobody's report changes; check with git diff", now, from_name="devkit", kind="notice")
 
 
 def _mark_other_writes(run: dict, files: list, chain: set, by: str, by_name: str, certainty: str, now: float) -> list:
@@ -9202,7 +9228,7 @@ def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now
     state_, why, check = approvals.ending(lane, report)
     sure = _certain_writes(lane.get("scope_writes") or {})
     if state_ == "done" and sure:
-        state_, why = "unverified", f"its shell call wrote {', '.join(sure[:3])} while no other writer was at work"
+        state_, why = "unverified", f"its shell call wrote {', '.join(sure[:3])}, which no other call names"
     own = _review_check(lane, st) if approvals.is_review(st) else ""
     if state_ == "done" and own and approvals.glyph(own) != "✓":
         state_, why = "unverified", (f"its last record of this review is “{_short(own, 90)}”, not ✓, whatever its "

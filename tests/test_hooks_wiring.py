@@ -270,9 +270,10 @@ class WriteDetectionTests(WiringCase):
         self.run_in_repo()
         launch("a_seraph", "devkit:seraph", "Seraph: review")
         self.assertEqual(pg.lane_tools(pg.load_run("claude", "s1"), "a_seraph"), "review")
-        call = self.tool("Bash", {"command": "python3 -m unittest"}, aid="a_seraph", tid="toolu_w", cwd=self.repo)
+        call = self.tool("Bash", {"command": "python3 -m unittest > out.txt"}, aid="a_seraph", tid="toolu_w",
+                         cwd=self.repo)
         self.assertNotIn("permissionDecision", self.hook("pre-tool", call))
-        (self.repo / "out.txt").write_text("written by the test run\n")  # what the check wrote
+        (self.repo / "out.txt").write_text("written by the redirection\n")
         self.hook("post-tool", dict(call, hook_event_name="PostToolUse", tool_response={"stdout": "ok"}))
         recs = self.records("scope.write")
         self.assertEqual(len(recs), 1, recs)

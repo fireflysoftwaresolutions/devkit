@@ -1798,8 +1798,8 @@ def _check_writes(agent: str, data: dict):
         before = {k: tuple(v) if isinstance(v, list) else v for k, v in e["wt_before"].items()}  # JSON keeps lists
         paths = lanescope.written_paths(before, lanescope.worktree_state(e["wt_base"]))
         if paths:
-            progress.scope_written(agent, data.get("session_id") or "-", data["agent_id"], paths,
-                                   call=data if agent == "codex" else None)
+            progress.scope_written(agent, data.get("session_id") or "-", data["agent_id"], paths, call=data,
+                                   base=str(e["wt_base"]))
     except Exception as ex:
         _swallowed("scope-write", ex)
 
