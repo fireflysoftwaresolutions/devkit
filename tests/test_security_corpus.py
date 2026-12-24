@@ -142,7 +142,8 @@ class SecurityCorpusTests(unittest.TestCase):
 
     def test_findings_fail_even_when_process_reports_success(self):
         result = {"check_id": "new.rule", "path": "tests/security.py", "start": {"line": 1}, "end": {"line": 1}}
-        report = {"version": "1.182.0", "results": [result], "errors": [], "paths": {"scanned": ["tests/security.py"]}}
+        report = {"version": "1.182.0", "results": [result], "errors": [], "paths": {"scanned": ["tests/security.py"]},
+                  "time": {"fixpoint_timeouts": []}}
         verdict = self.gate.evaluate(report, 0, self.out)
         self.assertFalse(verdict["passed"])
         self.assertEqual(verdict["findings"], [result])
@@ -154,7 +155,8 @@ class SecurityCorpusTests(unittest.TestCase):
         self.assertFalse(self.gate.evaluate(report, 0, self.out)["passed"])
 
     def test_missing_report_fields_and_zero_targets_are_incomplete(self):
-        for report in ({}, {"version": "1.182.0", "results": [], "errors": [], "paths": {"scanned": []}}):
+        for report in ({}, {"version": "1.182.0", "results": [], "errors": [], "paths": {"scanned": []},
+                            "time": {"fixpoint_timeouts": []}}):
             self.assertFalse(self.gate.evaluate(report, 0, self.out)["passed"])
 
     def test_silently_skipped_test_source_fails_coverage(self):
@@ -176,7 +178,7 @@ class SecurityCorpusTests(unittest.TestCase):
                    "end": {"line": 4, "col": start + 1 + len('new RegExp(src, "gi")')}}
         self.assertTrue(self.reviewed(finding, self.out))
         report = {"version": "1.182.0", "results": [finding], "errors": [],
-                  "paths": {"scanned": ["generated/dashboard.js"]}}
+                  "paths": {"scanned": ["generated/dashboard.js"]}, "time": {"fixpoint_timeouts": []}}
         self.assertTrue(self.gate.evaluate(report, 1, self.out)["passed"])
         report["results"].append(dict(finding, check_id="another.rule"))
         self.assertFalse(self.gate.evaluate(report, 1, self.out)["passed"])
@@ -195,7 +197,8 @@ class SecurityCorpusTests(unittest.TestCase):
         finding = {"check_id": rule, "path": path, "start": {"line": line, "col": col},
                    "end": {"line": line, "col": col + len(expression)}}
         self.assertTrue(self.reviewed(finding, self.out))
-        report = {"version": "1.182.0", "results": [finding], "errors": [], "paths": {"scanned": [path]}}
+        report = {"version": "1.182.0", "results": [finding], "errors": [], "paths": {"scanned": [path]},
+                  "time": {"fixpoint_timeouts": []}}
         verdict = self.gate.evaluate(report, 1, self.out)
         self.assertTrue(verdict["passed"])
         self.assertTrue(verdict["dispositions"][0]["reason"])
@@ -332,7 +335,8 @@ if "--version" in sys.argv:
     print("1.182.0")
     sys.exit(0)
 paths = sorted(str(p) for p in Path(".").rglob("*") if p.is_file())
-report = {"version": "1.182.0", "results": [], "errors": [], "paths": {"scanned": paths}}
+report = {"version": "1.182.0", "results": [], "errors": [], "paths": {"scanned": paths},
+          "time": {"fixpoint_timeouts": []}}
 case = os.environ.get("CORPUS_TEST_CASE", "complete")
 status = 0
 if Path.cwd().name == "raw":
@@ -356,18 +360,18 @@ else:
             return {"message": "Fixpoint timeout while performing taint analysis [rules: %s]" % rules, "location": {
                 "path": "tests/test_security_corpus.py", "start": {"line": line, "col": 1, "offset": line}}}
         rescan = sys.argv[-1] != "."
+        engine = {"message": "Fixpoint timeout while performing svalue-propagation", "location": late(2)["location"]}
         if not rescan:
             several = "2, first: python.test.one"
-            report["time"] = {"fixpoint_timeouts": [late(1, several) if case.startswith("slow-several") else late(1)]}
+            report["time"] = {"fixpoint_timeouts": [late(1, several) if case.startswith("slow-several") else
+                                                     engine if case == "slow-engine" else late(1)]}
         else:
             report["paths"]["scanned"] = sys.argv[sys.argv.index("--no-git-ignore") + 1:]
             if case == "slow-elsewhere":
                 report["time"] = {"fixpoint_timeouts": [late(2)]}
             elif case == "slow-always":
                 report["time"] = {"fixpoint_timeouts": [late(1)]}
-            elif case == "slow-in-another-rule":
-                report["time"] = {"fixpoint_timeouts": [late(1, "1, first: python.test.two")]}
-            elif case == "slow-several" and "rescan-" not in sys.argv[sys.argv.index("--config") + 1]:
+            elif case == "slow-several" and "test.one" not in Path(sys.argv[sys.argv.index("--config") + 1]).read_text():
                 report["time"] = {"fixpoint_timeouts": [late(1, "1, first: python.test.two")]}
             elif case == "slow-then-finding":
                 report["results"].append({"check_id": "security.test", "path": "tests/test_security_corpus.py"})
@@ -377,6 +381,16 @@ else:
                 report["paths"]["scanned"] = []
             elif case == "slow-then-crash":
                 status = 2
+            elif case == "slow-then-unexplained":
+                status = 1
+            elif case == "slow-then-untimed":
+                del report["time"]
+            elif case == "slow-then-partial":
+                del report["results"]
+            elif case == "slow-then-stranger":
+                report["time"] = {"fixpoint_timeouts": [late(1, "1, first: other.python.test.one")]}
+            elif case == "slow-then-engine":
+                report["time"] = {"fixpoint_timeouts": [engine]}
     elif case == "test-skipped":
         report["paths"]["scanned"].remove("tests/test_security_corpus.py")
     elif case == "parse-error":
@@ -433,12 +447,17 @@ sys.exit(status)
         self.stand_in_scanner()
         source = self.source_tree()
         every, one, two = self.gate.RESCANS, ["python.test.one"], ["python.test.two"]
-        expected = {  # the rules of each rescan (None: all), then the errors and the findings left
-            "slow-once": ([one], 0, 0), "slow-elsewhere": ([one], 0, 0), "slow-in-another-rule": ([one], 0, 0),
-            "slow-several": ([None, two], 0, 0), "slow-several-once": ([None], 0, 0),
+        expected = {  # the rules of each rescan, then the errors and the findings left
+            "slow-once": ([one], 0, 0), "slow-elsewhere": ([one], 0, 0),
+            "slow-several": ([two, one + two], 0, 0), "slow-several-once": ([two, one], 0, 0),
             "slow-always": ([one] * every, 1, 0),
             "slow-then-finding": ([one], 0, 1), "slow-then-error": ([one] * every, 1, 0),
-            "slow-then-unread": ([one] * every, 1, 0), "slow-then-crash": ([one] * every, 1, 0)}
+            "slow-then-unread": ([one] * every, 1, 0), "slow-then-crash": ([one] * every, 1, 0),
+            # a rescan is held to what a first scan must show: its exit code explained and its report whole
+            "slow-then-unexplained": ([one] * every, 1, 0), "slow-then-untimed": ([one] * every, 1, 0),
+            "slow-then-partial": ([one] * every, 1, 0), "slow-then-stranger": ([one] * every, 1, 0),
+            # the engine also runs out before the rules, and names none: no rescan of a rule can settle that
+            "slow-then-engine": ([one] * every, 1, 0), "slow-engine": ([], 1, 0)}
         for case, (rules, errors, findings) in expected.items():
             with self.subTest(case=case), mock.patch.dict(os.environ, {
                 "PATH": self.tmp.name + os.pathsep + os.environ["PATH"], "CORPUS_TEST_CASE": case,
@@ -449,14 +468,88 @@ sys.exit(status)
                 qualified = json.loads((output / "manifest.json").read_text())["qualified_scan"]
                 self.assertEqual(rc, 1 if errors or findings else 0)
                 self.assertEqual([r["rules"] for r in qualified["rescans"]], rules)
+                self.assertEqual((len(qualified["errors"]), len(qualified["findings"])), (errors, findings))
+                if not rules:
+                    continue
                 self.assertEqual({tuple(r["files"]) for r in qualified["rescans"]},
                                  {("tests/test_security_corpus.py",)})
-                self.assertEqual((len(qualified["errors"]), len(qualified["findings"])), (errors, findings))
                 last = qualified["rescans"][-1]
                 self.assertEqual(last["report_sha256"], self.gate.sha256(output / f"rescan-{len(rules)}.json"))
-                if rules[-1]:
-                    pack = (output / f"rescan-{len(rules)}.yml").read_text()
-                    self.assertEqual([r for r in one + two if r in pack], rules[-1])
+                pack = (output / f"rescan-{len(rules)}.yml").read_text()
+                self.assertEqual([r for r in one + two if r in pack], rules[-1])
+
+    # The pack is fetched on each run, so a rule may come with its keys in another order: one the gate did not read as a
+    # taint rule was left out of the rescans, and what it had no time for passed.
+    def test_a_taint_rule_is_found_whatever_the_order_of_its_keys(self):
+        first = "- id: t.first\n  mode: taint\n"
+        self.out.mkdir(parents=True)
+        for text in ("- mode: taint\n  id: t.late\n", "- languages: [python]\n  id: t.late\n  mode: 'taint'\n",
+                     "- id: t.late\n  taint:\n    sinks: []\n", '- id: t.late\n  "mode": taint\n'):
+            with self.subTest(rule=text):
+                (self.out / "rules.yml").write_text("rules:\n" + first + text + "- id: t.words\n  pattern: a()\n")
+                self.assertEqual(self.gate.taint_rules(self.out), ["t.first", "t.late"])
+                cut = self.gate.only_rules(self.out, ["t.late"], "cut.yml").read_text()
+                self.assertEqual(cut, "rules:\n" + text)
+        for text in ("- mode: taint\n", "- id: a\n  id: b\n"):
+            (self.out / "rules.yml").write_text("rules:\n" + first + text)
+            with self.subTest(rule=text), self.assertRaises(ValueError):
+                self.gate.taint_rules(self.out)
+
+    def test_a_place_is_settled_by_its_own_rules_and_not_by_its_neighbors(self):
+        def report(*late):
+            return {"version": self.gate.ENGINE_VERSION, "results": [], "errors": [], "paths": {"scanned": ["a.py"]},
+                    "time": {"fixpoint_timeouts": [
+                        {"message": f"Fixpoint timeout while performing taint analysis [rules: 1, first: {rule}]",
+                         "location": {"path": "a.py", "start": {"line": line, "col": 1}}} for line, rule in late]}}
+        rounds = {1: report((1, "t.two"), (2, "t.two")), 2: report()}
+        ran = []
+
+        def rescan(files, rules, number):
+            ran.append(rules)
+            return rounds[number], 0
+
+        judged = self.gate.settle(report((1, "t.one"), (2, "t.two")), rescan, ["t.one", "t.two"])
+        self.assertEqual(ran, [["t.one", "t.two"], ["t.two"]])
+        self.assertEqual(judged["time"]["fixpoint_timeouts"], [])
+
+    def test_a_place_with_no_rule_left_to_run_is_not_settled(self):
+        record = {"message": "Fixpoint timeout while performing taint analysis [rules: 2, first: t.only]",
+                  "location": {"path": "a.py", "start": {"line": 1, "col": 1}}}
+        report = {"version": self.gate.ENGINE_VERSION, "results": [], "errors": [], "paths": {"scanned": ["a.py"]},
+                  "time": {"fixpoint_timeouts": [record]}}
+        clean = dict(report, time={"fixpoint_timeouts": []})
+        self.assertFalse(self.gate.judge(report, 0, self.out, lambda *_: (clean, 0), ["t.only"])["passed"])
+
+    # The gate reads which rule ran out from the engine's message, which also holds the file's name.
+    def test_a_file_name_that_imitates_a_rule_settles_nothing(self):
+        path = "lib/x performing taint analysis [rules: 1, first: python.test.two].py"
+        record = {"message": f"Fixpoint timeout while performing taint analysis at {path}:1:0 "
+                             "[rules: 3, first: python.test.one]",
+                  "location": {"path": path, "start": {"line": 1, "col": 1}}}
+        self.assertEqual(list(self.gate.late_places({"time": {"fixpoint_timeouts": [record]}})), [None])
+
+    def test_a_scan_that_does_not_say_what_ran_out_of_time_is_incomplete(self):
+        report = {"version": self.gate.ENGINE_VERSION, "results": [], "errors": [], "paths": {"scanned": ["a.py"]}}
+        listed = dict(report, time={"fixpoint_timeouts": []})
+        for time in ({}, {"time": {}}, {"time": {"fixpoint_timeouts": None}}):
+            with self.subTest(time=time):
+                self.assertFalse(self.gate.evaluate(dict(report, **time), 0, self.out)["passed"])
+                self.assertFalse(self.gate.evaluate_raw(dict(report, **time), 0, {})["passed"])
+        self.assertTrue(self.gate.evaluate(listed, 0, self.out)["passed"])
+        self.assertTrue(self.gate.evaluate_raw(listed, 0, {})["passed"])
+
+    def test_a_rescan_never_explains_the_exit_code_of_the_first_scan(self):
+        record = {"message": "Fixpoint timeout while performing taint analysis [rules: 1, first: python.test.one]",
+                  "location": {"path": "a.py", "start": {"line": 1, "col": 1}}}
+        base = {"version": self.gate.ENGINE_VERSION, "errors": [], "paths": {"scanned": ["a.py"]}}
+        first = dict(base, results=[], time={"fixpoint_timeouts": [record]})
+        again = dict(base, results=[{"check_id": "reviewed", "path": "a.py"}], time={"fixpoint_timeouts": []})
+        with mock.patch.object(self.gate, "finding_disposition", return_value={"reason": "reviewed"}):
+            for returncode, passed in ((0, True), (1, False)):
+                with self.subTest(first=returncode):
+                    verdict = self.gate.judge(first, returncode, self.out, lambda *_: (again, 1), [])
+                    self.assertEqual((verdict["passed"], verdict["exit_consistent"]), (passed, passed))
+                    self.assertEqual(len(verdict["errors"]), 0 if passed else 1)
 
     # The manifest named the rules only as the mutable registry pack p/default: no evidence said which rules ran, and
     # no replay could reuse them. The gate keeps the pack it fetched in the evidence with its hash and rule ids, both
@@ -475,7 +568,8 @@ sys.exit(status)
             self.assertEqual((first / "rules.yml").read_bytes(), PACK)
             self.assertEqual((kept["config"], kept["source"], kept["file"], kept["sha256"], kept["rule_ids"]),
                              ("p/default", "https://semgrep.dev/c/p/default", "rules.yml",
-                              self.gate.sha256(first / "rules.yml"), ["python.test.one", "python.test.two"]))
+                              self.gate.sha256(first / "rules.yml"), ["python.test.one", "python.test.two",
+                              "python.test.words"]))
             scans = [json.loads(ln) for ln in calls.read_text().splitlines() if "--version" not in ln]
             self.assertEqual([a[a.index("--config") + 1] for a in scans], [str(first.resolve() / "rules.yml")] * 2)
             calls.unlink()
@@ -506,7 +600,8 @@ sys.exit(status)
         self.assertEqual([a.count("--no-rewrite-rule-ids") for a in scans], [1, 1])
 
 
-PACK = b"rules:\n- id: python.test.one\n  pattern: one()\n- id: python.test.two\n  pattern: two()\n"
+PACK = (b"rules:\n- id: python.test.one\n  mode: taint\n- id: python.test.two\n  mode: taint\n"
+        b"- id: python.test.words\n  pattern: words()\n")
 
 
 if __name__ == "__main__":

@@ -334,9 +334,9 @@ the rules, commands, diagnostics, and the qualified verdict. Keep `manifest.json
 `qualified-security-evidence` for 14 days.
 
 Semgrep gives each function a fixed time for its taint analysis, with no option to change it, so on a busy machine a
-scan stops in other functions each time. The corpus repeats the rules that ran out, on their files, up to 12 times (with
-every rule when the scanner names only the first of several). A function that one scan finished for a rule is analyzed
-for it; one that no scan finished fails the qualification. A finding of any scan counts, and the manifest lists every
+scan stops in other functions each time. The corpus repeats the rules that ran out, on their files, in up to 20 more
+scans. When the scanner names only the first of several rules, it runs the other taint rules to find the rest. A
+function that one scan finished for a rule is analyzed for it; one that no scan finished fails the qualification. A finding of any scan counts, and the manifest lists every
 rescan with its files, its rules (`rescan-<n>.yml`), and its report (`rescan-<n>.json`).
 
 Qualification fails for missing inventory or replacements, any timeout that no rescan settles, unexpected scanner
