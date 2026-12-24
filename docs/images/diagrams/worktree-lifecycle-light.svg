@@ -6,9 +6,9 @@
 <circle cx="68" cy="74" r="4" fill="#FFB34A"/>
 <text x="80" y="78.5" font-size="12" font-weight="600" fill="#62645B" letter-spacing="0.48">WORKTREE LIFECYCLE</text>
 <g transform="translate(60.0,104.0)">
-<path d="M124.0,40.0 L404.5,40.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="412.0,40.0 404.0,44.0 404.0,36.0" fill="#62645B"/>
-<rect x="198.0" y="28.0" width="140.0" height="24.0" rx="11.0" fill="#F3F1EB"/>
-<text x="268.0" y="44.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">asked · parallel work</text>
+<path d="M122.0,40.0 L404.5,40.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="412.0,40.0 404.0,44.0 404.0,36.0" fill="#62645B"/>
+<rect x="197.0" y="28.0" width="140.0" height="24.0" rx="11.0" fill="#F3F1EB"/>
+<text x="267.0" y="44.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">asked · parallel work</text>
 <path d="M628.0,40.0 L820.5,40.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="828.0,40.0 820.0,44.0 820.0,36.0" fill="#62645B"/>
 <rect x="678.5" y="28.0" width="99.0" height="24.0" rx="11.0" fill="#F3F1EB"/>
 <text x="728.0" y="44.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">session starts</text>

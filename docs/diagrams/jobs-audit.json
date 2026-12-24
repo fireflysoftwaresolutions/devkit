@@ -127,17 +127,7 @@
       "to": "audit",
       "label": "job record",
       "from_side": "right",
-      "to_side": "left",
-      "via": [
-        [
-          1.5,
-          1
-        ],
-        [
-          1.5,
-          2
-        ]
-      ]
+      "to_side": "left"
     },
     {
       "from": "sources",
