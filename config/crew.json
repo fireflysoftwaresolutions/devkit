@@ -449,18 +449,18 @@
       "procedure": [
         {
           "phase": "Forces",
-          "do": "State the requirements, constraints and quality attributes with their numbers, and what must not change. For a new system, use `dev plan new \"<title>\" --kind architecture`.",
+          "do": "State the requirements, constraints and quality attributes, with numbers. In a project with code, start from `dev flow map` and design only what changes. A new system: `dev plan new --kind architecture`.",
           "skills": [
             "system-design"
           ],
           "devkit": [
-            "dev grep"
+            "dev flow map"
           ],
           "gate": "the forces are written down"
         },
         {
           "phase": "Options",
-          "do": "Compare two or three options somebody would defend, with what each costs to run and to undo. Start from the simplest style that meets the forces and make every step up pay for itself (docs/architecture-styles.md). Prove the risky parts in a scratch folder first.",
+          "do": "Compare two or three options somebody would defend, with what each costs to run and to undo. Start from the simplest style that meets the forces (docs/architecture-styles.md). Prove the risky parts in a scratch folder.",
           "skills": [
             "architecture",
             "superpowers:brainstorming"

@@ -378,6 +378,27 @@ any language.
 A failure at any stage goes to debug first: the member who hit it follows the `root-cause` skill, and after two failed
 attempts it asks the tech lead, who sends the problem to the Senior engineer.
 
+### Projects that already exist
+
+Most work starts in a project with code, and often without a document of its architecture. devkit starts from what is
+there:
+
+1. `dev flow map` reads the code and writes `architecture-as-found.md` in the project's plans folder: the modules and what
+   each uses, modules that depend on each other, processes, contracts, stores, what tests reach, and the files where change
+   and size meet. Run it again whenever you like; `dev flow map --age` says how many commits it is behind.
+2. The map ends in the questions the code cannot answer, such as what must never break and why it is built this way. Answer
+   each with its source, or write `unknown:` and how to learn it. An honest gap is better than an invented reason, and your
+   answers survive the next run.
+3. A design covers what changes, with "leave it as it is" as one of its options. Nobody documents the whole system first.
+4. Before a change to code without tests, pin what it does now. Such a test passes at once, so `dev test red` cannot prove
+   it; `dev test mutants <file> --lines <a-b>` does, and the crew gates accept it instead.
+
+A product run in a project with code needs the map before the gate, and its plan starts with it. A feature and a fix need
+none, but every brief names the map when there is one.
+
+devkit reads the imports of Python, JavaScript, TypeScript, Go, Java, Kotlin, Scala, PHP, and C#. For other languages the
+map lists the modules and says that it does not know what they use.
+
 ### What the crew remembers for you
 
 - **Topics you closed.** `dev flow topic close "a pilot" --words "pilot, piloto" --said "no pilot"` keeps the topic in the

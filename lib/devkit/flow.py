@@ -45,6 +45,12 @@ PLAN = ("frame the product=30m [frame]", "research=1h [research]", "decide=30m a
         "gate review=30m after align [gate]")
 
 
+# The same for a project that already has code: first the map of what exists, then the design of what changes.
+PLAN_EXISTING = ("map what exists=40m [research]",) + tuple(
+    x.replace("after frame the product, research", "after frame the product, research, map what exists")
+    .replace("after decide [architecture]", "after decide, map what exists [architecture]") for x in PLAN)
+
+
 def sized(size: str, risks="") -> tuple:
     """(the size, the risks): any risk raises a fix to a feature and a feature to a product, once. ValueError names
     what is allowed."""
@@ -125,6 +131,8 @@ def _open_in(run, stage: str) -> list:
 def _gate_problem(run) -> str:
     """Why the gate's own review does not open it, or ''."""
     from . import coord
+    if run.get("existing") and not run.get("map"):
+        return "this project has code and no map of it: dev flow map writes one"
     if not (run.get("ground") or {}).get("file"):
         return "the run has no decisions document, the last word: dev flow decisions <file>"
     steps = _steps(run, "gate")

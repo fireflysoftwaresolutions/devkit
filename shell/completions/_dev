@@ -761,7 +761,8 @@ _dev__flow() {
       local -a cmds
       cmds=(
         'size:change the run'\''s size, with a reason'
-        'check:what a decisions, architecture, differences, alignment or gate document…'
+        'map:the architecture of an existing project as its code shows it, and what…'
+        'check:what a map, decisions, architecture, differences, alignment or gate…'
         'decisions:name the run'\''s decisions document'
         'change:tell the working lanes once what the developer changed, after the…'
         'promise:tell the developer once when a step ends with a ✓'
@@ -772,6 +773,7 @@ _dev__flow() {
       curcontext=${curcontext%:*:*}:dev-flow-$words[1]:
       case $words[1] in
         (size) _dev__flow__size && ret=0 ;;
+        (map) _dev__flow__map && ret=0 ;;
         (check) _dev__flow__check && ret=0 ;;
         (decisions) _dev__flow__decisions && ret=0 ;;
         (change) _dev__flow__change && ret=0 ;;
@@ -788,6 +790,12 @@ _dev__flow__size() {
     '--risk=[what it touches, comma-separated]:risk: ' \
     '--why=[the reason (kept in the run'\''s history)]:why: ' \
     ':size:(fix feature product)'
+}
+
+_dev__flow__map() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--age[only say how many commits the map is behind]'
 }
 
 _dev__flow__check() {

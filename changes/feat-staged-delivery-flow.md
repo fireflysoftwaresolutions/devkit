@@ -12,6 +12,8 @@
   the code where a mistake costs most. Each surviving fault needs a case or a reason.
 - Topics you close stay closed in every session of the project (`dev flow topic`), `dev flow promise` tells you once when
   something is ready, and `dev flow change` sends one correction to every member at work.
+- `dev flow map` reads the architecture of a project that already exists from its code, and asks only what the code cannot
+  say. Every brief names the map, and a product run in such a project needs it before the gate.
 - A guide to [choose an architecture style](docs/architecture-styles.md).
 
 ### Changed

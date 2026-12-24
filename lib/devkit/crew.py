@@ -1193,6 +1193,10 @@ def brief_text(m: dict, task: str, scope: str = "", step=None, roster=None, cwd=
         ground = ((live_run() or {}).get("ground") or {}).get("file")
     except Exception:
         ground = ""  # a run that cannot be read names no document; what else reads it says so
+    from . import asfound
+    if pid and asfound.path(pid).is_file():
+        b += ["", f"Architecture as found: `{asfound.path(pid)}`. Start from it instead of exploring the whole project; it "
+              "says what was read in the code and what nobody has confirmed."]
     if ground:
         b += ["", f"Decisions: `{ground}`. It is the last word: when another document disagrees with it, follow it and "
               "say so in your report."]

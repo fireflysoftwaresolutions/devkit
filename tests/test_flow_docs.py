@@ -80,7 +80,7 @@ class DocTests(unittest.TestCase):
         return self.check("architecture", ARCHITECTURE.format(style=style, reasons=reasons).replace(old, new), run)
 
     def test_a_blank_template_of_each_kind_is_never_complete(self):
-        for kind in flowdocs.KINDS:
+        for kind in [k for k in flowdocs.KINDS if k != "map"]:  # dev flow map writes that one
             self.assertNotEqual(self.check(kind, plans.template(kind, "Parcel lockers")), [], kind)
 
     def test_a_complete_architecture_has_nothing_to_settle(self):

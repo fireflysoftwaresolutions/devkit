@@ -146,6 +146,9 @@ A step's stage comes from its kind of work, or from its own tag (`[frame]`, `[de
   tagged `[gate]` passed, by a member who wrote none of the design, with nothing open in the documents beside the
   decisions. The tech lead cannot close it. `dev progress begin <step> --why "…"` starts one step before it, recorded.
   A trial in a scratch folder that is thrown away is research.
+- **An existing project** starts from what is there. `dev flow map` reads its architecture from the code and asks what the
+  code cannot say: answer with a source, or `unknown:` and how to learn it. Design what changes, with "leave it as it is"
+  as an option. Before changing code without tests, pin what it does now and prove those tests with `dev test mutants`.
 - **A feature** needs stages 1, 4 when a contract changes, and 10. **Debug is no stage:** any member whose work fails
   follows the `root-cause` skill; after two failed attempts it asks you, and you send it to the Senior engineer (Neo).
 - **Each artifact is the next brief's input,** by path. Briefs name the decisions document by themselves. Give each fact

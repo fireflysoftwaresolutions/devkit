@@ -287,8 +287,9 @@ _dev_spec() {
     'plan approve') o='-h --help --why -p --project -i --initiative' v='--why=n -p=l:projects:-:: --project=l:projects:-:: -i=l:initiatives:-:: --initiative=l:initiatives:-::' p='l:plans:-::' ;;
     'plan supersede') o='-h --help --why -p --project -i --initiative' v='--why=n -p=l:projects:-:: --project=l:projects:-:: -i=l:initiatives:-:: --initiative=l:initiatives:-::' p='l:plans:-::' ;;
     'plan ls') o='-h --help -p --project -i --initiative' v='-p=l:projects:-:: --project=l:projects:-:: -i=l:initiatives:-:: --initiative=l:initiatives:-::' ;;
-    'flow') c='size check decisions change promise topic' o='-h --help' ;;
+    'flow') c='size map check decisions change promise topic' o='-h --help' ;;
     'flow size') o='-h --help --risk --why' v='--risk=n --why=n' p='c:fix,feature,product' ;;
+    'flow map') o='-h --help --age' ;;
     'flow check') o='-h --help' p='*n' ;;
     'flow decisions') o='-h --help' p='n' ;;
     'flow change') o='-h --help --steps' v='--steps=n' p='*n' ;;

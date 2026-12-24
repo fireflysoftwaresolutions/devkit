@@ -359,7 +359,7 @@ DEL) and bidirectional controls are removed, and a tab or line break becomes a s
 such as `]0;owned`, is the visible rest of an escape sequence that was removed. To see the file as written, read
 `presence/<user>@<machine id>.json` in the handoff repository.
 
-### `dev flow [size | check | decisions | change | promise | topic]`
+### `dev flow [map | size | check | decisions | change | promise | topic]`
 
 How much process this session's run needs, the stage it is in, and what the crew must remember. See
 [The crew › How work flows](crew.md#how-work-flows).
@@ -367,8 +367,9 @@ How much process this session's run needs, the stage it is in, and what the crew
 | Command | Effect |
 | --- | --- |
 | `dev flow` | The run's size and stage, what the architecture gate still misses, and each step of code that began before it |
+| `dev flow map [--age]` | Writes the architecture of an existing project as its code shows it, in `plans/<project>/architecture-as-found.md`, and lists the questions the code cannot answer. Another run reads the code again and keeps the answers. `--age` only says how many commits the map is behind; exits 1 without a map |
 | `dev flow size <fix\|feature\|product> --why "…" [--risk <list>]` | Changes the size, with the reason in the run's history. From then on a product run holds steps of code that have not started |
-| `dev flow check <file>…` | What a decisions, architecture, differences, alignment, or gate document lacks, read from the fields and tables of devkit's templates. Exits 1 when something does |
+| `dev flow check <file>…` | What a map, decisions, architecture, differences, alignment, or gate document lacks, read from the fields and tables of devkit's templates. Exits 1 when something does |
 | `dev flow decisions <file>` | Names the run's decisions document. Later briefs name it, and the gate needs it |
 | `dev flow change "<how you understood it>" [--steps <a,b>]` | Sends one correction to each member at work, or to those on the steps named. Refused until the decisions document's text changed |
 | `dev flow promise "<what is ready>" --step <step>` | Tells the developer once, when the step ends with a ✓; when a review follows the step, when that review does |

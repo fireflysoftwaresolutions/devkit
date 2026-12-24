@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import flow
 
-KINDS = ("decisions", "differences", "alignment", "gate", "architecture")
+KINDS = ("decisions", "differences", "alignment", "gate", "architecture", "map")
 OPEN = ("", "open", "tbd", "todo", "?", "-", "–")
 STYLES = ("script", "modular monolith", "modular monolith with process roles", "microservices", "functions", "other")
 _PLACEHOLDER = re.compile(r"^_[^_].*_$|_…_|_\"…\"_")
@@ -151,6 +151,9 @@ def check(file, run=None) -> list:
         return _architecture(body, run or {})
     if kind == "alignment":
         return _alignment(body, f.parent)
+    if kind == "map":
+        from . import asfound
+        return asfound.unanswered(body)
     return []
 
 
@@ -159,6 +162,8 @@ def beside(decisions_file: str, run=None) -> list:
     if not decisions_file:
         return []
     out = []
+    if (run or {}).get("map"):  # the project's map lives outside the folder of this work
+        out += [f"{Path(run['map']).name}: {x}" for x in check(run["map"])]
     for f in sorted(Path(decisions_file).parent.glob("*.md")):
         try:
             kind = _parts(f.read_text())[0]

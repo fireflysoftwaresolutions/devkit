@@ -86,6 +86,10 @@ The two records prove different things. `dev test red` proves that the test fail
 was typed. `dev test prove` proves that it fails without the finished change; for legacy code that had no test, it is
 the only one you can have. The reviewer runs them; a sentence is no evidence.
 
+**Code that has no tests yet.** Before you change it, write tests that pin what it does now, right or wrong, on the lines you
+will touch. They pass at once, so a red run cannot prove them: `dev test mutants <file> --lines <a-b>` does. Then write the
+red test for the new behavior. A refactor has no new behavior: planted faults are its proof.
+
 For a bug: first a test that reproduces it and fails, then the fix (the `systematic-debugging` skill). A fix gets the
 same review as a feature: what does it open, and how would somebody go around it?
 

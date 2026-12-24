@@ -1313,6 +1313,9 @@ def crew_gates(member, transcript_path, cwd, roster=None, agent: str = "", sessi
             why = []
             if proof and not red_owed(x, proof_kinds, run):
                 continue
+            if " ".join(str(proof or "").split()) == "dev test red" and _proof_met(
+                    "dev test mutants", receipts, cwd, agent, True, None, repo):
+                continue  # tests that pin what the code does already are never red: planted faults prove them
             if proof and _proof_owed(x, proof_kinds, inv, top) and not _proof_met(proof, receipts, cwd, agent,
                                                                              successful, why, repo):
                 ci = " ".join(str(proof).split()) == CI_PROOF

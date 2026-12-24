@@ -2111,10 +2111,12 @@ def start(goal: str, steps: int = 0, estimate: str = "", cwd: str | None = None,
         raise StepError("a risk raises a size: give both, --size feature --risk money")
     elif replace:  # a new plan for the same work: dropping its size would open the gate
         live = load_run(agent, sid) or {}
-        said = {k: live[k] for k in ("size", "size_asked", "risks", "ground") if live.get(k)}
+        said = {k: live[k] for k in ("size", "size_asked", "risks", "ground", "map") if live.get(k)}
+    if said.get("size") == "product":
+        said.update(_what_exists(cwd, project))
     items = parse_plan(plan)
     if not items and not steps and said.get("size") == "product":
-        items = parse_plan(list(flow.PLAN))
+        items = parse_plan(list(flow.PLAN_EXISTING if said.get("existing") else flow.PLAN))
     _declared_kinds(said, items)
     if not items and steps:
         items = [(f"step {i + 1}", None, [], "") for i in range(steps)]
@@ -2171,6 +2173,33 @@ def _sized(size: str, risks="") -> dict:
     return {"size": final, "size_asked": size.strip().lower(), "risks": given}
 
 
+def _what_exists(cwd, project: str) -> dict:
+    """For a product run: is there code in the checkout already (`existing`), and the project's map of it when it has
+    one (`map`). A checkout that cannot be read counts as new: the gate then asks for no map."""
+    from . import asfound
+    try:
+        top = core.gitout(cwd or os.getcwd(), "rev-parse", "--show-toplevel")
+        if not asfound.existing(top):
+            return {}
+        f = asfound.path(project) if project else None
+        return {"existing": True, **({"map": str(f)} if f and f.is_file() else {})}
+    except Exception:
+        return {}
+
+
+def set_map(file: str, cwd: str | None = None) -> None:
+    """The live run, if any, starts from this map of the project. Never raises: a map needs no run."""
+    try:
+        agent, sid = current_session(cwd)
+        with _tx(agent, sid):
+            run = load_run(agent, sid)
+            if run and run.get("goal"):
+                run["map"] = str(file)
+                _save(run)
+    except (ValueError, OSError):
+        return
+
+
 def _declared_kinds(run: dict, items):
     """In a product run, each new step declares its kind of work: without one, devkit cannot tell code from design."""
     bare = [it[0] for it in items if not it[3]] if flow.product(run) else []
@@ -2195,6 +2224,8 @@ def set_size(size: str, why: str, risks="", cwd: str | None = None, now: float |
             raise StepError("no progress run in this session: dev progress start \"<goal>\" --size " + said["size"])
         old = run.get("size") or "none"
         run.update(said)
+        if flow.product(run):
+            run.update(_what_exists(cwd, run.get("project") or ""))
         run.setdefault("history", []).append({"ts": round(now), "step": "(size)", "from": old, "to": said["size"],
                                               "by": "main", "why": why.strip()[:300]})
         _save(run)

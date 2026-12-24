@@ -6,11 +6,12 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
-from devkit import coord, dispatch, flow, gates, raci, state  # noqa: E402
+from devkit import asfound, coord, dispatch, flow, gates, raci, state  # noqa: E402
 from devkit import progress as pg  # noqa: E402
 from test_coord_scenarios import Scenario  # noqa: E402
 from test_progress import launch, progress_cli_out  # noqa: E402
@@ -21,6 +22,14 @@ DESIGN = ["frame=10m [frame]", "research=10m [research]", "decide=10m [decide]",
 
 
 class FlowScenario(Scenario):
+    existing = False  # the checkout of the run holds no code yet
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(asfound, "existing", lambda top: self.existing)
+        p.start()
+        self.addCleanup(p.stop)
+
     def step_(self, name):
         return next(s for s in self.run_()["plan"] if s["name"] == name)
 
@@ -149,6 +158,24 @@ class GateTests(FlowScenario):
         self.product("api=1h [backend]")
         self.assertIn("no decisions document", " ".join(flow.missing(self.run_())))
 
+    def test_a_project_with_code_needs_its_map_and_the_answers_before_the_gate(self):
+        self.existing = True
+        self.product("api=1h [backend]")
+        self.close_design()
+        self.assertIn("no map of it", " ".join(flow.missing(self.run_())))
+        found = self.docs / "map.md"
+        table = "---\nkind: map\n---\n## What the code cannot say\n\n| Question | Answer | Source |\n| --- | --- | --- |\n"
+        found.write_text(table + "| What must never break | | |\n")
+        pg.set_map(str(found))
+        self.review_gate()
+        self.assertIn("What must never break: no answer", self.step_("gate")["unverified_why"])
+        found.write_text(table + "| What must never break | unknown: ask the store managers on Monday | |\n")
+        launch("a_gate2", "devkit:seraph", "Seraph: gate", at=self.m(30))
+        state.update(pg.session_path("claude", "s1"),
+                     lambda s: s.setdefault(gates.PASSED, {}).update({"a_gate2": self.m(35)}))
+        self.end("a_gate2", "gate", self.m(35), member="seraph", check="✓ every question is settled")
+        self.assertEqual(flow.waits(self.run_(), self.step_("api")), [])
+
     def test_a_gate_that_asked_for_changes_stays_shut(self):
         self.product("api=1h [backend]")
         self.close_design()
@@ -266,6 +293,18 @@ class StageTests(FlowScenario):
         run = pg.start("Parcel lockers", size="product", now=self.m(0))
         self.assertEqual([flow.stage_of(s) for s in run["plan"]],
                          ["frame", "research", "decide", "architecture", "direction", "detail", "align", "gate"])
+
+    def test_a_product_in_an_existing_project_starts_with_the_map_of_what_exists(self):
+        self.existing = True
+        run = pg.start("Parcel lockers", size="product", now=self.m(0))
+        plan = {s["name"]: s for s in run["plan"]}
+        self.assertEqual((run["plan"][0]["name"], flow.stage_of(run["plan"][0])), ("map what exists", "research"))
+        self.assertIn("map what exists", plan["architecture"]["after"])
+
+    def test_a_feature_in_an_existing_project_needs_no_map(self):
+        self.existing = True
+        run = pg.start("Export", plan=["api=30m [backend]"], size="feature", now=self.m(0))
+        self.assertEqual(([s["name"] for s in pg.ready(run)], flow.missing(run)), (["api"], []))
 
     def test_a_stage_and_a_kind_of_work_can_both_be_declared(self):
         run = self.product("tables=20m [detail] [database]")

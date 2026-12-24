@@ -3077,6 +3077,21 @@ def cmd_flow(a):
     try:
         if a.flow_cmd == "topic":
             return _flow_topic(a, pg, topics)
+        if a.flow_cmd == "map":
+            from . import asfound, flowdocs
+            top = core.gitout(os.getcwd(), "rev-parse", "--show-toplevel")
+            if a.age:
+                n = asfound.age(top, pg._project())
+                print("no map of this project yet: dev flow map" if n < 0 else f"the map is {n} commit(s) old")
+                return 1 if n < 0 else 0
+            f, d = asfound.write(top, pg._project())
+            pg.set_map(str(f))
+            left = flowdocs.check(f)
+            print(f"{ui.OK} {len(d['modules'])} modules, {len(d['processes'])} processes, {len(d['contracts'])} contracts, "
+                  f"{len(d['cycles'])} cycles read from the code: {tilde(f)}")
+            for x in left:
+                print(f"  {ui.WARN} {x}")
+            return 0
         if a.flow_cmd == "decisions":
             run = pg.set_decisions_doc(a.file)
             print(f"{ui.OK} the last word is {tilde(run['ground']['file'])}: later briefs name it")
@@ -5277,7 +5292,9 @@ def build_parser(only: str = None):
     x.add_argument("size", choices=["fix", "feature", "product"])
     x.add_argument("--risk", help="what it touches, comma-separated: raises the size one step")
     x.add_argument("--why", required=True, help="the reason (kept in the run's history)")
-    x = fsp.add_parser("check", help="what a decisions, architecture, differences, alignment or gate document lacks")
+    x = fsp.add_parser("map", help="the architecture of an existing project as its code shows it, and what to ask")
+    x.add_argument("--age", action="store_true", help="only say how many commits the map is behind")
+    x = fsp.add_parser("check", help="what a map, decisions, architecture, differences, alignment or gate document lacks")
     x.add_argument("files", nargs="+")
     x = fsp.add_parser("decisions", help="name the run's decisions document: the last word, named in later briefs")
     x.add_argument("file")
