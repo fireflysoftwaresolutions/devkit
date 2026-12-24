@@ -2,12 +2,16 @@
 
 - `dev visual check <file>` checks an SVG or a local HTML page or slide deck at the size it is used at, before you
   hand it over. It fails on text that is cut off or runs out of its box, boxes of a row or column that almost line up
-  or almost match in size, lines that stop short of the box they point at, and slides that never showed. `--next`
-  walks a deck slide by slide. It keeps no record.
+  or almost match in size, lines that stop short of the box they point at, parts that are missing, and slides that
+  never showed. `--next` walks a deck slide by slide, and the result says how many states were seen. It refuses an SVG
+  a browser would not draw, asks other hosts for nothing without `--remote`, says that contrast is not checked, and
+  keeps no record.
 - `dev visual capture VC-… --remove` takes a stray capture out of its audit, and `--move --audit VA-…` puts it,
-  with its findings, into the right one. The audits' histories say who did it and why.
+  with its findings, into the right one. The audits' histories say who did it and why. A capture that somebody
+  reviewed is not removed.
 - `dev visual verify VF-… --accept --on VC-…` lets a reviewer accept a fix on another capture when the fix removed or
-  moved what the finding's own recipe acts on.
+  moved what the finding's own recipe acts on. A capture of another route needs that route named with `--route`.
+- `dev diagram check` reports an edge that runs along its target's box, so its arrowhead has no line into it.
 
 ### Changed
 
@@ -31,3 +35,4 @@
 - `tap-target` measures the area that takes the tap, so a link stretched over its card passes.
 - `overlap` leaves out text that is scrolled or clipped out of view, and `element-overflow` and `near-miss-alignment`
   no longer read the shapes of an inline SVG as page blocks.
+- The line from a start dot in a state diagram begins at the dot, not 2 px away from it.

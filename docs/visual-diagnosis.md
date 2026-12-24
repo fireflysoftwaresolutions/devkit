@@ -234,8 +234,10 @@ project, for example `e2e/.auth/clerk.json`.
    - When a step of the recipe acts on something that is gone (the button moved to another page), the fix cannot be
      shown on that recipe. Capture the screen as it is now, and a reviewer accepts the fix on that capture:
      `dev visual verify VF-… --accept --on VC-… --why "…"`. devkit refuses a capture taken before the fix, an
-     experiment, one the finding's check did not run on, and one where that check still fires on the element. An app
-     that is down, or a page that does not load, never opens this way.
+     experiment, one the finding's check did not run on, and one where that check still fires on the element. The
+     capture shows the finding's own route; when the fix moved the screen, the reviewer names the new one with
+     `--route "/org/people"`, and the finding's history and the report show both. An app that is down, or a page
+     that does not load, never opens this way.
    - A finding from judgment, or one whose anchor was found by its old position only, waits for a reviewer, who sees
      the before and after crops side by side; a finding on a picture someone sent waits for a reviewer who looks at
      the screen again. When the picture before is on another Mac, the message asks the reviewer to look at the new
@@ -337,11 +339,21 @@ dev visual check deck.html --viewport 1920x1080 --next "press ArrowRight"
 ```text
 ✗ docs/images/flow.svg · 640×320 · 1 problem
   #1 near-miss-alignment  4 px off its row · at 240,44 120×60
+  not checked: contrast, so text may be unreadable on its color
 ```
 
 A deck that shows one slide at a time needs `--next`, the step that shows the next slide: devkit checks each state
-until a step changes nothing. Slides that no state showed are a problem of their own (`not-shown`), so a deck never
-passes on its first slide alone. `--do` runs steps before the check, `--theme dark` checks the dark theme, and
+until a step changes nothing, and says how many states it saw (`12 states seen`): compare that with the number of
+slides. Slides that no state showed are a problem of their own (`not-shown`), and so is a single state of a file that
+shows signs of more: a key that decks use (Right, Page Down, Space) changes what is shown, a counter reads `1 / 12`,
+or a button is named Next. A deck drawn on a canvas, or one that moves on only by a click elsewhere, shows no such
+sign, so read the count.
+
+An HTML file asks no other host for anything: devkit stops each request, such as a web font or a script's fetch, and
+lists it (`blocked-part`), since the file was checked without it. `--remote` lets them through. An SVG must be
+well-formed XML in the SVG namespace, or devkit refuses it, as a browser would not draw it.
+
+Contrast is not checked, and each result says so. `--do` runs steps before the check, `--theme dark` checks the dark theme, and
 `--only clipped-text,short-connector` runs the checks you name. [File checks](#file-checks) lists the ones that fail
 a file. For a diagram made from a spec, run `dev diagram check` on the spec too: it checks contrast, type size, and
 edges that cross. A PDF gets its checks as a capture: `dev visual screen deck.pdf`.
@@ -352,8 +364,9 @@ edges that cross. A PDF gets its checks as a capture: `dev visual screen deck.pd
 
 Every command takes `-p <owner/repo>`; the default is the current project. `capture` uses the audit open in this
 session, or the one `--audit` names. A capture taken into the wrong audit moves with `--move`; one that should not
-exist goes with `--remove`, which is refused while a finding, a walk, or a later capture rests on it. The histories of
-the audits keep who did it and why.
+exist goes with `--remove`, which is refused while a finding, a walk, or a later capture rests on it, and once it holds
+a judgment, a pass, or a triaged signal. The histories of the audits keep who did it and why. A move that another
+command interrupts is finished by running it again.
 
 ```text
 # start an audit of a scope (each of the five commands opens one when none is open, then captures)
@@ -394,7 +407,7 @@ dev visual capture VC-… --remove --why "…"               take a stray captur
 dev visual capture VC-… --move --audit VA-… --why "…"    put a capture, with its findings, into another audit
 dev visual check <VC-…|VA-…> [--only <check,...>] [--remote]   run the checks again on a capture's recipe, or each of an audit's
 dev visual check <file.svg|file.html|folder> [--viewport WxH ...] [--theme light|dark] [--do "<step>" ...]
-                 [--next "<step>"] [--only <check,...>]        check a file before you hand it over
+                 [--next "<step>"] [--only <check,...>] [--remote]        check a file before you hand it over
 dev visual signal ls [VC-…|VA-…] [--untriaged]
 dev visual signal dismiss (VC-…#<n> | --check <check> [--rule <rule>] [--audit VA-…]) --why "<reason>" [--model <id>|human]
 dev visual pass <VC-…|VA-…> <pass> (--clean "<what was checked>" | --na "<reason>" | --covered-by VF-…)
@@ -410,7 +423,7 @@ dev visual finding show VF-… [--json]
 dev visual finding set VF-… (--status fixing|fixed|open --why "…" [--commit <sha>] | --severity P1 --why "…" | --root VF-…)
 dev visual finding close VF-… --as wontfix|duplicate|not-a-problem --why "…" [--of VF-…] [--decision D<n>]
 dev visual finding task VF-…               a work item that links to the finding
-dev visual verify <VF-…|VA-…> [--accept [--on VC-…] --why "…"] [--remote]
+dev visual verify <VF-…|VA-…> [--accept [--on VC-… [--route "<new route>"]] --why "…"] [--remote]
 dev visual compare <VC-before> <VC-after>
 dev visual report [VA-…] [--md] [--open]
 dev visual share <VF-…|VA-…>
@@ -497,7 +510,9 @@ SVG alike. "Almost" is more than 1 px and less than 8 px. Captures do not run th
 | `near-miss-alignment` | A box almost on the line of its neighbor in a row (by top, middle, or bottom) or a column (by left, center, or right) | `ds:near-miss-alignment` |
 | `near-miss-size` | A box almost as wide or as high as its neighbor. A box as large as its own words need, such as a chip or a button, is left out | `ds:near-miss-size` |
 | `short-connector` | A line whose end, with its arrowhead, stops more than 1.5 px before the box it points at: at most 24 px before it with an arrowhead, 12 px without | `ds:short-connector` |
-| `not-shown` | Slides or panels beside the one that shows, hidden or moved out of the window, so nothing checked them | `ds:not-shown` |
+| `not-shown` | Slides or panels beside the one that shows, hidden or moved out of the window, or one state seen of a file that shows signs of more, so nothing checked them | `ds:not-shown` |
+| `missing-part` | A part that is not there, or, in an SVG, another file it refers to instead of holding it (an SVG shown as an image loads none), or an id it does not hold | — |
+| `blocked-part` | A part an HTML file asks of another host, stopped without `--remote` | — |
 
 A box a reader does not see, such as the plain ground a label clears on its line, is no box. A box with no neighbor
 in its row or column has nothing to be compared with, so look at it yourself.
@@ -716,6 +731,8 @@ runs, and a marker inside the text is printed escaped (`<\<`), so the block ends
 | `The storage state e2e/clerk.json is not a file in …` | The sign-in file is neither in the folder you are in nor at that path in the project. Save the sign-in state there, then run the command again |
 | `Could not verify VF-…: http://127.0.0.1:4200 did not answer (connection refused). Start the app, then verify again.` | The recipe's app is down, so no browser was started. Start it, then verify again |
 | `VF-…'s recipe can still run, as far as devkit knows, …` | `--accept --on` is for a finding whose recipe can no longer run. Run `dev visual verify VF-…` first; it says when the way is open |
+| `VC-… shows /about, not /members.` | `--accept --on` takes a capture of the finding's own screen. When the fix moved the screen there, add `--route "/about"` |
+| `VC-… is not removed: somebody reviewed it, and it holds 1 judgment, …` | Move it instead: `dev visual capture VC-… --move --audit VA-… --why "…"` |
 | `VC-… is not removed: VF-… rests on it.` | A finding, a walk, or a later capture uses it. A finding's capture can move with it: `dev visual capture VC-… --move --audit VA-… --why "…"` |
 | `Could not verify VF-…: … Status: fixed.` | The recapture or the comparison failed; the finding is unchanged. Fix what the message names (start the app, fix the step), then verify again |
 | `… are captures of different recipes (viewport differ)` | `dev visual compare` takes two captures of one recipe. Capture the recipe again with `dev visual capture --again VC-…` and compare those |
