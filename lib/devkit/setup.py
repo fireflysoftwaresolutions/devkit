@@ -3771,6 +3771,11 @@ def _run_install(only, unverified_why, version, as_pinned, commit_template, assu
     if not only:
         step("Pinned copies")
         removed = prune_pins()
+        from . import desktop
+        bundles = desktop.prune_bundles()
+        if bundles:
+            done(f"removed {len(bundles)} old Claude Desktop bundle{'s' if len(bundles) != 1 else ''} "
+                 f"({', '.join(bundles)})")
         done(f"{len(pinned_copies())} kept in {tilde(core.pin_root())} (the newest {PIN_KEEP} and any in use)"
              + (f"; removed {', '.join(removed)}" if removed else "") + " · rollback: `dev install --version <v>`")
     if PIN_MOVES:

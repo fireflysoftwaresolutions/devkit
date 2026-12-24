@@ -42,7 +42,8 @@ upload its plugin there, because Claude Code would then get every devkit skill t
 ### The devkit extension
 
 The extension is an MCP server packed as an MCPB bundle, `devkit-<version>.mcpb`, about 50 KB.
-`dev install --only desktop` writes it from the pinned copy into `~/.local/share/devkit/desktop/`;
+`dev install --only desktop` writes it from the pinned copy into `~/.local/share/devkit/desktop/`, and a whole
+`dev install` keeps the newest three there;
 `dev desktop pack` in a checkout writes it to `dist/desktop/`. It
 holds a small launcher, not devkit itself: the launcher finds your devkit checkout and runs `dev mcp`, so updating
 devkit updates the tools without reinstalling the extension. After an update, `dev install` opens the installer again
