@@ -768,6 +768,35 @@ def _names(proof, command) -> bool:
     return False
 
 
+def _runs_within(proof, command) -> bool:
+    """Does a shell command's text run `proof` anywhere in it, behind any wrapper (`perl -e 'alarm …' 600 dev test`, a
+    pipe, `bash -c '…'`)? It only says which of a call's own records may count (_own_receipts), never that it ran."""
+    from . import shellparse
+    want = proof.split()
+    try:
+        argvs = [words for words, _ in shellparse.split_commands(command) or []]
+        argvs += [argv for argv, _ in shellparse.shell_calls(command, None) or []]
+    except Exception:
+        return False
+    return any(os.path.basename(str(w)) == want[0] and [str(x) for x in argv[i + 1:i + len(want)]] == want[1:]
+               for argv in argvs if isinstance(argv, (list, tuple)) for i, w in enumerate(argv))
+
+
+def _own_receipts(proof, receipt) -> list:
+    """The receipts of the `dev` commands that ran inside one shell call, from what each recorded of itself as it ended
+    (proofrun): the same shape as a call that ran the command alone, with its own folder, exit code and result. Only
+    for a call whose text names the proof. [] without such a record: the command was killed or never ran, or its call
+    carried no token."""
+    own = [r for r in receipt.get("own") or [] if r["argv"][:1] == proof.split()[1:2]]
+    if not own or not receipt.get("context_ok", True) or \
+            not _runs_within(proof, _unstamped(receipt["command"])):
+        return []
+    return [{"command": " ".join(shlex.quote(w) for w in [str(r.get("exe") or "dev"), *r["argv"]]),
+             "cwd": str(r.get("cwd") or ""), "ok": r["rc"] == 0, "exit_code": r["rc"],
+             "output": str(r.get("output") or ""), "context_ok": True, "ts": receipt.get("ts"), "recorded": True}
+            for r in own]
+
+
 # The stamps devkit's own hooks write in front of a crew member's or the tech lead's command: the lane and session
 # variables, inline (`DEVKIT_SESSION=codex:<thread> DEVKIT_FROM_AGENT=<agent id> dev …`) or exported (`export
 # DEVKIT_SESSION=…; …`). A Codex CommandExecution item records the command as it ran, with them; a Claude Code
@@ -799,7 +828,8 @@ def _receipt_words(receipt, cwd, agent, repo=""):
     `timeout <duration>` in front of the command keeps its exit code, so the command behind it counts
     (_timeout_command); no other wrapper does. Its stderr may join its output
     (`2>&1`); a pipe into read-only filters (`| tail -40`, the read-only classifier) still shows it ran, but
-    the receipt then holds the filter's exit code, so it marks the receipt `piped` and it verifies no success. General
+    the receipt then holds the filter's exit code, so it marks the receipt `piped` and it verifies no success. In every
+    other shape the command's own record of its run counts instead, when it left one (_own_receipts). General
     command parsing still serves skill attribution; it grants no execution proof.
     """
     from . import readonly, shellparse
@@ -931,9 +961,13 @@ def _attempts(proof, receipts, cwd, agent, repo=""):
     """The receipts that ran `proof`, oldest first, as (receipt, kind, words), and the reason the latest call that
     names it but proves nothing was not counted (`_unproven`), or None. Help and version output never counts, nor does
     `dev test audit` for `dev test`."""
-    relevant, missed = [], None
+    relevant, missed, every = [], None, []
     for receipt in receipts or []:
         words = _receipt_words(receipt, cwd, agent, repo)
+        # a call whose exit code is not the proof's own: what the command recorded of itself stands in for it
+        own = _own_receipts(proof, receipt) if not words or receipt.get("piped") else []
+        every += [(r, _receipt_words(r, cwd, agent, repo)) for r in own] or [(receipt, words)]
+    for receipt, words in every:
         if not words and receipt.get("unproven") and _names(proof, receipt["command"]):
             missed = receipt["unproven"]
         if any(w in ("--help", "-h", "--version") for w in words):
@@ -1384,6 +1418,11 @@ def crew_gates(member, transcript_path, cwd, roster=None, agent: str = "", sessi
     inv = _invocations(commands, agent)
     # another module's reader that raises on a record it does not expect turns off only the gate it feeds
     receipts = _or_none(lambda: skillguard.executions(agent, transcript_path, cwd))
+    if receipts:
+        from . import proofrun
+        own = _or_none(lambda: proofrun.results(session, lane)) or {}
+        for r in receipts:
+            r["own"] = own.get(str(r.get("id") or ""))
     scanned = _or_none(lambda: skillguard.scan(agent, transcript_path))
     loaded, edited = (scanned[0], list(scanned[1])) if scanned else (None, [])
     native_written = _codex_written(transcript_path, cwd) if agent == "codex" else {}

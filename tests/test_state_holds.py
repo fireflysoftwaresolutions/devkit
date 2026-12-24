@@ -59,7 +59,7 @@ class QuietHookTests(HoldCase):
         self.addCleanup(done.set)
         held.wait(20)
         with mock.patch.object(state, "WAIT", 0.2):
-            self.lane_hook()  # StateHeld, had it asked for the lock
+            self.assertIsNone(self.lane_hook())  # StateHeld, had it asked for the lock
 
     def test_a_step_that_waits_for_the_lane_is_still_taken_at_its_next_hook(self):
         pg.step("doors built", which="doors", check="✓ 9 tests pass", from_agent="a_tank")

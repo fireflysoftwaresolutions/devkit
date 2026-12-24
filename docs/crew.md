@@ -555,8 +555,8 @@ scope check, `dev crew owner`, and the overlap check of `assign` all match it th
   must be in the scope too: `docs/**` does not let a member edit `docs/core.py` when it links to `lib/core.py`.
   A new file is judged by its nearest existing folder, and the advice names where the write would land.
 - A glob that starts with `!` leaves files out: `identity/**,!identity/tokens.py` holds everything under `identity/`
-  but that file, wherever the exclusion stands in the list, and a link to an excluded file is excluded too. So one
-  member can own a folder while another works on one file of it: `assign` refuses two scopes only when a file could
+  but that file, wherever the exclusion stands in the list, and a link to an excluded file is excluded too. One
+  member can then own a folder while another works on one file of it: `assign` refuses two scopes only when a file could
   be in both, and it counts an exclusion only when the exclusion clearly covers the shared files. A scope of
   exclusions alone is refused. A step's exclusions count for its own globs, so a lane that runs two scoped steps still
   holds, for everyone else, each file one of them names.
@@ -963,8 +963,17 @@ uncommitted changes, so its pass alone proves nothing. `dev test plan`, help out
 `dev ci --run --evidence` inspect or describe checks; they do not prove that checks ran. An explicit project override
 must establish that the command checked the same checkout as the reviewed change.
 
-A proof piped into a read-only filter (`dev test | tail -40`) shows it ran, but its receipt holds the filter's exit
-code, so a positive report needs the proof run alone. `dev progress step` is the exception: when the member's lane
+The transcript holds one exit code per shell call. Inside a pipe (`dev test | tail -40`), a redirect, a compound
+command (`dev test; echo done`), or a time limit wrapper (`perl -e 'alarm shift; exec @ARGV' 600 dev test`), that code
+is not the proof's own. For that reason a `dev` command that can be a proof records its own result as it ends: its arguments,
+folder, exit code, and the lines that say what it verified, under the call that ran it. The gates judge that record as
+they judge a proof run alone, so a failure, a partial run, or a run of no tests counts as what it is, whatever the
+shell reported. The record needs the call token, which names the call and the member
+([Who is calling](#who-is-calling)), and it counts only for a call whose text names the proof, in this repository.
+
+With no record, the gates refuse the call as before: the wrapper killed the command, the command never ran, or its
+call carried no token (a permission mode that checks your rules). Then nothing but the shell's code is left, which
+says nothing about the proof, so a positive report needs the proof run alone. `dev progress step` is the exception: when the member's lane
 holds the update that same command recorded (its text and Check) since the call started, the gate takes that record
 as the proof, and the audit trail keeps the warning that the pipe hid the command's exit code. As for every proof,
 the latest call decides: an earlier step of the lane, even one with the same text, never stands in for a later call

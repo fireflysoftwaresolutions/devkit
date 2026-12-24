@@ -5944,8 +5944,10 @@ def main(argv=None) -> int:
     from . import audit
     track = audit.audited(argv)
     from .progress import CodexSessionError
+    from . import proofrun
     start = time.time()
     rc = 1
+    run = proofrun.recording(argv).__enter__()  # a proof's own result, for a call whose exit code is not its own
     try:
         rc = a.fn(a) or 0
         sys.stdout.flush()  # a reader that closed the pipe shows here, where it is handled, not in the flush at exit
@@ -5967,6 +5969,8 @@ def main(argv=None) -> int:
         rc = _crashed(argv, e)
         return rc
     finally:
+        run.rc = rc
+        run.__exit__(None, None, None)
         if track:
             try:
                 here = core.tilde(os.getcwd())
