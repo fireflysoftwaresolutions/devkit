@@ -2797,11 +2797,18 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
 def _merged_runs(parts, files, ids, log) -> dict:
     """The runs of one selection, one per node test file, as one run (run_tests' result)."""
     if log:
-        with open(log, "w") as out:
-            for p in parts:
-                if p["log"] and os.path.exists(p["log"]):
-                    out.write(Path(p["log"]).read_text(errors="replace"))
-                    os.remove(p["log"])
+        text = []
+        for p in parts:  # a test may have removed the logs, or their folder: the results stand without them
+            try:
+                text.append(Path(p["log"]).read_text(errors="replace") if p["log"] else "")
+                os.remove(p["log"])
+            except OSError:
+                pass
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(log)), exist_ok=True)
+            Path(log).write_text("".join(text))
+        except OSError:
+            log = None
     cases = [c for p in parts for c in p["cases"]]
     failures = [c for p in parts for c in p["failures"]]
     return {**parts[0], "files": list(files), "ids": [_id(i) for i in ids],

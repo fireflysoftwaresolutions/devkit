@@ -1934,6 +1934,42 @@ def push_branch(c, lease=False, ci_passed=False, dry_run=False, allow_behind=Fal
 # `dev ci --mark-passed`.
 
 CI_TRIGGERS = {"push", "pull_request", "pull_request_target", "merge_group"}
+
+
+def _checks_changes(event: str, cfg) -> bool:
+    """Whether a workflow's trigger can run on a change: a push of a branch (a tag filter alone runs on tags only), a
+    pull request while it is open (`types: [closed]` alone runs after it). A push limited to some branches counts:
+    what it checks runs once the change lands there."""
+    if event not in CI_TRIGGERS:
+        return False
+    cfg = cfg if isinstance(cfg, dict) else {}
+    if event == "push":
+        return not ({"tags", "tags-ignore"} & set(cfg)) or bool({"branches", "branches-ignore"} & set(cfg))
+    if event in ("pull_request", "pull_request_target"):
+        from . import pipelines
+        return set(pipelines._pr_types(cfg)) != {"closed"}
+    return True
+
+
+def runs_on_change(text: str, named=()) -> bool:
+    """Whether a workflow file can run on a change (_checks_changes), by its parsed triggers; by `named`, the triggers
+    another reader found, when devkit cannot parse the file."""
+    from . import pipelines
+    try:
+        tree = pipelines.load_yaml(text)
+    except Exception:  # noqa: BLE001 - as plan_workflow
+        tree = None
+    events = pipelines._gh_events(tree.get("on", tree.get(True))) if isinstance(tree, dict) else {}
+    return any(_checks_changes(e, cfg) for e, cfg in (events or {e: None for e in named}).items())
+
+
+def _event_words(events: dict) -> str:
+    """A workflow's events by name, with the filter that keeps a push or a pull request from being a change."""
+    limit = {"push": "push (tags only)", "pull_request": "pull_request (closed only)",
+             "pull_request_target": "pull_request_target (closed only)"}
+    return ", ".join(limit.get(e, e) for e in sorted(events)) or "?"
+
+
 _DEPLOY_JOB = re.compile(r"(?i)(deploy|release|publish|pages|upload|docker[-_ ]?push|promote)")
 _SIDE_EFFECT = re.compile(r"(?i)("
                           r"\b(npm|pnpm|yarn|bun)\s+publish\b|\bdocker\s+(push|login)\b|\b(twine|flit)\s+upload\b|"
@@ -1944,7 +1980,7 @@ _SIDE_EFFECT = re.compile(r"(?i)("
                           r"\bcodecov\b|\bcoveralls\b|\bmvnw?\b[^\n]*\bdeploy\b|\bgradlew?\b[^\n]*\bpublish)")
 _PLUMBING = re.compile(r"\$\{?GITHUB_(ENV|OUTPUT|PATH|STEP_SUMMARY|STATE)\b")
 _INSTALL = re.compile(r"(?i)^\s*(npm\s+(ci|install|i)\b|pnpm\s+(i|install)\b|yarn(\s+install)?\s*($|--)|bun\s+install|"
-                      r"pip3?\s+install|python3?\s+-m\s+pip\s+install|uv\s+(sync|pip\s+install)|poetry\s+install|"
+                      r"pip3?\s+install|python3?\s+-m\s+pip\s+install|uv\s+(sync|(pip|tool)\s+install)|pipx\s+install|poetry\s+install|"
                       r"pipenv\s+install|bundle\s+install|composer\s+install|go\s+mod\s+download|corepack\s+enable)")
 _SAFE_EXPR = {"github.workspace": None, "runner.temp": None, "runner.os": "macOS", "github.event_name": "pull_request"}
 
@@ -2015,14 +2051,19 @@ def _sequence(lines, start, end) -> list:
     return out
 
 
-def _block(lines, val, start, end) -> str:
-    if val in ("|", "|-", "|+", ">", ">-", ">+"):
-        body = lines[start:end]
-        base = min((_ind(b) for b in body if b.strip()), default=0)
-        text = "\n".join(b[base:] for b in body).strip("\n")
-        if val.startswith(">"):
-            text = re.sub(r"(?<!\n)\n(?!\n)", " ", text)
-        return text
+def _value(lines, entry) -> str:
+    """The text of a _mapping entry's value as YAML reads it, on one line (_scalar) or on several: a block scalar
+    (`|`, `>-`, …), a quoted or a plain value that goes on below its key. A mapping, a list, or a value devkit's YAML
+    reader refuses keeps its first line."""
+    val, start, end = entry
+    if any(ln.strip() for ln in lines[start:end]) and val[:1] not in ("[", "{"):
+        from . import pipelines
+        try:
+            node, _ = pipelines._Parser(lines[:end]).value(start - 1, _ind(lines[start - 1]), val, False)
+        except (pipelines.YamlError, IndexError, RecursionError):
+            node = None
+        if isinstance(node, str):
+            return node
     return _scalar(val)
 
 
@@ -2032,7 +2073,7 @@ def _env(lines, entry) -> dict:
     val, s, e = entry
     if val and val.startswith("{"):
         return {}
-    return {k: _scalar(v[0]) for k, v in _mapping(lines, s, e).items()}
+    return {k: _value(lines, v) for k, v in _mapping(lines, s, e).items()}
 
 
 def _defaults_wd(lines, entry):
@@ -2040,7 +2081,7 @@ def _defaults_wd(lines, entry):
         return None
     run = _mapping(lines, entry[1], entry[2]).get("run")
     wd = _mapping(lines, run[1], run[2]).get("working-directory") if run else None
-    return _scalar(wd[0]) if wd else None
+    return _value(lines, wd).strip() if wd else None
 
 
 # Values the local run produces itself, which later jobs and steps read: needs.<job>.outputs.<name> and
@@ -2073,7 +2114,9 @@ def plan_workflow(text: str, fname: str, root: str) -> list:
         tree = None
     trees = tree.get("jobs") if isinstance(tree, dict) and isinstance(tree.get("jobs"), dict) else {}
     name = wf.get("name") or fname
-    triggers = set(wf.get("on") or [])
+    # the parsed events, with their filters; the line reader's names when devkit cannot parse the file
+    events = pipelines._gh_events(tree.get("on", tree.get(True))) if isinstance(tree, dict) else {}
+    events = events or {e: None for e in wf.get("on") or []}
     wf_env = _env(lines, top.get("env"))
     wf_wd = _defaults_wd(lines, top.get("defaults"))
     jobs_entry = top.get("jobs")
@@ -2083,13 +2126,13 @@ def plan_workflow(text: str, fname: str, root: str) -> list:
     for jid, (_, js, je) in _mapping(lines, jobs_entry[1], jobs_entry[2]).items():
         jm = _mapping(lines, js, je)
         jt = trees.get(jid) if isinstance(trees.get(jid), dict) else {}
-        title = _scalar(jm["name"][0]) if "name" in jm else ""
+        title = _value(lines, jm["name"]).strip() if "name" in jm else ""
         jname = re.sub(r"\$\{\{[^}]*\}\}", "", re.sub(r"\s*\([^()]*\$\{\{[^}]*\}\}[^()]*\)", "", title or jid)).strip()
         jname = jname or jid
         strategy = jt.get("strategy") if isinstance(jt.get("strategy"), dict) else {}
         matrix = strategy.get("matrix")
         outputs = jt.get("outputs") if isinstance(jt.get("outputs"), dict) else {}
-        cond = _scalar(jm["if"][0]) if "if" in jm else ""
+        cond = _value(lines, jm["if"]).strip() if "if" in jm else ""
         job = {"workflow": name, "file": fname, "job": jname, "steps": [], "skip": None, "blocking": False,
                "id": jid, "needs": [str(n) for n in pipelines._as_list(jt.get("needs"))], "cond": cond,
                "decide": False, "never": False, "outputs": {str(k): str(v) for k, v in outputs.items()},
@@ -2098,9 +2141,13 @@ def plan_workflow(text: str, fname: str, root: str) -> list:
                "timeout": _minutes(_scalar(jm["timeout-minutes"][0])) if "timeout-minutes" in jm else None}
         jobs.append(job)
         runs_on = _scalar(jm["runs-on"][0]) if "runs-on" in jm else ""
-        if not triggers & CI_TRIGGERS:
-            job["skip"] = f"workflow runs on {', '.join(sorted(triggers)) or '?'}, not on push or pull requests"
-        elif "uses" in jm:
+        verdict = _condition(cond) if cond and not _NEEDS_OR_STEPS.search(cond) else ""
+        # its own `if:` is false on a pull request: skipped on GitHub too, whatever else keeps it from running here,
+        # so the jobs that need it are skipped as well (_skip_dependents)
+        job["never"] = verdict == "never"
+        if not any(_checks_changes(e, cfg) for e, cfg in events.items()):
+            job["skip"] = f"workflow runs on {_event_words(events)}, not on push or pull requests"
+        elif "uses" in jm and not job["never"]:
             job.update(skip=f"calls the reusable workflow {_scalar(jm['uses'][0])}", blocking=True)
         elif _DEPLOY_JOB.search(jid + " " + jname):
             job["skip"] = "deploy/publish job"
@@ -2108,11 +2155,8 @@ def plan_workflow(text: str, fname: str, root: str) -> list:
             job["skip"] = "Windows runner (not reproducible on macOS)"
         elif cond and _NEEDS_OR_STEPS.search(cond):
             job["decide"] = True  # it reads what the jobs it needs produced: settled when the run gets there
-        elif cond:
-            verdict = _condition(cond)
-            if verdict != "run":
-                job.update(skip=f"conditional job (if: {cond[:50]})", blocking=verdict == "unknown",
-                           never=verdict == "never")
+        elif cond and verdict != "run":
+            job.update(skip=f"conditional job (if: {cond[:50]})", blocking=verdict == "unknown")
         if job["skip"]:
             continue
         job_env = dict(wf_env, **_env(lines, jm.get("env")))
@@ -2137,13 +2181,13 @@ def plan_workflow(text: str, fname: str, root: str) -> list:
                 continue
             if "run" not in sm:
                 continue
-            run = _block(item, *sm["run"])
+            run = _value(item, sm["run"]).strip("\n")
             st["run"] = run
-            st["name"] = _scalar(sm["name"][0]) if "name" in sm else run.splitlines()[0][:60] if run else "run"
+            st["name"] = _value(item, sm["name"]).strip() if "name" in sm else run.splitlines()[0][:60] if run else "run"
             st["env"] = dict(job_env, **_env(item, sm.get("env")))
             shell = _scalar(sm["shell"][0]) if "shell" in sm else ""
-            scond = _scalar(sm["if"][0]) if "if" in sm else ""
-            wd = _scalar(sm["working-directory"][0]) if "working-directory" in sm else job_wd
+            scond = _value(item, sm["if"]).strip() if "if" in sm else ""
+            wd = _value(item, sm["working-directory"]).strip() if "working-directory" in sm else job_wd
             if (scond and dynamic.search(scond)) or any(_reads(v, dynamic) for v in [run, wd, *st["env"].values()]):
                 st.update(dynamic=True, raw={"run": run, "shell": shell, "if": scond, "wd": wd})
                 job["steps"].append(st)
@@ -2162,8 +2206,21 @@ _DRAFT_GATE = re.compile(r"\s*(&&\s*)?(github\.event\.pull_request\.draft\s*==\s
                          r"\.draft)\b(\s*&&)?\s*")
 
 
+# What devkit knows of the run a ready pull request starts, for an `if:` that reads no job's or step's result. The
+# objects of other events are null there. The runner's OS and the pull request's number, branches and labels are not
+# known: an `if:` that depends on them stays unknown.
+_PR_CONTEXT = {"github.event_name": "pull_request", "github.event.pull_request.draft": False,
+               "github.ref": "refs/pull/0/merge", "github.ref_name": "0/merge", "github.ref_type": "branch",
+               "inputs.": None, "github.event.inputs.": None, "github.event.schedule": None,
+               "github.event.release.": None, "github.event.workflow_run.": None}
+
+
 def _condition(cond: str) -> str:
     """'run' | 'never' (only on other events, or only after a failure) | 'unknown'."""
+    from . import pipelines
+    known = pipelines.eval_if(cond, _PR_CONTEXT, _status_fns(False))
+    if known is not None:
+        return "run" if known else "never"
     c = cond.replace("${{", "").replace("}}", "").strip()
     # the draft gate (`dev ci init`) holds for a ready PR and a push: judge what is left
     c = re.sub(r"^\((.*)\)$", r"\1", _DRAFT_GATE.sub("", c).strip()).strip()
@@ -2173,9 +2230,7 @@ def _condition(cond: str) -> str:
         return "never"
     if "pull_request" in c and "!=" not in c:
         return "run"
-    if re.search(r"github\.ref|refs/tags|refs/heads|schedule|workflow_dispatch|release|'push'|\"push\"", c):
-        return "never"
-    return "unknown"
+    return "unknown"  # a word such as `release` or `github.ref` in it proves nothing: github.head_ref can hold it
 
 
 def _expand(run: str, root: str) -> str:
@@ -3322,6 +3377,192 @@ def _reads_every_file(cmd: str) -> bool:
     return bool(READS_EVERY_FILE.search(cmd or ""))
 
 
+# Options of a test command that only pick fewer of its tests, each with its value: what a change can reach is judged
+# on the whole suite, which holds them
+_PICKS = {"pytest": {"-k", "-m", "--deselect"}, "jest": {"-t", "--testNamePattern", "--shard"},
+          "vitest": {"-t", "--testNamePattern", "--shard"}}
+_UV_FLAGS = {"--frozen", "--locked", "--no-sync", "--isolated", "--all-extras", "--all-groups", "--all-packages",
+             "--no-dev", "--dev", "--offline", "--exact", "--quiet", "-q"}
+_UV_VALUES = {"--python", "-p", "--extra", "--group", "--only-group", "--no-group", "--with", "--package"}
+
+
+def _suite_of(run: str, cwd: str, top: str):
+    """The test suite one plain command runs, or runs a part of -> testx's runner for the whole suite, or None when the
+    command proves nothing. It reads past `uv run`'s options (`uv run --python 3.11 pytest`), a package script that is
+    one test command (`pnpm --dir client run test:unit`), and options that pick fewer tests (`-m integration`).
+    A pipeline, a chain, a shell variable, any other command or an option devkit does not know is None."""
+    from . import testx
+    if re.search(r"[\n;|&<>`$]", run.strip()):
+        return None
+    try:
+        argv = shlex.split(run)
+    except ValueError:
+        return None
+    while argv and re.fullmatch(r"[A-Za-z_]\w*=.*", argv[0]):
+        argv.pop(0)
+    if argv[:2] == ["uv", "run"]:
+        k = 2
+        while k < len(argv) and argv[k].startswith("-"):
+            name, eq, _ = argv[k].partition("=")
+            if name in _UV_VALUES:
+                k += 1 if eq else 2
+            elif argv[k] in _UV_FLAGS:
+                k += 1
+            else:
+                return None
+        argv = argv[k:]
+    if argv[:1] in (["npm"], ["pnpm"], ["yarn"]):
+        script = _package_script(argv, cwd)
+        if script is None:
+            return None
+        argv, cwd = script
+    if argv[:1] in (["npx"], ["bunx"]) or argv[:2] in (["pnpm", "exec"], ["yarn", "exec"]):
+        argv = argv[2 if argv[1:2] == ["exec"] else 1:]
+    words = [os.path.basename(w) for w in argv]
+    at = 2 if len(words) > 2 and re.fullmatch(r"python[\d.]*", words[0]) and words[1] == "-m" else 0
+    tool = {"py.test": "pytest"}.get(words[at], words[at]) if len(words) > at else ""
+    if tool not in _PICKS:
+        return None
+    kept, k = argv[:at + 1], at + 1
+    while k < len(argv):
+        name, eq, _ = argv[k].partition("=")
+        if name in _PICKS[tool]:
+            k += 1 if eq else 2
+            continue
+        kept.append(argv[k])
+        k += 1
+    if not core.is_under(cwd, top):
+        return None
+    return testx.recognize(" ".join(shlex.quote(w) for w in kept), cwd, top)
+
+
+def _package_script(argv, cwd: str):
+    """What `npm|pnpm|yarn [--prefix|--dir|-C <folder>] [run] <script> [-- arguments]` runs -> (its words, its folder),
+    or None when the script is not one plain command, or npm would run another script before or after it."""
+    rest, options = argv[1:], {"npm": ("--prefix", "-C"), "pnpm": ("--dir", "-C"), "yarn": ("--cwd",)}[argv[0]]
+    while rest and rest[0].partition("=")[0] in options:
+        name, eq, folder = rest[0].partition("=")
+        folder, rest = (folder, rest[1:]) if eq else ((rest[1] if len(rest) > 1 else ""), rest[2:])
+        cwd = os.path.normpath(os.path.join(cwd, folder))
+    if rest[:1] == ["exec"]:
+        return rest[1:], cwd
+    if rest[:1] == ["run"]:
+        rest = rest[1:]
+    elif rest[:1] not in (["test"], ["t"]):
+        return None
+    if not rest or rest[0].startswith("-"):
+        return None
+    name = "test" if rest[0] == "t" else rest[0]
+    data = core.read_json(os.path.join(cwd, "package.json"), {})
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    body = scripts.get(name) if isinstance(scripts, dict) else None
+    if not isinstance(body, str) or f"pre{name}" in scripts or f"post{name}" in scripts or \
+            re.search(r"[\n;|&<>`$]", body):
+        return None
+    try:
+        words = shlex.split(body)
+    except ValueError:
+        return None
+    return words + [w for w in rest[1:] if w != "--"], cwd
+
+
+def _test_places(runner, top: str) -> list:
+    """The folders and files a runner collects its tests from, relative to `top`; [] when it can be anywhere below its
+    root: the paths its command names, else unittest's start folder or pytest's testpaths."""
+    from . import testx
+    root = "" if runner["root"] == "." else runner["root"]
+    places = list(runner.get("scope") or [])
+    if not places and runner.get("start") not in (None, "", "."):
+        places = [os.path.join(root, runner["start"])]
+    if not places and runner["name"] == "pytest":
+        rules = testx._pytest_config(top, root)
+        places = [os.path.join(root, x) for x in (rules[1] or [])] if rules else []
+    places = [os.path.normpath(x).replace("\\", "/") for x in places]
+    return [] if any(x == "." or x.startswith("..") or re.search(r"[*?\[]", x) for x in places) else places
+
+
+# Sections and keys of pyproject.toml that name a folder without letting a test read it: linters, coverage, and the
+# folders pytest stays out of
+_LINT_SECTION = re.compile(r"(?ms)^\[tool\.(?:ruff|mypy|black|pyright|basedpyright|coverage|isort|pylint)\b.*?"
+                           r"(?=^\[|\Z)")
+_STAYS_OUT = re.compile(r"(?ms)^[ \t]*norecursedirs[ \t]*=[ \t]*(?:\[.*?\]|[^\n]*)")
+
+
+def _names_folder(top: str, folder: str) -> str:
+    """The first file outside `folder` (or besides it, when it is a file) that names it, so that a test could read or
+    import what it holds: code, a setting such as a search path, or a link into it. Documents, workflows, lockfiles,
+    package.json's scripts and linter settings do not count. "?" when git cannot say, "" when no file names it."""
+    name = folder.rpartition("/")[2]
+    word = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
+    skip = [f":(exclude,top,glob)**/{x}" for x in ("*.md", "*.lock", "pnpm-lock.yaml", "package-lock.json")]
+    rc, out, _ = core.git(top, "grep", "-lzIF", "--untracked", "-e", name, "--", ":(top)",
+                          f":(exclude,top){folder}", ":(exclude,top).github", *skip)
+    if rc not in (0, 1):
+        return "?"
+    for f in out.split("\0") if rc == 0 else ():
+        try:
+            text = (Path(top) / f).read_text(errors="replace") if f else ""
+        except OSError:
+            return f
+        if f.rpartition("/")[2] == "package.json":
+            data = core.read_json(Path(top) / f, None)
+            text = json.dumps({k: v for k, v in data.items() if k != "scripts"}) if isinstance(data, dict) else text
+        elif f.rpartition("/")[2] == "pyproject.toml":
+            text = _STAYS_OUT.sub("", _LINT_SECTION.sub("", text))
+        if word.search(text):
+            return f
+    rc, out, _ = core.git(top, "ls-files", "-s", "-z")
+    if rc != 0:
+        return "?"
+    links = [x.partition("\t")[2] for x in out.split("\0") if x.startswith("120000 ")]
+    return next((f for f in links if core.is_under(Path(top) / f, Path(top) / folder)), "")
+
+
+def _apart(f: str, places) -> str:
+    """The highest folder that holds `f` and none of `places`, or `f` itself when each of its folders holds one."""
+    from . import testx
+    parts = f.split("/")
+    for k in range(1, len(parts)):
+        d = "/".join(parts[:k])
+        if not any(testx._under(x, d) or testx._under(d, x) for x in places):
+            return d
+    return f
+
+
+def _reaches(top: str, runner, run: str, changed, cache) -> tuple:
+    """The first changed file that can reach the tests of `runner` -> (file, why), or None when none can. devkit's
+    import graph (testx) says which tests each file reaches. A file that reaches none of the suite's is out of its
+    reach only when it is also apart from where the suite collects its tests, and neither the command nor any file
+    elsewhere names the folder that holds it (_names_folder)."""
+    from . import testx
+    key = ("repo", tuple(changed))
+    if key not in cache:
+        cache[key] = testx._Repo(top, extra=changed)
+    repo, root = cache[key], runner["root"]
+    places = _test_places(runner, top) or ([] if root == "." else [root])
+    for f in changed:
+        if ("one", f) not in cache:
+            cache[("one", f)] = testx._one(repo, f)
+        mode, tests, why, folder = cache[("one", f)]
+        if mode == "none" or testx._tool_config(f):
+            continue
+        if any(testx._lang(t) == runner["lang"] and testx._under(t, root) and
+               (not places or any(testx._under(t, x) for x in places)) for t in tests):
+            return f, why
+        if not places or any(testx._under(f, x) for x in places) or (mode == "all" and (folder == "." or any(
+                testx._under(x, folder) or testx._under(folder, x) for x in places))):
+            return f, why
+        away = _apart(f, places)
+        name = away.rpartition("/")[2]
+        if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", run):
+            return f, f"the command names {name}"
+        if ("named", away) not in cache:
+            cache[("named", away)] = _names_folder(top, away)
+        if cache[("named", away)]:
+            return f, f"{cache[('named', away)]} names {away}, so a test here could read it"
+    return None
+
+
 def _resume_plan(c, s, rec, tree, cache):
     """-> ("kept" | "partial" | "full", detail) for one step on `tree`, from its last recorded result. A step whose
     outputs are read later runs whole, or is kept with the outputs it recorded; a step that reads values from earlier
@@ -3358,14 +3599,22 @@ def _resume_decision(c, s, rec, tree, cache):
     host = _resume_host(c, rec["tree"], tree, changed, cache)
     if host and not _reads_every_file(s["run"]):  # a scanner reads the workflow too: a comment can leak a key
         return "kept", host
-    if runner:
-        return "partial", {"runner": runner, "failed": [], "changed": changed}
+    suite = runner or _suite_of(s["run"], s["cwd"], c.top)
+    if suite:
+        hit = _reaches(c.top, suite, s["run"], changed, cache)
+        if not hit:
+            return "kept", "no change since reaches its tests"
+        if not runner:
+            return "full", f"{hit[0]} changed: {hit[1]}"
+        return "partial", {"runner": runner, "failed": [], "changed": changed, "cause": hit[0]}
     key = ("radius", rec["tree"])
     if key not in cache:
         cache[key] = testx.blast_radius(c.top, changed)
     if cache[key]["mode"] == "none" and not _reads_every_file(s["run"]):
         return "kept", "only docs changed since"
-    return "full", f"{len(changed)} file(s) changed since"
+    first = next((f for f, why in cache[key]["reasons"] if why != "docs: no tests"), changed[0])
+    more = f" and {len(changed) - 1} more file(s)" if len(changed) > 1 else ""
+    return "full", f"{first}{more} changed, and its command does not say which files it reads"
 
 
 # The run's own values while run_local_ci replays it: each step writes its outputs to a $GITHUB_OUTPUT file of its
@@ -3396,6 +3645,14 @@ def _read_outputs(path) -> dict:
         elif eq > 0:
             out[ln[:eq]] = ln[eq + 1:]
     return out
+
+
+def _log_text(path, fallback: str = "") -> str:
+    """A step's log text, or `fallback` when the log is gone: a step can remove the folder the log lives in."""
+    try:
+        return Path(path).read_text(errors="replace")
+    except OSError:
+        return fallback
 
 
 def _flatten(prefix: str, v) -> dict:
@@ -3480,11 +3737,37 @@ def _needs_ctx(j, done: dict):
     return ctx, why
 
 
-def _job_verdict(j, ctx: dict, why: dict, done: dict):
-    """Does job `j` run at this point of the run? -> None, or (reason, blocking, its result). As on GitHub, a job
-    whose `if:` calls no status function is skipped when a job it needs failed or was skipped."""
+def _chain(j, jobs) -> list:
+    """The ids of every job `j` waits for in its workflow: the ones it needs, then the ones those need."""
+    needs = {x["id"]: x["needs"] for x in jobs if x["file"] == j["file"]}
+    out, left = [], list(j["needs"])
+    while left:
+        n = left.pop(0)
+        if n in needs and n not in out and n != j["id"]:
+            out.append(n)
+            left += needs[n]
+    return out
+
+
+def _skip_dependents(jobs) -> None:
+    """Skip the jobs that wait for a job GitHub skips (its own `if:` is false on a pull request), through any number
+    of jobs in between, unless their `if:` calls a status function (`always()`): GitHub's rule for a chain of jobs."""
     from . import pipelines
-    got = {n: done[(j["file"], n)]["result"] for n in j["needs"] if (j["file"], n) in done}
+    never = {(j["file"], j["id"]) for j in jobs if j["never"]}
+    for j in jobs:
+        first = next((n for n in _chain(j, jobs) if (j["file"], n) in never), None)
+        if first and not pipelines._STATUS_FN.search(j["cond"] or ""):
+            j["never"] = True
+            if not j["skip"] or j["blocking"]:
+                j.update(skip=f"needs {first}, which is skipped", blocking=False)
+
+
+def _job_verdict(j, ctx: dict, why: dict, done: dict, chain=()):
+    """Does job `j` run at this point of the run? -> None, or (reason, blocking, its result). As on GitHub, a job
+    whose `if:` calls no status function is skipped when a job it waits for (`chain`, _chain) failed or was
+    skipped."""
+    from . import pipelines
+    got = {n: done[(j["file"], n)]["result"] for n in chain or j["needs"] if (j["file"], n) in done}
     failed = [n for n, r in got.items() if r == "failure"]
     skipped = [n for n, r in got.items() if r == "skipped"]
     if (failed or skipped) and not pipelines._STATUS_FN.search(j["cond"] or ""):
@@ -3739,9 +4022,21 @@ def step_limit(s, rec=None, given=None) -> tuple:
     return STEP_FLOOR_MIN, f"the {STEP_FLOOR_MIN}-minute default"
 
 
+def _docker_space(top) -> str:
+    """The warning for a repository that names Testcontainers in its code or build files while Docker's disk on this
+    Mac is nearly full or does not answer (disk.docker_space_warning), else ""."""
+    from . import disk
+    if not core.have("colima") or core.git(top, "grep", "-qIi", "testcontainers", "--", ":(top)",
+                                           ":(exclude,top,glob)**/*.md", ":(exclude,top).github")[0] != 0:
+        return ""
+    name = disk.docker_profile(disk.running_profiles())
+    return disk.docker_space_warning(name) if name else ""
+
+
 def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=False) -> int:
     from . import identity, pipelines
     jobs = _job_order(plan(c.top))
+    _skip_dependents(jobs)
     if not jobs:
         return fail("no GitHub Actions workflows to run here",
                     'run your local suite, then: dev ci --mark-passed --note "<command>: <result>"')
@@ -3799,6 +4094,10 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
         launcher.write_text(f"#!/bin/sh\nexec {shlex.quote(shutil.which('python3'))} \"$@\"\n")
         launcher.chmod(0o700)
         info("python → python3 for these steps (setup-python provides `python` on the runner)")
+    if runnable:
+        low = _docker_space(c.top)
+        if low:
+            ui.warn(low)
     _prune_ci_runs()
     logs = _ci_dir() / "logs" / _checkout_key(c)  # this checkout's own: a run in another worktree never empties it
     logs.mkdir(parents=True, exist_ok=True)
@@ -3813,6 +4112,8 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
         count[0] += 1
         n = count[0]
         key = _step_key(s)
+        logs.mkdir(parents=True, exist_ok=True)  # a step may have removed its log folder; the run goes on
+        outdir.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, CI="true")
         env.update({k: v for k, v in s["env"].items() if "${{" not in v})
         env = identity.runner_env(env)  # the step is the project's code: a dev command in it names nobody
@@ -3829,6 +4130,8 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
         longest = _longest_pass(history.get(key))
         decision, detail = _resume_plan(c, s, rec, tree, cache) if resume and tree else ("full", None)
         res = None
+        if decision == "full" and detail:  # --resume: why a step that may have passed runs again
+            info(f"{label}: the whole step ({detail})")
         if decision == "partial":
             runner = detail["runner"]
             runner["env"] = dict(runner.get("env") or {})
@@ -3851,10 +4154,11 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
         outputs = None
         if res is not None:
             rc, secs, n_tests = (1 if res["failures"] else 0), res["secs"], res["count"]
+            cause = f" · {detail['cause']} changed" if detail.get("cause") else ""
             base = rec.get("base") or {"sha": rec.get("sha"), "tree": rec.get("tree")}
             partials = ((rec.get("partials") or []) + [{"sha": sha, "tree": tree, "tests": res["count"]}])[-5:]
             print(f"  {ui.OK if rc == 0 else ui.FAIL} {label}  "
-                  f"{ui.dim(f're-ran {n_tests} failed or affected test(s) · {_fmt_secs(secs)}')}")
+                  f"{ui.dim(f're-ran {n_tests} failed or affected test(s) · {_fmt_secs(secs)}' + cause)}")
             for fx in res["failures"][:10]:
                 where = f"{fx['file']}:{fx['line']}" if fx["file"] and fx["line"] else fx["file"] or fx["id"]
                 print(f"      {where}  {fx['id']}")
@@ -3880,20 +4184,26 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
                 invocation.mkdir()
                 completion = testx.unittest_completion(invocation)
                 argv[-1] = testx.observe_unittest_shell(s["run"], invocation, completion)
-            timed_out = False
+            timed_out, launch_error = False, ""
             try:
                 with open(log, "w") as fh:
                     rc = _step_shell(argv, cwd=s["cwd"], stdout=fh, env=env, timeout=limit * 60).returncode
             except subprocess.TimeoutExpired:
                 rc, timed_out = 124, True
-                with open(log, "a") as fh:
-                    fh.write(f"\ndevkit: the step passed its limit of {limit:g} min; its processes were stopped\n")
+                try:
+                    with open(log, "a") as fh:
+                        fh.write(f"\ndevkit: the step passed its limit of {limit:g} min; its processes were stopped\n")
+                except OSError:
+                    pass
             except OSError as e:
-                log.write_text(str(e))
-                rc = 127
+                rc, launch_error = 127, str(e)
+                try:
+                    log.write_text(launch_error)
+                except OSError:
+                    pass
             secs = time.time() - t0
             outputs = _read_outputs(output)
-            output_text = log.read_text(errors="replace")
+            output_text = _log_text(log, launch_error)
             # a runner without a completion receipt finished its selection when it failed with the failures it named
             parsed = testx.step_failures(runner, output_text, c.top, t0) if runner else None
             complete = testx.run_complete(runner, rc, completion, parsed or ()) if runner else None
@@ -3914,7 +4224,7 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
             if s.get("dropped"):
                 print(f"      {ui.dim('setup left out here: ' + '; '.join(s['dropped']))}")
             if rc != 0:
-                tail = [ln.rstrip()[:200] for ln in log.read_text(errors="replace").splitlines() if ln.strip()][-20:]
+                tail = [ln.rstrip()[:200] for ln in _log_text(log, launch_error).splitlines() if ln.strip()][-20:]
                 for ln in tail:
                     print(f"      {ui.dim(ui.ANSI_RE.sub('', ln))}")
                 if timed_out:  # distinct from a test failure: say which limit stopped it, so a slow step is not misread
@@ -3942,7 +4252,7 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
                           "outputs": {} if j["never"] else None, "why": j["skip"]}
             continue
         ctx, unknown = _needs_ctx(j, done)
-        verdict, legs = _job_verdict(j, ctx, unknown, done), [None]
+        verdict, legs = _job_verdict(j, ctx, unknown, done, _chain(j, jobs)), [None]
         if verdict is None and j["matrix"]:
             legs, reason = _job_legs(j, ctx, unknown)
             verdict = (reason, True, pipelines.UNKNOWN) if reason else None

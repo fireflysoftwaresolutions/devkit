@@ -53,6 +53,8 @@ class LocalCommandsTests(unittest.TestCase):
             (wf / "ci.yml").write_text(CI)
             (wf / "merge-queue.yml").write_text(CI.replace("[push, pull_request]", "[merge_group]").replace(
                 "make test", "make queue-test"))
+            (wf / "release.yml").write_text(CI.replace("[push, pull_request]", "\n  push:\n    tags: ['v*']").replace(
+                "make test", "make publish"))
             self.assertEqual(ci.local_commands(Path(d)), ["make test", "make queue-test"])
 
 

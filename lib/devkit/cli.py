@@ -2402,6 +2402,9 @@ def cmd_docker(a):
         run(["colima", "status"])
         if core.sh(["docker", "info"], timeout=10)[0] == 0:
             run(["docker", "system", "df"])
+            from . import disk
+            for line in disk.docker_status_notes():
+                print(line)
         return 0
     if a.action == "trim":
         from . import disk
@@ -3739,6 +3742,10 @@ def cmd_lesson(a):
             les = lessons.restore(" ".join(a.selector), a.why or "", scopes=_lesson_write_scopes(a))
             print(f"{ui.OK} {les['meta']['id']} restored to {les['meta']['scope']}")
             return 0
+        if act == "prevent" and len(a.selector) > 1 and all(s.lower().startswith("l-") for s in a.selector):
+            found = [lessons.find(s, _lesson_write_scopes(a)) for s in a.selector]  # each id, before any one changes
+            lessons.track([les["meta"]["id"] for les in found], "lookup")
+            return max([_lesson_prevent(a, les, lessons) for les in found])
         if act in ("show", "recur", "prevent", "retire"):
             # show reads any scope; the verbs that change a lesson reach only this command's scopes
             les = lessons.find(" ".join(a.selector), None if act == "show" else _lesson_write_scopes(a))
@@ -4005,7 +4012,8 @@ def _bug_queued(bugs, r: dict, what: str):
 
 def _bug_report(a, bugs):
     agent, session = _bug_session()
-    r = bugs.file_report(a.fingerprint, title=a.title, security=a.security, session=session, agent=agent)
+    r = bugs.file_report(a.fingerprint, title=a.title, body=a.body, security=a.security, session=session,
+                         agent=agent)
     if r.get("duplicate"):
         print(f"{ui.OK} {r['type']} {r['id']} with this title is already queued: this filing adds nothing "
               f"(devkit bug {r['fingerprint']})")
@@ -5029,9 +5037,9 @@ def cmd_docs(a):
 def cmd_sec(a):
     from . import security
     where, query = os.getcwd(), a.query
-    # a folder (".", "~/x", "/x"): scanned where it is, in its checkout when it has one; a project by name matching
-    # would read "." as a name that starts with "." (a portfolio project such as owner/.github)
-    if query and query.startswith(("/", "~", ".")) and os.path.isdir(os.path.expanduser(query)):
+    # a folder (".", "docs", "~/x", "/x"): scanned where it is, in its checkout when it has one; a project by name
+    # matching would read "." as a name that starts with "." (a portfolio project such as owner/.github)
+    if query and os.path.isdir(os.path.expanduser(query)):
         where, query = os.path.realpath(os.path.expanduser(query)), None
     top = core.gitout(where, "rev-parse", "--show-toplevel") or where
     if query:  # a project: only one on this Mac has files to scan
@@ -5429,7 +5437,7 @@ def build_parser(only: str = None):
         x.add_argument("--why")
     x = lsp.add_parser("prevent", help="automation now prevents it (test, lint, skill, ci, rule), or a lesson rule "
                                        "that warns at each matching call (--by rule --match|--error)")
-    x.add_argument("selector", nargs="+")
+    x.add_argument("selector", nargs="+", help="the lesson's id or words of its title, or several ids")
     x.add_argument("--by", required=True, choices=["test", "lint", "type", "skill", "ci", "rule", "doc"])
     x.add_argument("--ref", help="the test, rule or file that prevents it")
     x.add_argument("--match", help="with --by rule: propose a lesson rule on these command words, e.g. \"python3 -c\"")
@@ -5473,6 +5481,8 @@ def build_parser(only: str = None):
     x.add_argument("--title", default="", help="a command that misbehaves without an error: free text, cleaned of "
                                                 "this Mac's private words and sent automatically once the developer "
                                                 "shares (dev bug share)")
+    x.add_argument("--body", default="", help="what you ran, what you expected and what happened: free text of at most "
+                                               "200 characters, cleaned and sent as the title is")
     x.add_argument("--security", action="store_true", help="for private vulnerability reporting only")
     x = bsp.add_parser("detour", help="record a detour, once the session ledger shows it worked")
     x.add_argument("fingerprint")
@@ -5730,7 +5740,7 @@ def build_parser(only: str = None):
                    "repository reviewed and accepted stays recorded in that repository's own qualification gate "
                    "(devkit's: scripts/security_corpus.py).")
     p.add_argument("scan", choices=["scan"])
-    p.add_argument("query", nargs="?", help="a project on this Mac, or a folder (., ~/…, /…) to scan where it is "
+    p.add_argument("query", nargs="?", help="a folder (., docs, ~/…, /…) to scan where it is, or a project on this Mac "
                                             "(default: the project or folder you are in)")
     p.add_argument("--history", action="store_true", help="also scan the git history for secrets")
     p.add_argument("--config", default="p/default", help="Semgrep rule set (default p/default)")

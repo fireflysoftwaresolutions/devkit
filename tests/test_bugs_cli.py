@@ -201,6 +201,37 @@ class ReportTests(BugCLI):
                           for it in self.outbox()],
                          [("crash", "progress step", title), ("crash", "crew ask", title), ("command", "", title)])
 
+    def test_a_description_goes_with_the_report_and_the_command_it_names_fills_the_registry_title(self):
+        home = str(Path.home())
+        rc, out = self.dev("report", "--title", "dev lesson prevent finds no lesson", "--body",
+                           f"ran it in {home}/lockers, expected 66 lines and got 60")
+        self.assertEqual(rc, 0, out)
+        p = self.outbox()[-1]["payload"]
+        self.assertEqual(bugs.validate_payload(p), [])
+        self.assertIn("expected 66 lines and got 60", p["text"])
+        self.assertNotIn(home, p["text"])
+        self.assertTrue(self.outbox()[-1]["held"])  # free text: it waits for the developer until they share
+        self.assertEqual(bugs.title_for(p), "dev lesson prevent does not work as expected")
+
+    def test_only_a_command_devkit_has_fills_the_registry_title(self):
+        self.dev("report", "--title", "the dev server of our lockers app hangs")
+        self.assertEqual(bugs.title_for(self.outbox()[-1]["payload"]), "A dev command does not work as expected")
+
+    def test_a_description_that_does_not_fit_or_has_no_report_to_go_with_is_refused(self):
+        self.cache((42, _record(fp=FP_A), "open"))
+        self.crash()
+        for argv, why in ((("--title", "x", "--body", "word " * 60), "200"), (("--body", "it hangs"), "--title"),
+                          ((FP_A, "--body", "it hangs"), "a vote holds no description")):
+            with self.subTest(argv=argv[0]):
+                rc, out = self.dev("report", *argv)
+                self.assertEqual(rc, 1)
+                self.assertIn(why, out)
+        self.assertEqual(self.outbox(), [])
+
+    def test_a_security_word_in_the_description_keeps_the_report_private(self):
+        self.dev("report", "--title", "dev sec scan prints a value", "--body", "it leaks a secret token in its output")
+        self.assertTrue(self.outbox()[-1]["security"])
+
     def test_report_needs_something_to_report(self):
         rc, out = self.dev("report")
         self.assertEqual(rc, 1)

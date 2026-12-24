@@ -495,7 +495,7 @@ start of one, or words of a title.
 | `dev lesson [--search WORDS] [--all] [ls]` | The lessons of this scope, of the initiatives whose README lists the project, and the global ones, strongest first. A warning says when the handoff repository has stopped syncing, so lessons from other machines may be missing. `--search` keeps those with the words in the title or any section, archived lessons included (marked `·archived`), and `--all` lists every scope and retired lessons. Both options belong to `dev lesson` itself: put them before `ls`, or leave `ls` out, because after `ls` they are refused |
 | `dev lesson show <lesson>` | All fields, sections, the author, and the history; archived lessons too |
 | `dev lesson recur <lesson> [--evidence "…"] [--why "…"]` | It happened again: counts the repeat, adds the evidence, reopens a prevented or retired lesson, and brings an archived one back. The third occurrence, and every third after it, creates one work item to automate it |
-| `dev lesson prevent <lesson> --by test\|lint\|type\|skill\|ci\|rule\|doc --ref "…" --why "…"` | Records a prevention proposal; only current validated evidence can suppress recall. Docs, skills, and warnings remain advisory |
+| `dev lesson prevent <lesson>… --by test\|lint\|type\|skill\|ci\|rule\|doc --ref "…" --why "…"` | Records a prevention proposal, for one lesson or for each of several ids; only current validated evidence can suppress recall. Docs, skills, and warnings remain advisory |
 | `dev lesson prevent <lesson> --by rule --match "<command words>"\|--error "<text>" --why "…"` | Proposes a lesson rule, kept in `lessons/rules/<scope>.json`; its `LR-…` id becomes the lesson's prevention. It is accepted only when it matches the lesson's recorded mistake and no command that succeeded here in the last 14 days, and never matches `dev`, `git status`, or the file tools. A rule only warns: the pre-tool hook adds the lesson to each matching call's context, and a repeat after the warning (a miss) is counted. A rule file that says `block`, written by an earlier release, loads as `warn` |
 | `dev lesson supersede <old> --by <new> --why "…"` | Marks a lesson as replaced by a newer one, so only the newer one is recalled. The newer one must be open, not held, and not superseded itself |
 | `dev lesson retire <lesson> --why "…"` | It no longer applies |
@@ -527,7 +527,7 @@ project data, and hotfix rankings. The guide is [The bug registry](bug-registry.
 | `dev bug` or `dev bug ls [--open\|--fixed\|--kind KIND\|--mine\|--local]` | The bugs in the cache, ranked, with votes, impact, detour status, and fix version. `--local` lists the failures recorded on this Mac |
 | `dev bug show <number\|fingerprint>` | One bug: versions, votes, detours with their trust, related lessons. In an agent session, only the registry's bot-written fields; proposed detours as a count |
 | `dev bug search <words\|fingerprint>` | Bugs by generated title or fingerprint |
-| `dev bug report [fingerprint] [--title "…"] [--security]` | Files a bug, or votes on a known one; `--security` holds the report for private vulnerability reporting |
+| `dev bug report [fingerprint] [--title "…"] [--body "…"] [--security]` | Files a bug, or votes on a known one; `--body` says what you ran, expected and got, in at most 200 characters; `--security` holds the report for private vulnerability reporting |
 | `dev bug detour <fingerprint> --hint "<name> <slot>=<value> …"\|--dev "<subcommand>"\|--text "…"` | Records a detour of one to five steps, each flag one step in order, once the session ledger shows it worked. A `--dev` step names a subcommand and its flags, with no value except a number for a numeric flag or one of a flag's listed choices (`watch --wait --for me --timeout 9`), with or without the leading `dev` (`--dev "dev push"` is `--dev "push"`); a hint's `dev` slot takes it either way too (`--hint "from-root dev=dev progress step"` records `progress step`). Free text that names something of this Mac is refused, and so is a step with a URL or one of `\|`, `>`, `<`, `;`, `&&`, `$(`, or a backtick |
 | `dev bug top [--task]` | Up to 10 open bugs by score, each with its reason, and the five highest as the suggested hotfix scope; `--task` adds those five as work items with their issue links |
 | `dev bug sync` | Refreshes the cache and sends the outbox; the hourly sync job does the same |
@@ -926,8 +926,9 @@ dev delivery apply -i platform --set release_train="bom → parent → services,
 
 ### `dev sec scan [<query>] [--history] [--config RULES] [-v]`
 
-Scans the current repository (or `<query>`) for security problems. A `<query>` that is a folder outside any checkout,
-such as `.`, scans that folder; a project that is not on this Mac is refused with the `dev clone` command that brings
+Scans the current repository (or `<query>`) for security problems. A `<query>` that names a folder (`.`, `docs`,
+`~/exports/lockers`) scans the checkout that holds it, or the folder itself outside any checkout; a folder here wins
+over a project of the same name, and the first line of the scan says what it reads. A project that is not on this Mac is refused with the `dev clone` command that brings
 it. Each scanner is optional; a missing one is reported with its install command and skipped. A skipped scanner
 provides no coverage for its checks.
 
@@ -956,7 +957,8 @@ not read as literal data, the scan says why. Only a scan of a checkout's top fol
 | Trivy | High and critical vulnerabilities, misconfiguration (Dockerfile, Terraform, Kubernetes) and secrets; telemetry and version checks are off; `node_modules`, `.venv`, `venv`, `vendor`, `dist`, `build`, `target`, `.git`, `.worktrees`, and `.next` are skipped at any depth |
 | zizmor | GitHub Actions workflows: template injection, untrusted triggers, unpinned actions, broad permissions (runs offline, medium severity and up) |
 
-`-v` lists up to 60 findings per scanner instead of 8.
+Each scanner's findings are listed worst first, 8 of them, or 60 with `-v`, and the last line says how many more there
+are.
 
 OSV's no-packages exit is accepted without JSON output and shown as `no lockfiles`; it does not establish dependency
 coverage. Valid empty reports are accepted, including Trivy's report with a schema version and no results.
@@ -976,6 +978,11 @@ Reads the Markdown and SVG files git shows (tracked, or untracked and not ignore
 A folder you name in `<paths>` is read by the same rule, its SVG files included; a file you name goes to the
 checkers of its kind as it is. A gitignored folder of generated Markdown is not read. The repository's own
 configuration files win over devkit's defaults.
+
+An SVG that is part of an interface, such as an icon, needs no `<title>`: the page that shows it names it or hides it.
+devkit takes an SVG for one when it is outside a `docs`, `doc`, or `documentation` folder, holds no text, has no diagram
+spec of its name, and no Markdown file names it. Every other rule (scripts, external references, `viewBox`) still
+applies to it, and an SVG you name in `<paths>` is held to every rule.
 
 | Option | Effect |
 | --- | --- |
@@ -2070,7 +2077,7 @@ use devkit and still run, and asks once in a terminal: restart them after the up
 | --- | --- |
 | `up` | Start Colima with the configured resources (created on the first run) and print the Docker server summary |
 | `down` | `colima stop` |
-| `status` | `colima status` and `docker system df` |
+| `status` | `colima status` and `docker system df`, then a warning for each running profile whose Docker disk has less than 5 GB free or does not answer, and the anonymous volumes no container uses, with the command that removes each. It deletes nothing |
 | `trim` | Return the space freed inside Colima's virtual machine to macOS: `fstrim` in each running profile, then how much macOS got back. Deletes nothing (see [Disk use › Colima's disk](disk.md#colimas-disk)) |
 | `prune` | `docker system prune -f` and `docker builder prune -f` (never volumes) |
 | `autostart-on` · `autostart-off` | Start Colima at login with `brew services` (or stop doing so) |

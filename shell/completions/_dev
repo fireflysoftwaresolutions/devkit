@@ -1361,6 +1361,7 @@ _dev__bug__report() {
   _arguments -s -S : \
     '(- *)'{-h,--help}'[show this help message and exit]' \
     '--title=[a command that misbehaves without an error]:title: ' \
+    '--body=[what you ran, what you expected and what happened]:body: ' \
     '--security[for private vulnerability reporting only]' \
     '::fingerprint: '
 }

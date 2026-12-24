@@ -333,7 +333,7 @@ _dev_spec() {
     'bug ls') o='-h --help --open --fixed --kind --mine --local' v='--kind=c:crash,hook,guard,command' ;;
     'bug show') o='-h --help' p='n' ;;
     'bug search') o='-h --help' p='*n' ;;
-    'bug report') o='-h --help --title --security' v='--title=n' p='n' ;;
+    'bug report') o='-h --help --title --body --security' v='--title=n --body=n' p='n' ;;
     'bug detour') o='-h --help --hint --dev --text' v='--hint=n --dev=n --text=n' p='n' ;;
     'bug top') o='-h --help --task' ;;
     'bug sync') o='-h --help' ;;

@@ -341,6 +341,9 @@ unverified.
   machine in the last 14 days; a pattern that would match `dev`, `git status`, or the agents' file tools is rejected.
   An `--error` text must appear in the lesson's error anchors, What happened, or Evidence. A held, superseded, or
   retired lesson makes no rule. When devkit refuses the pattern, it says why: narrow the pattern, never the evidence.
+- **A lesson with no command or error yet needs one first.** Record what went wrong with
+  `dev lesson anchor <lesson> --command "…"` or `--error "…"`, then propose the rule. A kind of work (`--activity`)
+  makes no rule: no tool call names it, so such a lesson is recalled in the briefs and at the start of that work.
 - **The rule is a prevention proposal.** Its id, `LR-` and 10 hex characters, is recorded as the reference.
   The lesson leaves session recall like any prevented lesson, and the rule still shows it whenever a matching call
   runs.
@@ -355,6 +358,11 @@ unverified.
   the context of the output that shows its text.
 - **A rule follows its lesson.** The text an agent reads comes from the lesson when the rule fires, so a lesson that is
   held, superseded, retired, or gone turns its rule off.
+- **devkit ships three of its own.** They need no lesson, warn after the team's rules, and never refuse a call: a
+  `while` or `until` loop on `pgrep -f` (its pattern also matches a shell whose command line holds it, so the loop may
+  never end), a kill by command-line pattern (`pkill -f`, `kill $(pgrep -f …)`), which can end another lane's run, and,
+  where the shell is zsh, a list in an unquoted variable (`F="a.py b.py"; ruff check $F`), which zsh passes as one
+  argument.
 - **The team shares it.** Rules live in the handoff repository, in `lessons/rules/<scope>.json`. Hits and misses are
   counted on each machine, in `~/.local/state/devkit/lessons-rule-hits.json`.
 

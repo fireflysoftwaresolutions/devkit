@@ -375,6 +375,15 @@ def _text(value):
     return value
 
 
+_SEVERITIES = ("CRITICAL", "ERROR", "HIGH", "WARNING", "MEDIUM", "LOW")  # the word a finding's line starts with
+
+
+def _severity_rank(line: str) -> int:
+    """Where a finding goes in its scanner's list: the worst first; a line without a severity keeps its place there."""
+    word = (line.split(None, 1) or [""])[0].upper()
+    return _SEVERITIES.index(word) if word in _SEVERITIES else len(_SEVERITIES)
+
+
 def scan(root: Path, history=False, verbose=False, sast_config="p/default") -> int:
     root = Path(root)
     failed = False
@@ -383,8 +392,12 @@ def scan(root: Path, history=False, verbose=False, sast_config="p/default") -> i
         nonlocal failed
         failed |= not ok
         print(f"  {ui.OK if ok else ui.FAIL} {name:<28} {summary}", flush=True)  # each result as it is known
-        for d in list(details)[: (60 if verbose else 8)]:
+        listed = sorted(details, key=_severity_rank)  # the worst first: the list is cut, and what is cut is said
+        most = 60 if verbose else 8
+        for d in listed[:most]:
             print(f"      {ui.dim(d)}")
+        if len(listed) > most:
+            print(f"      … and {len(listed) - most} more" + ("" if verbose else ": dev sec scan -v lists up to 60"))
 
     def scanned(name, rc, accepted, items, clean, summary, error="", finding_codes=()):
         # Neither stderr nor decoding exceptions are safe to print: either can contain source secrets.

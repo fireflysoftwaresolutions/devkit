@@ -184,7 +184,7 @@ def check(root: Path, paths=None, online=False, fix=False, prose=True) -> int:
     failed = 0
     if files:
         failed = _markdown_checks(root, rel, online, fix, prose)
-    failed |= _diagram_checks(root, svgs)
+    failed |= _diagram_checks(root, svgs, paths)
     print()
     return 1 if failed else 0
 
@@ -273,8 +273,38 @@ def _markdown_checks(root: Path, rel: list, online: bool, fix: bool, prose: bool
     return failed
 
 
-def _diagram_checks(root: Path, svgs: list) -> bool:
-    """The diagram rules (a title, no scripts, readable type) on the SVGs `svgs`. -> whether one failed."""
+DOC_DIRS = ("docs", "doc", "documentation")
+NO_TITLE = "a11y: no <title>"
+
+
+def _text(path) -> str:
+    try:
+        return Path(path).read_text(errors="replace")
+    except OSError:
+        return ""
+
+
+def _interface_images(root: Path, svgs: list, named) -> set:
+    """The SVGs of `svgs` that are part of an interface, such as its icons, and no picture a reader of the documentation
+    sees: outside a documentation folder, without text, with no diagram spec of their name, and written in no Markdown
+    file. The interface that shows one names it or hides it (`aria-hidden`), so a title in the file is not required;
+    every other rule still is. `named`: the files the developer named, always held to every rule."""
+    pages = "\n".join(_text(f) for f in markdown_files(root))
+    specs = {Path(f).stem for f in doc_files(root, None, ".json")}
+    asked = {os.path.abspath(p) for p in named or () if Path(p).is_file()}
+    out = set()
+    for s in svgs:
+        folders = Path(os.path.relpath(s, root)).parts[:-1]
+        stem = s.stem[:-5] if s.stem.endswith("-dark") else s.stem[:-6] if s.stem.endswith("-light") else s.stem
+        if not (os.path.abspath(s) in asked or any(d in DOC_DIRS for d in folders) or s.name in pages or stem in specs
+                or "<text" in _text(s)):
+            out.add(s)
+    return out
+
+
+def _diagram_checks(root: Path, svgs: list, named=None) -> bool:
+    """The diagram rules (a title, no scripts, readable type) on the SVGs `svgs`, without the title for the images of an
+    interface (_interface_images). -> whether one failed."""
     if not svgs:
         return False
     print(ui.section(f"Diagrams · {len(svgs)} SVG(s)"))
@@ -283,11 +313,16 @@ def _diagram_checks(root: Path, svgs: list) -> bool:
     except ImportError:
         print(f"  {ui.WARN} diagram checker not available")
         return False
-    problems = []
+    problems, interface = [], _interface_images(root, svgs, named)
     for s in svgs:
         for pr in diagram.check_svg(s) if hasattr(diagram, "check_svg") else []:
-            problems.append(f"{os.path.relpath(s, root)}: {pr}")
+            if pr != NO_TITLE or s not in interface:
+                problems.append(f"{os.path.relpath(s, root)}: {pr}")
     print(f"  {ui.OK if not problems else ui.FAIL} {len(problems)} problem(s)")
     for pr in problems[:40]:
         print(f"    {ui.dim(pr)}")
+    if len(problems) > 40:
+        print(f"    {len(problems) - 40} more problem(s) not listed")
+    if interface:
+        print(f"    {ui.dim(f'{len(interface)} of them no page shows (icons): a <title> is not required there')}")
     return bool(problems)

@@ -5,6 +5,7 @@ lesson's recorded mistake and none of this machine's recent successful commands;
 says; a bad rule file is ignored and reported; and no rule matches devkit, `git status` or the file tools.
 Run: python3 -m unittest tests.test_lessonrules -v"""
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -422,6 +423,65 @@ class MatchTests(RulesCase):
             self.assertEqual(self.match("make deploy")["rule"]["lesson"], "L-fxproj0005e")
         with mock.patch.object(lanescope, "current_project", return_value="acme/web"):
             self.assertEqual(self.match("make deploy"), {})
+
+
+class ShellRuleTests(RulesCase):
+    """devkit's own shell rules warn in every project, with no lesson recorded, and say nothing about correct use."""
+
+    def warned(self, cmd, shell="/bin/zsh"):
+        with mock.patch.dict(os.environ, {"SHELL": shell}):
+            found = lessonrules.lesson_rule_match("Bash", {"command": cmd}, str(self.tmp))
+        return found["rule"]["match"] if found else ""
+
+    def check(self, name, hits, quiet):
+        for want, cmds in ((name, hits), ("", quiet)):
+            for cmd in cmds:
+                with self.subTest(cmd=cmd):
+                    self.assertEqual(self.warned(cmd), want)
+
+    def test_a_wait_loop_on_a_plain_pgrep_pattern_warns(self):
+        self.check("wait on pgrep -f",
+                   ["while pgrep -f 'unittest tests.lockers' >/dev/null; do sleep 2; done",
+                    "until ! pgrep -qf vite; do\n  sleep 2\ndone",
+                    'while [ -n "$(pgrep -f vite)" ]; do sleep 1; done',
+                    "while true; do pgrep -f vite || break; sleep 1; done"],
+                   ["while pgrep -f '[u]nittest tests.lockers'; do sleep 2; done", "pgrep -fl vite",
+                    "while pgrep vite; do sleep 1; done", "while read -r f; do echo $f; done < list; pgrep -f vite",
+                    "echo 'while pgrep -f vite; do sleep 1; done'"])
+
+    def test_a_kill_by_command_line_pattern_warns(self):
+        self.check("kill by pattern",
+                   ["pkill -f 'unittest tests'", "sudo pkill -9 -f vite", "bash -c 'pkill -f vite'",
+                    "kill $(pgrep -f vite)", 'kill -9 "$(pgrep -f vite)"', "pgrep -f vite | xargs kill"],
+                   ["pkill -P 4242 -f vite", "pkill Dock", "kill 4242", "git commit -m 'stop using pkill -f'",
+                    "pgrep -f vite; echo kill"])
+
+    def test_a_list_in_an_unquoted_variable_warns_only_where_the_shell_is_zsh(self):
+        hits = ['F="a.py b.py"; ruff check $F', "F=$(git diff --name-only)\nruff check ${F}",
+                'F="$(git ls-files)" && ruff check $F',
+                "T='tests.a tests.b'; for t in $T; do python3 -m unittest $t; done"]
+        self.check("unsplit zsh list", hits,
+                   ['F="a.py b.py"; ruff check ${=F}', 'F="a.py b.py"; ruff check "$F"', 'F="a b"; echo $F',
+                    "F=(a.py b.py); ruff check $F", "D=$(mktemp -d); ls $D", 'D="$(mktemp -d)"; ls $D',
+                    "F=a.py; ruff check $F", 'F="a b"; setopt sh_word_split; ruff check $F',
+                    """F="a b"; bash -c 'ruff check $F'""", 'F="a b"; X="$(cat "$F")"; ruff check a.py'])
+        for cmd in hits:
+            self.assertEqual(self.warned(cmd, shell="/bin/bash"), "")
+
+    def test_the_warning_says_what_to_do_and_counts_a_hit_without_a_lesson(self):
+        self.warned("pkill -f vite")
+        said = lessonrules.lesson_rule_context()
+        self.assertIn("another lane's or session's run", said)
+        self.assertIn("pkill -P", said)
+        hit = lessonrules.lesson_rule_hit("s-1", "claude")
+        self.assertEqual((hit["lesson"], hit["shown"]), ("", False))
+        self.assertEqual(json.loads((self.tmp / "hits.json").read_text())[hit["rule"]]["hits"], 1)
+        self.assertEqual(lessonevents._events(), [])
+
+    def test_a_teams_own_rule_comes_first(self):
+        les = write_lesson(self.base, commands=("pkill -f vite",))
+        rule = lessonrules.propose(les, match="pkill -f vite")
+        self.assertEqual(self.warned("pkill -f vite"), rule["match"])
 
 
 # --------------------------------------------------------------------------- a rule as a lesson's prevention

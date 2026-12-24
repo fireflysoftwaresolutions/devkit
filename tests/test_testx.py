@@ -1716,6 +1716,11 @@ class OutcomeTests(unittest.TestCase):
             runs = [testx.run_tests(r, runner, files=["tests/test_calc.py"]) for _ in range(2)]
             result = testx._merged_runs(runs, ["tests/test_calc.py"], [], None)
             self.assertEqual((result["count"], result["passed"], result.get("expected_failure")), (2, 0, 2))
+            # a test that removed the logs folder leaves the results as they are
+            gone = os.path.join(str(r), "gone", "step.log")
+            for i, one in enumerate(runs):
+                one["log"] = f"{gone}.{i}"
+            self.assertEqual(testx._merged_runs(runs, ["tests/test_calc.py"], [], gone)["count"], 2)
 
 
 class RecordTests(unittest.TestCase):
