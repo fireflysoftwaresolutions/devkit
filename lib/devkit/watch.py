@@ -977,6 +977,21 @@ def _moved(agent: str, sid: str) -> str:
     return str(s.get("run_moved_to") or s.get("superseded_by") or "")
 
 
+def _goes_on(agent: str, sid: str) -> str:
+    """The session id a wait armed now belongs to: `sid`, or the one its conversation goes on under when a compaction
+    gave it a new id (_moved) and the caller's process still names the old one. `sid` itself when the new session has
+    no record, has ended, or the marks lead back."""
+    seen, at = {sid}, sid
+    while True:
+        to = _moved(agent, at)
+        if not to:
+            return at
+        if to in seen or _ended(agent, to):
+            return sid
+        seen.add(to)
+        at = to
+
+
 def wait(agent: str, sid: str, me: str, timeout_min: float, only=None, out=None, clock=None, changes=None,
          standby: bool = False) -> int:
     """`dev watch --wait`: block until at least one event `me` must act on arrives for this session, print each once
@@ -1266,6 +1281,7 @@ def cmd_watch(a) -> int:
               f"its own answers: {again(agent, me)}")
         return EXIT["error"]
     if getattr(a, "wait", False):
+        sid = _goes_on(agent, sid)  # only a wait armed before the id changed ends for it (wait)
         timeout = float(a.timeout) if getattr(a, "timeout", None) else default_timeout(agent, me)
         return wait(agent, sid, me, timeout, only=only, standby=standby)
     now = time.time()

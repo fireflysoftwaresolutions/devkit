@@ -230,7 +230,8 @@ turn without one.
 After each wake, the agent acts on what the wait printed (it answers a question, asks you a decision, launches a
 ready step, or relaunches a lost member) and arms the wait again while events can still arrive. A wait also ends with
 exit 3 when it was stopped, when the program reading its output is gone (a `tail` that was stopped), or when a
-compaction moved the conversation to a new session id: the agent arms a new one. A tech lead that coordinates other
+compaction moved the conversation to a new session id while it waited: the agent arms a new one, which waits for the
+moved run whichever id its process still carries. A tech lead that coordinates other
 sessions may keep `dev watch --wait --standby` armed, which wakes only for their messages. The `wait-and-wake` skill
 teaches the agents these rules.
 

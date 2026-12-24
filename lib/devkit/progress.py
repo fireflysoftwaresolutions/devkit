@@ -6627,14 +6627,17 @@ def live_holder(run: dict, aid: str, s: dict, now: float | None = None):
 LIVE_RUN = ("running", "blocked", "orphaned")  # a run a session still works on, or one its ended session left
 
 
-def adopt_process_run(agent: str, new_sid: str, pid: int, now: float | None = None) -> dict | None:
+def adopt_process_run(agent: str, new_sid: str, pid: int, now: float | None = None,
+                      takeover: bool = False) -> dict | None:
     """A session registered in agent process `pid` that an older session of the same agent holds, or held until this
     registration superseded it (Claude Code gives a running conversation a new session id after a compaction): the
     older session's open run moves to `new_sid`, as dev session carry moves one, working lanes included, since
     their hooks now carry the new id; the older record's launches and subagents go with it, so a launch keeps its slot
     and its agent binds and stops as before. Never over an open run of the new session (audited as refused). The run's
     history and the audit trail (session.adopt) record the move, and the older record notes it (run_moved_to). The
-    registration path calls it (hooks._claim_process). -> {from, to, goal}, or None when nothing moved."""
+    registration path calls it (hooks._claim_process). `takeover`: `new_sid`'s own prompt or main-session call proved
+    it is the live conversation, so a newer record gives its run up too: the conversation went back to its first id.
+    -> {from, to, goal}, or None when nothing moved."""
     now = now or time.time()
     if not new_sid or not isinstance(pid, int) or isinstance(pid, bool):
         return None
@@ -6645,8 +6648,8 @@ def adopt_process_run(agent: str, new_sid: str, pid: int, now: float | None = No
         sid = str(s.get("session") or "")
         if s.get("agent") != agent or not sid or sid == new_sid or pid not in (s.get("pid"), s.get("pid_superseded")):
             continue
-        if float(s.get("started") or 0) > float(me.get("started") or now):
-            continue  # a newer session never hands its run to an older one
+        if not takeover and float(s.get("started") or 0) > float(me.get("started") or now):
+            continue  # a newer session never hands its run to an older one that only registered again
         if (core.read_json(run_path(agent, sid), {}) or {}).get("state") in LIVE_RUN:
             olds.append((float(s.get("started") or 0), sid))
     if not olds:

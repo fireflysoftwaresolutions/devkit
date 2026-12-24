@@ -511,10 +511,11 @@ def _claim_process(agent: str, sid: str, f: Path, pid=None, takeover: bool = Fal
     info = core.proc_info(pid)  # the kernel's start time, which no caller's time zone or locale changes
     started = round(info[1], 3) if info else None
     if rec.get("pid") != pid or rec.get("pid_start") != start or rec.get("superseded_by") or \
-            (started is not None and rec.get("pid_started") != started):
+            rec.get("run_moved_to") or (started is not None and rec.get("pid_started") != started):
         def claim(d):
             d.update(pid=pid, pid_start=start, **({"pid_started": started} if started is not None else {}))
-            for k in ("pid_superseded", "superseded_by", "superseded_at"):
+            # it goes on here again: a mark that sent its waits elsewhere would end each new one at once
+            for k in ("pid_superseded", "superseded_by", "superseded_at", "run_moved_to", "run_moved_at"):
                 d.pop(k, None)
         state.update(f, claim, create=False)
     if agent != "claude":
@@ -540,7 +541,7 @@ def _claim_process(agent: str, sid: str, f: Path, pid=None, takeover: bool = Fal
             _log(f"register pid {agent}: {g.name} busy, still holds pid {pid}")
     if took:
         try:  # the older session's open run and its lanes go on in this one
-            progress.adopt_process_run(agent, sid, pid)
+            progress.adopt_process_run(agent, sid, pid, *((None, True) if takeover else ()))
         except Exception:
             _log(f"register run {agent}: {traceback.format_exc()[-300:]}")
 
