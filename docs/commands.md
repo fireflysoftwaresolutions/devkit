@@ -351,7 +351,7 @@ Who is working on what: one entry per developer and machine that published prese
 `user@<machine id>`, such as `ana@m-0a1b2c3d`, never by its hostname, which often names the person, and a Mac
 renamed by macOS shows once (see
 [Teams and machines › Machine identity](teams.md#machine-identity)). Each machine publishes its own presence file
-when it syncs.
+when it syncs. A line under a machine says when it runs an older devkit than this Mac.
 
 A presence file is another person's text. `dev team`, and `dev progress` when it lists another machine's run, print
 each of its fields as plain text on its own row: control characters (terminal escape sequences, carriage returns,
@@ -1701,7 +1701,7 @@ devkit's scheduled background work as launchd jobs: `sync`, `sleep`, `gc`, `repa
 | `dev jobs journal [--days N] [-n N]` | Past runs of every job: start, result, duration, last line |
 | `dev jobs set <job> --every 30m \| --at 03:30 \| --weekly "mon 09:00" [--why "…"]` | Changes the schedule in your configuration and reloads the job |
 | `dev jobs enable <job>` · `dev jobs disable <job> [--why "…"]` | Turns a job on or off |
-| `dev jobs install` | Writes and loads every enabled job from the configuration, unloads the ones turned off, and replaces the old `com.devkit.sync` agent |
+| `dev jobs install` | Writes and loads every enabled job from the configuration, unloads the ones turned off, and replaces the old `com.devkit.sync` agent. A load that launchd refuses is tried five times; a job that stays unloaded shows as `failed`, with launchd's reason |
 
 ### `dev audit [verify | export | show <id> | stats | config] [filters] [--format F] [-o FILE]`
 
@@ -1841,7 +1841,7 @@ extension](agent-setup.md#the-devkit-extension)).
 | Command | Effect |
 | --- | --- |
 | `dev desktop status [--json]` | The installed version, whether it is enabled, since when, the **devkit folder** setting, and whether its launcher finds your devkit checkout. It reads both shapes of Claude Desktop's install record: the older one keeps the version, and the one Claude Desktop 19 writes keeps only the bundle's hash, so the version comes from the extension's unpacked `manifest.json`. The installed build is current when its hash equals the SHA-256 of this version's bundle, `devkit-<version>.mcpb`, and by the version alone when either is missing. An older one whose launcher, icon, and manifest are this version's, but for the version number, is current too and reads `26.11.28 (same parts as 26.12.0: nothing to install)`. The same version from another build reads `26.12.0, a different build than ~/.local/share/devkit/desktop/devkit-26.12.0.mcpb`: run `dev install --only desktop`. `--json` adds `installed_hash` (the installed bundle's SHA-256), `build_matches` (`true` or `false`, `null` with nothing to compare), and `version_text` (the text `dev doctor` and `dev install` show for it) |
-| `dev desktop pack [--no-validate]` | Builds the bundle `devkit-<version>.mcpb` (in `dist/desktop/` of a checkout; from the pinned copy, which is read-only, in `~/.local/share/devkit/desktop/`) and validates it with the `mcpb` CLI; `--no-validate` skips that check (no `npx` download). `dev install --only desktop` packs it and opens it in Claude Desktop |
+| `dev desktop pack [--no-validate]` | Builds the bundle `devkit-<version>.mcpb` (in `dist/desktop/` of a checkout; from the pinned copy, which is read-only, in `~/.local/share/devkit/desktop/`, where `dev install` keeps the newest three) and validates it with the `mcpb` CLI; `--no-validate` skips that check (no `npx` download). `dev install --only desktop` packs it and opens it in Claude Desktop |
 
 ### `dev mcp`
 
@@ -2093,14 +2093,15 @@ use devkit and still run, and asks once in a terminal: restart them after the up
 | At a commit that is neither a release nor a branch | Refuses, and says how to check out a release or a branch |
 | Changed: tracked files have local changes | Refuses, and changes nothing; commit or discard the changes first |
 
-### `dev docker up | down | status | trim | prune | autostart-on | autostart-off`
+### `dev docker up | down | status | trim | volumes [--delete] | prune | autostart-on | autostart-off`
 
 | Action | Effect |
 | --- | --- |
 | `up` | Start Colima with the configured resources (created on the first run) and print the Docker server summary |
 | `down` | `colima stop` |
-| `status` | `colima status` and `docker system df`, then a warning for each running profile whose Docker disk has less than 5 GB free or does not answer, and the anonymous volumes no container uses, with the command that removes each. It deletes nothing |
+| `status` | `colima status` and `docker system df`, then a warning for each running profile whose Docker disk has less than 5 GB free or does not answer, and the anonymous volumes no container uses. It deletes nothing |
 | `trim` | Return the space freed inside Colima's virtual machine to macOS: `fstrim` in each running profile, then how much macOS got back. Deletes nothing (see [Disk use › Colima's disk](disk.md#colimas-disk)) |
+| `volumes` | List the anonymous volumes no container uses, with their size and when each was made. With `--delete`, delete them after you typed the confirmation, in your own terminal; an agent is refused with exit code `2`. Never a named volume (see [Docker › When Docker's disk fills up](docker.md#when-dockers-disk-fills-up)) |
 | `prune` | `docker system prune -f` and `docker builder prune -f` (never volumes) |
 | `autostart-on` · `autostart-off` | Start Colima at login with `brew services` (or stop doing so) |
 

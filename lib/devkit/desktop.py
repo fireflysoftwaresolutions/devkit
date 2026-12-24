@@ -109,6 +109,23 @@ def verify_bundle(path: Path) -> dict:
     return m
 
 
+BUNDLES_KEPT = 3  # the newest bundles that stay, as many as the pinned copies (setup.PIN_KEEP)
+_BUNDLE = re.compile(r"devkit-(\d+\.\d+\.\d+)\.mcpb")
+
+
+def prune_bundles(keep: int = BUNDLES_KEPT) -> list:
+    """Remove the bundles devkit packed for older versions: the newest `keep` by version stay, and this version's.
+    Only regular files named as pack() names them; Claude Desktop keeps its own unpacked copy of what it installed.
+    -> the names removed, oldest first."""
+    folder = dist_dir()
+    found = [(core.version_key(m.group(1)), f) for f in (folder.iterdir() if folder.is_dir() else ())
+             for m in [_BUNDLE.fullmatch(f.name)] if m and f.is_file() and not f.is_symlink()]
+    old = [f for _, f in sorted(found)[:-keep] if f.name != f"devkit-{core.VERSION}.mcpb"]
+    for f in old:
+        f.unlink(missing_ok=True)
+    return [f.name for f in old]
+
+
 def _mcpb(*args, timeout=300):
     """Run the pinned mcpb CLI through npx -> (exit code, combined output)."""
     rc, out, err = core.sh(["npx", "--yes", MCPB, *args], timeout=timeout, env=dict(os.environ, NO_COLOR="1"))

@@ -294,6 +294,11 @@ of each run, not its plan. The summary holds the goal and state, how many steps 
 to three steps that run or are blocked now, how many crew lanes work, and the ETA. A session of a 60-step run with six
 lanes takes about 1 KB.
 
+The file also names the devkit version that Mac runs. When it is older than this Mac's, `dev team` says so under that
+Mac, and `dev doctor` warns in its **other Macs' devkit** row about each one active in the last 7 days. Nothing is
+refused, and both Macs go on sharing the repository; run `dev update` on the older one. A file that names no version
+was written by a devkit from before the files named one.
+
 Another machine's presence file is that person's text, so devkit never shows it as written. `dev team` and
 `dev progress` show its fields as plain text, without control characters. The session context the
 model reads names a person, an agent, and a branch only in their plain shapes (`user@<machine id>`, an agent's name, a

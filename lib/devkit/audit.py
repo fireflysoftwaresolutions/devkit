@@ -2158,6 +2158,7 @@ ACTIONS = {
     "plan": ("decision", "info"), "raci.override": ("decision", "notice"),
     "handoff": ("data", "info"),
     "job": ("job", "info"), "jobs": ("config", "notice"), "ci.watch": ("job", "info"), "ops": ("job", "info"),
+    "docker": ("data", "notice"),  # docker.volume-delete: a leftover volume the developer deleted
     "watch": ("job", "info"),  # watch.wake: a `dev watch --wait` printed what arrived
     "state": ("lifecycle", "warning"), "install": ("lifecycle", "notice"),
     # dev ext: a change to the plugins, skills and MCP servers that run (supply chain), and drift found

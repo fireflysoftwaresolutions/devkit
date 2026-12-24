@@ -6,6 +6,7 @@
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -67,6 +68,50 @@ class DesktopUpdateTests(unittest.TestCase):
             setup.setup_desktop()
         self.assertIn(OLD, out.getvalue())
         self.assertNotIn(".mcpb", out.getvalue())
+
+
+    # a release that changes the launcher asks for one install; once it is installed, the releases after it ask for none
+    def test_a_changed_launcher_asks_once_not_at_every_update(self):
+        launcher = self.folder / "server" / "launcher.py"
+        launcher.write_text(launcher.read_text() + "# before this release\n")
+        self.assertFalse(desktop.status()["current"])
+        desktop.stage(self.folder)  # the person installs this release's bundle
+        for later in ("99.1.0", "99.1.1"):
+            with self.subTest(later), mock.patch.object(core, "VERSION", later):
+                self.assertTrue(desktop.status()["current"])
+
+    def test_the_launchers_help_does_not_call_the_public_repository_private(self):
+        launcher = ROOT / "desktop" / "server" / "launcher.py"
+        said = subprocess.run([sys.executable, "-I", "-S", "-c", "import runpy, sys; m = runpy.run_path(sys.argv[1]); "
+                               "print(m['help_text']({'tried': [], 'reason': ''}))", str(launcher)],
+                              capture_output=True, text=True, check=True).stdout
+        self.assertIn("git clone https://github.com/fireflysoftwaresolutions/devkit", said)
+        self.assertNotIn("private", said)
+        self.assertNotIn("gh repo clone", said)  # it needed a sign-in the public repository does not
+
+
+class OldBundleTests(unittest.TestCase):
+    # `dev install` packs one bundle per version and never removed any: the newest ones stay, as the pinned copies do
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dist = Path(tmp.name)
+        for p in (mock.patch.object(desktop, "dist_dir", lambda: self.dist),
+                  mock.patch.object(core, "VERSION", "26.11.2")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_the_newest_bundles_and_this_versions_stay(self):
+        for v in ("26.11.2", "26.11.9", "26.11.10", "26.11.28", "26.12.0", "26.12.1"):
+            (self.dist / f"devkit-{v}.mcpb").write_text(v)
+        (self.dist / "devkit-notes.txt").write_text("mine")
+        (self.dist / "devkit-mine.mcpb").write_text("mine")  # no version devkit gives
+        (self.dist / "devkit-26.10.1.mcpb").symlink_to(self.dist / "devkit-notes.txt")
+        self.assertEqual(desktop.prune_bundles(keep=3), ["devkit-26.11.9.mcpb", "devkit-26.11.10.mcpb"])
+        self.assertEqual(sorted(f.name for f in self.dist.iterdir()), [
+            "devkit-26.10.1.mcpb", "devkit-26.11.2.mcpb", "devkit-26.11.28.mcpb", "devkit-26.12.0.mcpb",
+            "devkit-26.12.1.mcpb", "devkit-mine.mcpb", "devkit-notes.txt"])
+        self.assertEqual(desktop.prune_bundles(keep=3), [])
 
 
 class ServerInstructionsTests(unittest.TestCase):

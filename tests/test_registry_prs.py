@@ -53,6 +53,39 @@ class PrCacheTests(unittest.TestCase):
         with mock.patch.object(registry, "sh", gh):
             return registry.prs(SLUG, refresh=True, **kw)
 
+    # a sync by hand waits for GitHub when the cache is older than 15 minutes: a repository's two questions go out
+    # together, and all repositories' questions stay within the map's own limit
+    def test_the_two_questions_of_a_repository_go_out_together_within_the_limit(self):
+        both, lock, live, most = threading.Barrier(2, timeout=10), threading.Lock(), [0], [0]
+
+        def gh(args, **_):
+            with lock:
+                live[0] += 1
+                most[0] = max(most[0], live[0])
+            try:
+                if args[4] == SLUG:
+                    both.wait()  # breaks when the second question waits for the first one's answer
+                else:
+                    time.sleep(0.02)
+            finally:
+                with lock:
+                    live[0] -= 1
+            details = [{"number": 7, "reviewDecision": "APPROVED", "author": {"login": "ana"}}]
+            return 0, json.dumps([pr(7, "OPEN", "feat/map")] if "all" in args else details), ""
+        with mock.patch.object(registry, "sh", gh):
+            [row] = registry.prs(SLUG, refresh=True)
+            registry.in_parallel(lambda n: registry.prs(f"acme/r{n}", refresh=True), range(40))
+        self.assertEqual((row["review"], row["author"]), ("APPROVED", "ana"))
+        self.assertLessEqual(most[0], registry.INSPECT_WORKERS)
+
+    def test_open_details_without_a_list_change_nothing(self):
+        self.listed([pr(1, "OPEN", "feat/map")])
+
+        def gh(args, **_):
+            return (1, "", "HTTP 502") if "all" in args else (0, "[]", "")
+        with mock.patch.object(registry, "sh", gh):
+            self.assertEqual([p["number"] for p in registry.prs(SLUG, refresh=True)], [1])
+
     def checkout(self, *branches) -> Path:
         # a clone of SLUG on this Mac with these local branches
         repo = self.root / "Development" / "acme" / "api"
