@@ -4010,6 +4010,17 @@ def step_limit(s, rec=None, given=None) -> tuple:
     return STEP_FLOOR_MIN, f"the {STEP_FLOOR_MIN}-minute default"
 
 
+def _docker_space(top) -> str:
+    """The warning for a repository that names Testcontainers in its code or build files while Docker's disk on this
+    Mac is nearly full or does not answer (disk.docker_space_warning), else ""."""
+    from . import disk
+    if not core.have("colima") or core.git(top, "grep", "-qIi", "testcontainers", "--", ":(top)",
+                                           ":(exclude,top,glob)**/*.md", ":(exclude,top).github")[0] != 0:
+        return ""
+    name = disk.docker_profile(disk.running_profiles())
+    return disk.docker_space_warning(name) if name else ""
+
+
 def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=False) -> int:
     from . import identity, pipelines
     jobs = _job_order(plan(c.top))
@@ -4071,6 +4082,10 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
         launcher.write_text(f"#!/bin/sh\nexec {shlex.quote(shutil.which('python3'))} \"$@\"\n")
         launcher.chmod(0o700)
         info("python → python3 for these steps (setup-python provides `python` on the runner)")
+    if runnable:
+        low = _docker_space(c.top)
+        if low:
+            ui.warn(low)
     _prune_ci_runs()
     logs = _ci_dir() / "logs" / _checkout_key(c)  # this checkout's own: a run in another worktree never empties it
     logs.mkdir(parents=True, exist_ok=True)

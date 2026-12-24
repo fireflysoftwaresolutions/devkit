@@ -2313,6 +2313,9 @@ def cmd_docker(a):
         run(["colima", "status"])
         if core.sh(["docker", "info"], timeout=10)[0] == 0:
             run(["docker", "system", "df"])
+            from . import disk
+            for line in disk.docker_status_notes():
+                print(line)
         return 0
     if a.action == "trim":
         from . import disk

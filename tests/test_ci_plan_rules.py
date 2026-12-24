@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 
-from devkit import gitx  # noqa: E402
+from devkit import core, gitx  # noqa: E402
 import test_gitx as G  # noqa: E402  (its Sandbox and dev() drive the commands)
 
 
@@ -180,6 +180,35 @@ class ResumeKeepsWhatAChangeCannotReach(unittest.TestCase):
                 self.assertNotIn("kept", out)
                 self.assertRegex(out, rf"Floor: the whole step \(.*{named}")
                 self.assertGreater(runs, 1)
+
+
+class DockerSpaceBeforeTheRun(unittest.TestCase):
+    """Every container test fails on a full Docker disk, minutes into the run: the run says so first."""
+
+    def run_ci(self, s, files, free_kb):
+        for path, text in files.items():
+            s.write(path, text)
+        s.write(".github/workflows/ci.yml", ON_PR + job("lockers"))
+        s.branch("feat/lockers")
+        s.commit("feat: lockers")
+        tools = s.root / "tools"
+        tools.mkdir()
+        (tools / "colima").write_text("#!/bin/sh\ncase \"$1\" in\n"
+                                      "  list) echo '{\"name\": \"default\", \"status\": \"Running\"}' ;;\n"
+                                      "  ssh) echo Filesystem; "
+                                      f"echo '/dev/vdb1 81985944 1 {free_kb} 99% /var/lib/docker' ;;\nesac\n")
+        (tools / "colima").chmod(0o755)
+        path = {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+        with mock.patch.dict(os.environ, path), mock.patch.dict(core.GIT_ENV, path):
+            rc, out, err = G.dev("ci", "--run")
+        self.assertEqual(rc, 0, out + err)
+        return out + err
+
+    def test_a_repository_that_uses_testcontainers_is_told_that_the_disk_is_full(self):
+        uses, full, room = {"pyproject.toml": "dependencies = ['testcontainers==4.9']\n"}, 16 * 1024, 40 * 1024 * 1024
+        for files, free_kb, told in ((uses, full, True), (uses, room, False), ({}, full, False)):
+            with self.subTest(files=files, free_kb=free_kb), G.Sandbox() as s:
+                self.assertEqual("No space left on device" in self.run_ci(s, files, free_kb), told)
 
 
 if __name__ == "__main__":

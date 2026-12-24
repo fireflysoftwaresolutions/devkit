@@ -20,6 +20,9 @@
 
 ### Added
 
+- `dev docker status` warns when Docker's disk has less than 5 GB free or its virtual machine does not answer, and lists
+  the anonymous volumes no container uses. `dev ci --run` gives the same warning first in a repository that uses
+  Testcontainers.
 - `dev bug report --body "…"` adds a description of at most 200 characters, cleaned and reviewed as the title is.
 - The hook that warns about known mistakes has three rules of its own, which need no recorded lesson: a wait loop on
   `pgrep -f`, a kill by command-line pattern (`pkill -f`), and a list in an unquoted zsh variable. They never refuse a

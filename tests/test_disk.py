@@ -358,6 +358,44 @@ class ColimaTests(Sandbox):
         self.assertIn("dev docker up", out + err)
         self.assertFalse([c for c in self.calls() if "fstrim" in c])
 
+    def fill_docker(self, free_kb, volumes=()):
+        # the default profile's Docker disk with `free_kb` left, and `docker system df -v`'s volumes
+        self.fake_colima()
+        self.tool("colima", COLIMA.format(log=self.log, dir=self.root).replace("75359216", str(free_kb)))
+        (self.root / "volumes.json").write_text(json.dumps(list(volumes)))
+        self.tool("docker", f"""#!/bin/sh
+echo "docker $*" >> "{self.log}"
+case "$*" in "system df -v "*) cat "{self.root}/volumes.json" ;; esac
+""")
+
+    # A full Docker disk fails every container write, and `docker system df` does not say how much is left.
+    def test_docker_status_warns_only_when_dockers_disk_is_nearly_full(self):
+        self.fill_docker(16 * 1024)
+        rc, out, _ = run(cli.cmd_docker, argparse.Namespace(action="status"))
+        self.assertEqual(rc, 0)
+        self.assertIn("16 MB free", out)
+        self.assertIn("dev docker prune", out)
+        self.fill_docker(6 * 1024 * 1024)
+        self.assertNotIn("free", run(cli.cmd_docker, argparse.Namespace(action="status"))[1])
+
+    def test_docker_status_says_when_the_virtual_machine_does_not_answer(self):
+        self.fill_docker(6 * 1024 * 1024)
+        self.tool("colima", f"""#!/bin/sh
+case "$*" in "list --json") cat "{self.root}/colima.jsonl" ;; status) exit 0 ;; *) exit 1 ;; esac
+""")
+        self.assertIn("colima restart", run(cli.cmd_docker, argparse.Namespace(action="status"))[1])
+
+    def test_docker_status_lists_leftover_volumes_and_deletes_none(self):
+        anonymous = {"Labels": "com.docker.volume.anonymous=", "Size": "340MB"}
+        self.fill_docker(6 * 1024 * 1024, [dict(anonymous, Name="a" * 64, Links="0"),
+                                           dict(anonymous, Name="b" * 64, Links="1"),
+                                           {"Name": "lockers_db", "Labels": "", "Links": "0", "Size": "2GB"}])
+        _, out, _ = run(cli.cmd_docker, argparse.Namespace(action="status"))
+        self.assertIn("docker volume rm " + "a" * 64, out)
+        self.assertNotIn("b" * 64, out)
+        self.assertNotIn("lockers_db", out)  # a volume someone named holds data on purpose
+        self.assertFalse([c for c in self.calls() if "rm" in c.split() or "prune" in c])
+
     # Only a running profile has space to return: its own disk on the Mac minus what its virtual machine uses. The
     # stopped profiles' disks are their own data, not free space, so they are not measured inside and add nothing.
     def test_only_running_profiles_have_space_to_return(self):

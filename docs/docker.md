@@ -9,7 +9,7 @@ Docker packages from installation or health checks.
 
 ```bash
 dev docker up              # create (first time) and start the VM, then print the Docker server summary
-dev docker status          # colima status + docker system df
+dev docker status          # colima status + docker system df, a warning when Docker's disk is nearly full
 dev docker down            # stop the VM (frees its memory)
 dev docker prune           # docker system prune -f + docker builder prune -f (never volumes)
 dev docker autostart-on    # start Colima at login (brew services); autostart-off to undo
@@ -33,6 +33,17 @@ From `docker` in `~/.config/devkit/config.json`:
 ```bash
 colima start --cpu 6 --memory 12 --disk 80 --vm-type vz --mount-type virtiofs --vz-rosetta
 ```
+
+## When Docker's disk fills up
+
+A full disk inside the virtual machine fails every container write with `No space left on device`, and can stop the
+virtual machine from answering. `dev docker status` warns when a running profile has less than 5 GB free there, or
+does not answer, and `dev ci --run` gives the same warning before its steps in a repository that uses Testcontainers.
+
+A test run that crashes can leave its database volumes behind. `dev docker status` lists the anonymous volumes no
+container uses, with their size and the command that removes each. devkit never deletes a volume itself: Docker records
+no project for an anonymous one, so it could be another project's data. `docker volume inspect <name>` shows when it was
+made.
 
 ## CLI plugins and credentials
 

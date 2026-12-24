@@ -254,6 +254,67 @@ def _vm_used_kb(name: str):
     return used
 
 
+LOW_DOCKER_KB = 5 * 1024 * 1024  # less free space than this on Docker's own disk, and containers soon fail to write
+
+
+def docker_free_kb(name: str):
+    """KB free on Docker's disk inside a running profile's virtual machine, or None when it does not answer."""
+    rc, out, _ = core.sh(["colima", "ssh", "-p", name, "--", "df", "-k", "/var/lib/docker", "/"], timeout=15)
+    for ln in out.splitlines()[1:] if rc == 0 else []:
+        parts = ln.split()
+        if len(parts) >= 6 and parts[5] == "/var/lib/docker" and parts[3].isdigit():
+            return int(parts[3])
+    return None
+
+
+def running_profiles() -> list:
+    return [str(p.get("name") or "default") for p in colima_profiles()
+            if str(p.get("status", "")).lower() == "running"]
+
+
+def docker_space_warning(name: str) -> str:
+    """Why containers in a running profile are about to fail, and what to do, or "" while its disk has room."""
+    flag = "" if name == "default" else f" -p {name}"
+    free = docker_free_kb(name)
+    if free is None:
+        return (f"Colima's virtual machine ({name}) says it runs but does not answer: `colima restart{flag}` when "
+                "nothing you need runs in it")
+    if free >= LOW_DOCKER_KB:
+        return ""
+    return (f"Docker's disk ({name}) has {ui.size_text(free)} free: containers and Testcontainers fail with \"No space "
+            "left on device\". See what to delete with `dev du`; `dev docker prune` removes stopped containers and the "
+            "build cache")
+
+
+def leftover_volumes() -> list:
+    """The anonymous volumes no container uses: what a container that was removed without its volumes leaves, such as
+    a crashed test run's -> [(name, KB)], the largest first. Docker does not record which project made one."""
+    rc, out, _ = core.sh(["docker", "system", "df", "-v", "--format", "{{json .Volumes}}"], timeout=60)
+    try:
+        rows = json.loads(out) if rc == 0 else []
+    except ValueError:
+        rows = []
+    found = [(str(v.get("Name")), docker_kb(v.get("Size"))) for v in rows if isinstance(v, dict) and
+             str(v.get("Links")) == "0" and "com.docker.volume.anonymous" in str(v.get("Labels") or "")] \
+        if isinstance(rows, list) else []
+    return sorted(found, key=lambda x: -x[1])
+
+
+def docker_status_notes() -> list:
+    """What `dev docker status` adds: each running profile that is short of space, then the leftover volumes, which
+    devkit never deletes."""
+    notes = [f"  {ui.WARN} {w}" for w in map(docker_space_warning, running_profiles()) if w]
+    left = leftover_volumes()
+    if left:
+        notes.append(f"  {len(left)} anonymous volume{'s' if len(left) != 1 else ''} no container uses, "
+                     f"{ui.size_text(sum(kb for _, kb in left))}: often what a stopped test run left. devkit deletes no "
+                     "volume, and Docker does not say whose each one is. Look, then remove by name:")
+        notes += [f"    docker volume rm {name}  {ui.dim(ui.size_text(kb))}" for name, kb in left[:10]]
+        if len(left) > 10:
+            notes.append(f"    and {len(left) - 10} more: docker volume ls -f dangling=true")
+    return notes
+
+
 def docker_profile(running: list):
     """The running Colima profile the docker command talks to: the only one running, else the one DOCKER_HOST
     points at, else the one of Docker's current context; None when none of them says."""
@@ -1227,8 +1288,7 @@ def trim(home=None):
     -> (ok, KB macOS got back, message)."""
     if not core.have("colima"):
         return False, 0, "Colima is not installed, so there is nothing to return."
-    running = [str(p.get("name") or "default") for p in colima_profiles()
-               if str(p.get("status", "")).lower() == "running"]
+    running = running_profiles()
     if not running:
         return False, 0, "Colima is not running. Start it first: dev docker up"
     ch = colima_home(home)

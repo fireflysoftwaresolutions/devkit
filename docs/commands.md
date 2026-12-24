@@ -2055,7 +2055,7 @@ use devkit and still run, and asks once in a terminal: restart them after the up
 | --- | --- |
 | `up` | Start Colima with the configured resources (created on the first run) and print the Docker server summary |
 | `down` | `colima stop` |
-| `status` | `colima status` and `docker system df` |
+| `status` | `colima status` and `docker system df`, then a warning for each running profile whose Docker disk has less than 5 GB free or does not answer, and the anonymous volumes no container uses, with the command that removes each. It deletes nothing |
 | `trim` | Return the space freed inside Colima's virtual machine to macOS: `fstrim` in each running profile, then how much macOS got back. Deletes nothing (see [Disk use › Colima's disk](disk.md#colimas-disk)) |
 | `prune` | `docker system prune -f` and `docker builder prune -f` (never volumes) |
 | `autostart-on` · `autostart-off` | Start Colima at login with `brew services` (or stop doing so) |
