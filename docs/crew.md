@@ -1037,6 +1037,9 @@ A decision belongs to its run, and only an open one needs you:
   never your answer.
 - **Closed with its run.** When the run ends (`dev progress done`) or is replaced (`dev progress start --replace`),
   each decision still pending in it, moot ones included, closes with the reason (`crew.decision-closed`).
+- **One number for each decision of the run.** The members of a run share one sequence, so two that ask at the same
+  moment get `D7` and `D8`, in whatever order devkit records them. Cite the id `dev crew ask` prints, never the next
+  number you expect.
 - **Answered in its own session.** A decision of another session's run shows as `D3@9448c4d0`. Answer it in that
   session, where its tech lead records it: `dev crew decide` and `dev crew withdraw` refuse another session's
   qualified id, and take your own run's.
