@@ -62,6 +62,29 @@ class MutantTests(LockersRepo):
         self.assertEqual(rc, 1)
         self.assertIn("not planted", out)
 
+    def test_a_negated_group_is_planted_as_valid_code(self):
+        faults = [t for _, said, t in mutants.python_faults("if not (a or b):\n    c = 1\n") if said == "not removed"]
+        self.assertEqual(len(faults), 1)
+        compile(faults[0], "x", "exec")
+
+    def test_a_form_feed_does_not_move_the_faults_after_it(self):
+        for _, said, text in mutants.python_faults("A = 1\n\x0c\ndef f(x):\n    return x > 3\n"):
+            compile(text, said, "exec")
+        self.assertIn("x >= 3", " ".join(t for _, _, t in mutants.python_faults("A = 1\n\x0c\nB = x > 3\n")))
+
+    def test_accepting_one_fault_accepts_no_twin_of_it_elsewhere(self):
+        code = "def late(days):\n    if days > 3:\n        return 5\n    if days > 3:\n        return 5\n    return 0\n"
+        _, out, _ = self.plant(WEAK, code=code)
+        ids = re.findall(r"✗ (\w{8}) ·", re.sub(r"\x1b\[\d+m", "", out))
+        self.assertEqual(len(ids), len(set(ids)), out)
+
+    def test_a_bad_range_and_a_file_that_is_no_text_are_refused_plainly(self):
+        self.assertEqual(self.plant(EDGES, "--lines", "abc")[0], 2)
+        (self.top / "lockers" / "old.py").write_bytes("# caf\xe9\nx = 1\n".encode("latin-1"))
+        from test_flow_decisions import dev
+        rc, _, err = dev("test", "mutants", "lockers/old.py", "--tests", "tests/test_fees.py")
+        self.assertEqual(rc, 2, err)
+
     def test_tests_that_fail_already_prove_nothing(self):
         rc, _, err = self.plant(WEAK.replace("5)", "6)"))
         self.assertEqual(rc, 2)

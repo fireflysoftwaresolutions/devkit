@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import time
+import unicodedata
 from pathlib import Path
 
 HEAD = """# Closed topics
@@ -85,10 +86,17 @@ def reopen(project: str, topic_id: str, why: str) -> dict:
     return found
 
 
+def _plain(text) -> str:
+    """Words as they sound the same however they are typed: no case, no accents, one space for any other sign."""
+    bare = "".join(c for c in unicodedata.normalize("NFKD", str(text or "")) if not unicodedata.combining(c))
+    return " " + re.sub(r"[\W_]+", " ", bare.casefold()).strip() + " "
+
+
 def match(project: str, text: str):
     """The closed topic `text` asks about, or None."""
+    asked = _plain(text)
     for t in load(project):
-        if not t["open"] and any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", str(text or ""), re.I) for w in t["words"]):
+        if not t["open"] and any(_plain(w) in asked for w in t["words"] if _plain(w).strip()):
             return t
     return None
 
@@ -104,6 +112,6 @@ def context_line(project: str) -> str:
     shut = [t for t in load(project) if not t["open"]]
     if not shut:
         return ""
-    said = "; ".join(f"{t['id']} {t['topic']} (“{t['said'][:80]}”)" for t in shut[-8:])
+    said = "; ".join(f"{t['id']} {t['topic'][:80]} (“{t['said'][:80]}”)" for t in shut[-8:])
     return f"Closed by the developer, never ask again: {said}" + (f"; +{len(shut) - 8} (dev flow topic)"
                                                                   if len(shut) > 8 else "")

@@ -28,6 +28,8 @@ NAMES = {s[0]: s[1] for s in STAGES}
 TAGS = {s[0]: s[2] for s in STAGES if s[0] != s[2]}  # tags that are a stage and no kind of work
 BEFORE = IDS[:IDS.index("gate")]
 
+LATER = ("research", "direction", "detail")  # design a later slice may add once the gate passed
+
 BUILDS = frozenset({"frontend", "backend", "database", "feature", "mobile", "ai", "tooling", "migration", "i18n",
                     "accessibility", "sso", "infrastructure", "cicd"})
 STAGE_OF = {"scope": "frame", "requirements": "frame", "research": "research", "plan": "decide",
@@ -70,7 +72,8 @@ def split_stage(spec: str) -> tuple:
     of work it stands for put in its place when the spec declares none. A tag that is no stage is left alone."""
     import re
     spec = str(spec or "")
-    tags = [m for m in re.finditer(r"\[([A-Za-z0-9_-]+)\]", spec)]
+    end = re.search(r"(?:\s*\[[A-Za-z0-9_-]+\])+\s*$", spec)  # tags close the spec; one inside a name is the name's
+    tags = [m for m in re.finditer(r"\[([A-Za-z0-9_-]+)\]", spec) if end and m.start() >= end.start()]
     m = next((t for t in tags if t.group(1).lower() in TAGS), None)
     if m is None:
         return spec, ""
@@ -124,7 +127,7 @@ def _open_in(run, stage: str) -> list:
     """The stage's steps that hold the gate: those not done or skipped, except research, direction and detail added
     after the gate passed, which belong to a later slice."""
     passed = max([s.get("finished") or 0 for s in _steps(run, "gate") if s.get("state") == "done"] or [0])
-    late = stage in ("research", "direction", "detail") and passed
+    late = stage in LATER and passed
     return [s for s in _steps(run, stage) if s.get("state") not in DONE and not (late and (s.get("added") or 0) > passed)]
 
 
@@ -139,24 +142,30 @@ def _gate_problem(run) -> str:
     if not steps:
         return "no review step: dev progress add \"gate review=30m after <the alignment> [gate]\""
     agents = run.get("agents") or {}
-    for s in steps:
-        name = f"“{s.get('name')}”"
-        if s.get("verdict") == "changes" and s.get("state") != "done":
-            return f"{name} asked for changes"
-        if s.get("state") == "skipped":
-            return f"{name} was skipped, and a skipped review opens nothing"
-        if s.get("state") != "done":
-            return f"{name} is {s.get('state') or 'pending'}"
-        if s.get("recheck"):
-            return f"{name} read an older version: {', '.join(s['recheck'])} was reopened"
-        by = s.get("closed_by") or "main"
-        me = coord.lane_member(agents.get(by), s.get("label") or "") if by != "main" else None
-        if not me:
-            return f"nobody but the tech lead read {name}: give it to a member who wrote none of the design"
-        wrote = [x["name"] for st in BEFORE for x in _steps(run, st)
-                 if any(coord.lane_member(agents.get(a), x.get("label") or "") == me for a in coord.authors(x))]
-        if wrote:
-            return f"{name} was closed by the author of “{wrote[0]}”: another member reviews it"
+    s = ([x for x in steps if x.get("state") != "skipped"] or steps)[-1]  # the last review is the one that counts
+    name = f"“{s.get('name')}”"
+    if s.get("verdict") == "changes" and s.get("state") != "done":
+        return f"{name} asked for changes"
+    if s.get("state") == "skipped":
+        return f"{name} was skipped, and a skipped review opens nothing"
+    if s.get("state") != "done":
+        return f"{name} is {s.get('state') or 'pending'}"
+    if s.get("recheck"):
+        return f"{name} read an older version: {', '.join(s['recheck'])} was reopened"
+    by = s.get("closed_by") or "main"
+    me = coord.lane_member(agents.get(by), s.get("label") or "") if by != "main" else None
+    if not me:
+        return f"nobody but the tech lead read {name}: give it to a member who wrote none of the design"
+    design = [x for st in BEFORE for x in _steps(run, st)]
+    wrote = [x["name"] for x in design
+             if any(coord.lane_member(agents.get(a), x.get("label") or "") == me for a in coord.authors(x))]
+    if wrote:
+        return f"{name} was closed by the author of “{wrote[0]}”: another member reviews it"
+    began = s.get("taken") or s.get("started") or 0
+    late = [x["name"] for x in design if (x.get("finished") or 0) > began and x.get("state") == "done"
+            and not (stage_of(x) in LATER and (x.get("added") or 0) > (s.get("finished") or 0))]
+    if late:
+        return f"{name} began before “{late[0]}” was finished: review it again (dev progress reopen, or a new [gate] step)"
     return ""
 
 

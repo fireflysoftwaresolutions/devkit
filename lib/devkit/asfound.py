@@ -54,12 +54,17 @@ def _read(top, f: str) -> str:
 def sources(top) -> list:
     """The repository's source files, tests included, that git shows."""
     from . import testx
-    return [f for f in testx._ls(str(top), "-co", "--exclude-standard") if _ext(f) in SOURCE]
+    return [f for f in testx._ls(str(top), "-co", "--exclude-standard") if _ext(f) in SOURCE
+            and not (Path(top) / f).is_symlink()]
 
 
 def existing(top) -> bool:
     """Is this a project with code of its own already, not a new one?"""
-    return bool(top) and len(sources(top)) >= EXISTING
+    if not top:
+        return False
+    from . import testx
+    repo = testx._Repo(str(top))
+    return sum(1 for f in sources(top) if not repo.is_test(f)) >= EXISTING
 
 
 def modules_of(files) -> dict:
@@ -209,7 +214,7 @@ def facts(top) -> dict:
     """What the code shows, as data."""
     from . import pipelines, testx
     top = str(top)
-    listed = testx._ls(top, "-co", "--exclude-standard")
+    listed = [f for f in testx._ls(top, "-co", "--exclude-standard") if not os.path.islink(os.path.join(top, f))]
     files = [f for f in listed if _ext(f) in SOURCE]
     repo = testx._Repo(top)
     tests = [f for f in files if repo.is_test(f)]
@@ -294,8 +299,13 @@ def write(top, project: str) -> tuple:
         raise ValueError("no source files here: there is nothing to map yet")
     f, part = path(project), render(d)
     old = f.read_text() if f.exists() else ""
-    if START in old and END in old:
-        text = old[:old.index(START)] + part + old[old.index(END) + len(END):]
+    a = old.find(START)
+    b = old.find(END, a) if a >= 0 else -1
+    if b >= 0:
+        text = old[:a] + part + old[b + len(END):]
+    elif old:
+        raise ValueError(f"{core.tilde(f)} lost one of its marks ({START}, {END}), so devkit cannot tell its part from yours "
+                         f"and wrote nothing: put it back, or move the file away to start a new map")
     else:
         text = "\n".join([
             "---", "kind: map", f"title: {project}, architecture as found", "---", f"# {project}: architecture as found", "",

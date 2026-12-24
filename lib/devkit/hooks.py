@@ -3511,7 +3511,10 @@ def _closed_topic_advice(agent: str, data: dict) -> list:
     from . import progress, topics
     run = progress.load_run(agent, str(data.get("session_id") or "")) or {}
     project = run.get("project") or progress._project(data.get("cwd"))
-    text = json.dumps((data.get("tool_input") or {}).get("questions") or [], ensure_ascii=False)
+    text = " | ".join(str(x) for q in (data.get("tool_input") or {}).get("questions") or [] if isinstance(q, dict)
+                      for x in [q.get("question"), q.get("header")] + [o.get(k) for o in q.get("options") or []
+                                                                       if isinstance(o, dict) for k in ("label", "description")]
+                      if x)
     shut = topics.match(project, text)
     return [f"devkit · {topics.refusal(shut)}"] if shut else []
 

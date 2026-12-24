@@ -1727,6 +1727,8 @@ def _build_steps(items, plan) -> list:
         if len(it) > 3 and it[3]:
             s["activity"], s["activity_from"] = _activity_id(it[3]), "explicit"
         if len(it) > 4 and it[4]:
+            if it[4] == "gate" and s.get("activity") != "review":
+                raise StepError(f"“{s['name']}” is the architecture gate, which is a review: leave out [{s['activity']}]")
             s["stage"] = it[4]
     validate_plan(full)
     return new
@@ -2111,7 +2113,8 @@ def start(goal: str, steps: int = 0, estimate: str = "", cwd: str | None = None,
         raise StepError("a risk raises a size: give both, --size feature --risk money")
     elif replace:  # a new plan for the same work: dropping its size would open the gate
         live = load_run(agent, sid) or {}
-        said = {k: live[k] for k in ("size", "size_asked", "risks", "ground", "map") if live.get(k)}
+        if live.get("state") != "done":
+            said = {k: live[k] for k in ("size", "size_asked", "risks", "ground", "map") if live.get(k)}
     if said.get("size") == "product":
         said.update(_what_exists(cwd, project))
     items = parse_plan(plan)
@@ -2147,6 +2150,8 @@ def start(goal: str, steps: int = 0, estimate: str = "", cwd: str | None = None,
             # that replaces it
             closed = _close_decisions(live, f"run replaced: {why.strip()[:240]}", now, history_run=run)
             closed_msgs = _close_messages(live, f"run replaced: {why.strip()[:240]}", now)
+            names = _by_name(run["plan"])
+            run["promises"] = [p for p in live.get("promises") or [] if not p.get("told") and p.get("step") in names]
             run["replaced"] = {"goal": live["goal"], "started": live.get("started"), "ts": round(now),
                                "why": why.strip()[:300]}
             if closed:
@@ -2454,6 +2459,11 @@ def _raci_assign(run: dict, s: dict, label: str, why: str, now: float, activity:
         files = files or s.get("scope")
         act, src = raci.anchor(text, member=mem["id"] if mem else None, files=files, activity=explicit or None)
         if act:
+            was = dict(s)
+            now_ = dict(s, activity=act["id"], activity_from=src)
+            if not why and flow.declared(was) and flow.waits(run, was) and not flow.waits(run, now_):
+                raise StepError(f"“{s['name']}” is declared as {was['activity']} work, which waits for {flow.GATE}, and "
+                                f"{act['id']} work does not: say why it is that, --why \"…\"")
             s["activity"], s["activity_from"] = act["id"], src
         if not mem:
             return
@@ -5481,7 +5491,7 @@ def begin(which, cwd: str | None = None, now: float | None = None, from_agent: s
                             f"closed it). To add your evidence to it: {_evidence_line(s)}; to work on it again: "
                             f"dev progress reopen \"{s['name']}\" --why \"…\"")
         waiting = [a for a in deps_open(run, s) if a != flow.GATE]
-        if not waiting and s.get("state") == "pending" and flow.waits(run, s):
+        if not waiting and (s.get("state") == "pending" or not s.get("started")) and flow.waits(run, s):
             raise StepError(_gate_refusal(run, s))
         if waiting:
             raise StepError(f"step “{s['name']}” waits for {', '.join(waiting)}, not done yet: it starts when "
@@ -5681,7 +5691,7 @@ def check_close(run, target, text, explicit, force=False, now: float | None = No
             raise StepError(f"step “{target['name']}” belongs to {crew.who(_lane_name(lane or {}))}, "
                             f"still working on it; it closes when that agent finishes. Use --force only if it is "
                             f"really done.")
-    if target.get("state") == "pending" and not target.get("started") and flow.waits(run, target):
+    if not target.get("started") and flow.waits(run, target):
         raise StepError(_gate_refusal(run, target))  # --force closes a step out of order, never code nobody may start
     if force:
         return gone
@@ -5781,7 +5791,7 @@ def _note_growth(run, now: float):
     base = run.setdefault("planned", {"steps": sum(1 for s in run["plan"] if not s.get("added"))})
     since = [s for s in run["plan"] if (s.get("added") or 0) > (base.get("ts") or 0)]
     n = step_counts(run)[1]
-    if not flow.judged(run) or len(since) < 3 or n < 1.5 * base["steps"]:
+    if not flow.judged(run) or not base["steps"] or len(since) < 3 or n < 1.5 * base["steps"]:
         return
     was = run.get("estimate") or 0
     if was:
@@ -5943,6 +5953,9 @@ def confirm(which, why: str, cwd: str | None = None, now: float | None = None, f
         if not s:
             raise StepError(f"no step “{which}” in the plan")
         used = list(s.get("recheck") or [])
+        if used and flow.stage_of(s) == "gate":
+            raise StepError(f"“{s['name']}” is the architecture gate, and {', '.join(used)} changed after it: its reviewer "
+                            f"reads it again (dev progress reopen \"{s['name']}\" --why \"…\")")
         if not used:
             raise StepError(f"step “{s['name']}” is not flagged recheck: nothing to confirm")
         by_name = _by_name(run["plan"])
@@ -6319,6 +6332,9 @@ def step(text: str, nxt: str = "", cwd: str | None = None, kind: str = "step", c
             if open_ and not force:
                 raise StepError("not finished: " + ", ".join(f"“{s['name']}” ({s.get('state')})" for s in open_) +
                                 ". Close or skip each one (dev progress skip \"<step>\" --why \"…\"), or use --force.")
+            if target is not None and target.get("state") != "done" and not target.get("started") and \
+                    flow.waits(run, target):
+                raise StepError(_gate_refusal(run, target))
             closes = {s["name"] for s in plan if s.get("state") != "done" and (s.get("state") == "running" or s is target)}
             from . import approvals
             closed_plan = copy.deepcopy(run)  # the plan as this end leaves it: its approvals are checked on that
@@ -8777,7 +8793,10 @@ def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now
         state_, why = "unverified", f"its shell call wrote {', '.join(sure[:3])} while no other writer was at work"
     if state_ == "done" and passed and flow.product(run) and flow.stage_of(st) == "gate":
         from . import flowdocs
-        left = flowdocs.beside((run.get("ground") or {}).get("file") or "", run)
+        try:
+            left = flowdocs.beside((run.get("ground") or {}).get("file") or "", run)
+        except Exception as e:  # a document no reader expected keeps the gate shut, and never strands its reviewer
+            left = [f"the documents could not be checked ({type(e).__name__})"]
         if left:
             run.setdefault("_uncounted", []).append(f"the review “{st['name']}”")
             state_, why = "unverified", (f"{len(left)} open in the documents, the first: {left[0]} (dev flow check "

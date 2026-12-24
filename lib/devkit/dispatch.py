@@ -288,6 +288,11 @@ def delegate(task: str, to: str = "auto", files=None, scope: str = "", after: st
             name, i = f"{base} ({i})", i + 1
         s = _new_step(name, progress.parse_minutes(est) or None)
         s.update(label=m["name"], requested_by=from_agent or "main", task=task.strip()[:1500], added=round(now, 1))
+        if progress.flow.product(run):  # its member's kind of work says whether it waits for the architecture gate
+            from . import raci
+            kind = raci.member_activity(m["id"], task)
+            if kind:
+                s["activity"], s["activity_from"] = kind["id"] if isinstance(kind, dict) else kind, "member"
         if entries:  # as dev progress assign keeps it: repository-relative, the form the edit advice matches, or the
             # real path in this project's plans folder or the member's own scratch folders for this step
             globs, rewrites = _repository_globs(entries, run.get("project") or "", cwd, member=m["id"],

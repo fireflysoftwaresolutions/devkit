@@ -136,6 +136,24 @@ class DocTests(unittest.TestCase):
                 "| Q1 | Who refunds? | API | the clerk (U4) |\n| Q2 | What if the lock is offline? | Lockers | open |\n")
         self.assertEqual(self.check("gate", body), ["Q2 is open: What if the lock is offline?"])
 
+    def test_open_is_open_in_every_way_people_write_it(self):
+        head = "| Id | Where | Difference | Settled by |\n| --- | --- | --- | --- |\n"
+        for cell in ("abierto", "Pendiente", "open: ask Ana", "OPEN", "por decidir", "", "?", "sin resolver"):
+            self.assertEqual(len(self.check("differences", head + f"|X1|a|b|{cell}|")), 1, repr(cell))
+        for cell in ("the API's name (A4)", "openid names win", "no: both stay, A5"):
+            self.assertEqual(self.check("differences", head + f"| X1 | a | b | {cell} |"), [], cell)
+
+    def test_a_byte_order_mark_and_quotes_do_not_hide_a_document(self):
+        f = self.dir / "d.md"
+        f.write_text("\ufeff---\nkind: \"differences\"\n---\n| Id | W | D | Settled by |\n| --- | --- | --- | --- |\n"
+                     "| X1 | a | b | open |\n")
+        self.assertEqual(flowdocs.check(f), ["X1 is open: a"])
+
+    def test_a_translated_heading_is_named_instead_of_skipped(self):
+        body = "## Decidido por el cliente\n\n| Id | D | W |\n| --- | --- | --- |\n| U1 | x | |\n"
+        self.assertIn("“Decided by the developer” is missing", " ".join(self.check("decisions", body)))
+        self.assertIn("“What the code cannot say” is missing", " ".join(self.check("map", "## Lo que no dice\n")))
+
     def test_a_document_of_another_kind_is_left_alone(self):
         self.assertEqual(self.check("spec", "| Q2 | x | open |"), [])
 

@@ -37,7 +37,7 @@ UNCLAIMABLE_BINDING = ("conflict", "unbound", "pending")  # a lane not bound to 
 
 
 def _plain_review(s: dict) -> bool:
-    return s.get("activity") == "review"
+    return s.get("activity") == "review" or s.get("stage") == "gate"
 
 
 def _rv(review):

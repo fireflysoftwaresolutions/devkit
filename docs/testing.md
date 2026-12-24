@@ -236,7 +236,9 @@ fail. Fix the test or delete it; adding a meaningless assertion is not a fix.
 
 Run it after you write the tests and before the code. It passes only when each new test fails for the right reason: on an
 assertion, or because a module or name of your project does not exist yet. It refuses a test that passes already, one
-that stops on a typo in a package's name or a syntax error, and one whose setup breaks. The record keeps the tests and the
+that stops on a typo in a package's name or a syntax error, and one whose setup breaks. When the code to come is only
+missing, so the test cannot import, call, or compile it, the run counts and says that no assertion ran yet: run it again
+once the empty function exists. The record keeps the tests and the
 commit; `dev test red --show` lists the records for a reviewer.
 
 A record proves that the tests failed on that tree. It does not prove when the code was typed. In a feature or product

@@ -119,6 +119,21 @@ class TopicTests(DecisionScenario):
             pg.crew_decision("How do we launch?", options=["A: to everyone", "B: a Pilot first"], recommend="A",
                              kind="mine", now=self.m(1))
 
+    def test_a_topic_is_found_however_the_words_are_typed(self):
+        topics.close("acme/api", "a pilot", ["prueba piloto", "pilot"], "no pilot")
+        for q in ("Enable pilot_mode?", "¿Hacemos una prueba\npiloto?", "A PILOT-first launch?",
+                  "¿Una prueba pilóto?"):
+            self.assertIsNotNone(topics.match("acme/api", q), q)
+
+    def test_the_dialog_reads_what_the_developer_sees_and_no_field_names(self):
+        self.feature()
+        topics.close("acme/api", "the options screen", ["options"], "no")
+        ask = {"session_id": "s1", "tool_name": "AskUserQuestion",
+               "tool_input": {"questions": [{"question": "Blue\nor green?", "options": [{"label": "Blue"}]}]}}
+        self.assertEqual(hooks._closed_topic_advice("claude", ask), [])
+        ask["tool_input"]["questions"][0]["options"][0]["description"] = "as the\noptions screen has it"
+        self.assertEqual(len(hooks._closed_topic_advice("claude", ask)), 1)
+
     def test_a_word_that_only_contains_the_topic_is_another_word(self):
         topics.close("acme/api", "tax", ["tax"], "done")
         self.assertIsNone(topics.match("acme/api", "Which taxonomy do we use?"))
@@ -213,6 +228,14 @@ class PromiseTests(DecisionScenario):
         pg.step("api built", check="⚠ not run", which="api", now=self.m(2))
         self.assertEqual(self.sent, [])
 
+    def test_a_replaced_run_keeps_what_the_developer_asked_to_hear(self):
+        self.feature("api=30m [backend]")
+        pg.promise("the export is ready to try", "api", now=self.m(0))
+        pg.start("Export", plan=["api=30m [backend]", "ui=10m [frontend]"], replace=True, why="more",
+                                      now=self.m(1))
+        pg.step("api built", check="✓ 12 tests pass", which="api", now=self.m(2))
+        self.assertEqual([t for _, t in self.sent], ["the export is ready to try"])
+
     def test_a_promise_waits_for_the_review_of_its_step(self):
         self.feature("api=30m [backend]", "look=10m after api [review]")
         self.assertEqual(pg.promise("the export is ready", "api", now=self.m(0))["step"], "look")
@@ -233,6 +256,11 @@ class GrowthTests(DecisionScenario):
                       pg.render_update(run, "b", self.m(2)))
         pg.note("on it", now=self.m(3))
         self.assertNotIn("Scope", pg.render_update(pg.note("on it", now=self.m(4)), "b", self.m(4)))
+
+    def test_a_run_that_started_without_a_plan_did_not_grow(self):
+        pg.start("Export", size="feature", now=self.m(0))
+        run = pg.add_step(["a=5m", "b=5m", "c=5m"], now=self.m(1))
+        self.assertNotIn("Scope", pg.render_update(run, "b", self.m(1)))
 
     def test_a_review_added_to_a_small_run_is_not_growth(self):
         self.feature("api=30m [backend]", "ui=30m [frontend]")

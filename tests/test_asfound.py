@@ -90,6 +90,31 @@ class MapTests(unittest.TestCase):
         self.assertIn("40 stores", f.read_text())
         self.assertEqual(flowdocs.check(f), [])
 
+    def test_a_map_whose_marks_were_removed_is_left_as_it_is(self):
+        self.python()
+        f, _ = asfound.write(self.top, "acme/lockers")
+        whole = f.read_text().replace("| Who runs it, and where | | |", "| Who runs it, and where | Ana | her word |")
+        for text in (whole.replace(asfound.START, ""), whole.replace(asfound.END, "")):
+            f.write_text(text)
+            with self.assertRaisesRegex(ValueError, "marks"):
+                asfound.write(self.top, "acme/lockers")
+            self.assertEqual(f.read_text(), text)
+        f.write_text(whole.replace("What the code shows", f"`{asfound.END}` closes it. What the code shows", 1))
+        for _ in range(2):
+            asfound.write(self.top, "acme/lockers")
+        self.assertEqual((f.read_text().count("## Modules\n"), "| Ana | her word |" in f.read_text()), (1, True))
+
+    def test_a_file_linked_from_outside_the_repository_is_not_read(self):
+        self.python()
+        outside = self.top.parent / "secret.py"
+        outside.write_text("from lockers.audit import log\n" * 50)
+        (self.top / "src/lockers/orders/linked.py").symlink_to(outside)
+        self.assertNotIn("linked.py", str(asfound.sources(self.top)))
+
+    def test_a_repository_of_tests_alone_is_no_existing_project(self):
+        self.repo({f"tests/test_{i}.py": "def test_x():\n    assert 1\n" for i in range(20)})
+        self.assertFalse(asfound.existing(self.top))
+
     def test_an_answer_needs_a_source_and_an_unknown_says_how_to_learn_it(self):
         def left(answer, source=""):
             return asfound.unanswered("## What the code cannot say\n\n| Question | Answer | Source |\n| --- | --- | --- |\n"

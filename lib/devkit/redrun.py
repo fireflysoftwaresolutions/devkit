@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import tempfile
 import time
 from pathlib import Path
 
@@ -18,7 +20,7 @@ from . import core, ui
 
 KEEP = 50  # red runs kept per checkout, newest last
 _MISSING = (re.compile(r"No module named '([\w.]+)'"), re.compile(r"cannot import name '\w+' from '([\w.]+)'"),
-            re.compile(r"(?:Cannot find module|Failed to load url|Failed to resolve import) ['\"]?(\.{1,2}/[^'\"\s]+)"))
+            re.compile(r"(?:Cannot find module|Failed to load url|Failed to resolve import) ['\"]?((?:\.{1,2}|[@~])/[^'\"\s]+)"))
 
 
 def record_file(top) -> Path:
@@ -30,13 +32,35 @@ def records(top) -> list:
     return got if isinstance(got, list) else []
 
 
+# what a call of code that is not there yet says: the name it asked for, or whose signature did not fit
+_ABSENT = (re.compile(r"module '([\w.]+)' has no attribute '\w+'"), re.compile(r"'(\w+)' object has no attribute '\w+'"),
+           re.compile(r"type object '(\w+)' has no attribute '\w+'"),
+           re.compile(r"TypeError: (?:\w+\.)?(\w+)\(\) (?:got an unexpected keyword|takes|missing) "))
+# how a compiler says that the test uses something that is not there yet: Java and Kotlin, Go, C#, TypeScript, PHP, Rust
+_NOT_COMPILED = re.compile(r"cannot find symbol|unresolved reference|undefined: \w+|\w+ undefined \(type|does not exist in "
+                           r"the (?:current context|namespace)|does not contain a definition for|has no exported member|"
+                           r"Property '\w+' does not exist on type|Cannot find name '\w+'|Call to undefined (?:method|"
+                           r"function)|Class \S+ not found|cannot find (?:function|value|struct|type) `", re.I)
+_NO_FUNCTION = re.compile(r"\bis not a (?:function|constructor)\b")
+
+
 def _own_module(top, name: str) -> bool:
-    """Is the missing module the project's own: a relative path, or a package that starts in one of its folders?"""
-    if name.startswith("."):
+    """Is the missing module the project's own: a relative path, or a package or module somewhere in its tree?"""
+    from . import testx
+    if name.startswith((".", "@/", "~/")):
         return True
     first = name.split(".")[0]
-    return any((Path(top) / d / first).is_dir() or (Path(top) / d / f"{first}.py").is_file()
-               for d in ("", "src", "lib"))
+    return any(first in f.split("/")[:-1] or f.rpartition("/")[2] == f"{first}.py"
+               for f in testx._ls(str(top), "-co", "--exclude-standard"))
+
+
+def _own_name(top, name: str) -> bool:
+    """Is `name` a class or a function the project defines, or a module of it?"""
+    if "." in name:
+        return _own_module(top, name)
+    from . import testx
+    return _own_module(top, name) or bool(testx._git(str(top), "grep", "-lIwE", "--untracked",
+                                                    f"(class|def|function|func|fun)[[:space:]]+{re.escape(name)}"))
 
 
 def judge(top, case: dict) -> tuple:
@@ -50,11 +74,23 @@ def judge(top, case: dict) -> tuple:
     missing = next((m.group(1) for m in (r.search(message) for r in _MISSING) if m), "")
     if testx._stopped_at_import(message) or missing and not case.get("failure") == "assertion":
         if missing and _own_module(top, missing):
-            return True, f"{missing} does not have it yet"
+            return True, f"{missing} does not have it yet; no assertion ran yet"
         return False, f"it stopped at an import: {_first(message)}"
     if case.get("failure") == "assertion":
         return True, _first(message)
+    absent = next((m.group(1) for m in (r.search(message) for r in _ABSENT) if m), "")
+    if absent and _own_name(top, absent) or _NO_FUNCTION.search(message) or _NOT_COMPILED.search(message):
+        return True, f"{_first(message)}; no assertion ran yet"
     return False, f"it stopped before its assertion: {_first(message)}"
+
+
+def _not_compiled(res) -> str:
+    """The compiler's line when no test ran because the code it uses is not there yet; '' otherwise."""
+    try:
+        text = Path(res.get("log") or "").read_text(errors="replace") if res.get("rc") else ""
+    except OSError:
+        return ""
+    return next((_first(ui.ANSI_RE.sub("", ln)) for ln in text.splitlines() if _NOT_COMPILED.search(ln)), "")
 
 
 def _first(message: str) -> str:
@@ -86,8 +122,12 @@ def command(a, top, runners) -> int:
             bad.append((f, f"no test of it is new or changed since {label}"))
             continue
         ids = testx._unit_ids(top, r, f, units) if units else None
-        res = testx.run_tests(top, r, files=[] if ids else [f], ids=ids or [])
-        if not res["cases"]:
+        with tempfile.TemporaryDirectory() as d:
+            res = testx.run_tests(top, r, files=[] if ids else [f], ids=ids or [], log=os.path.join(d, "run.log"))
+            said = _not_compiled(res) if not res["cases"] else ""
+        if said:
+            red.append((f, f"it does not compile yet: {said}; no assertion ran yet"))
+        elif not res["cases"]:
             bad.append((f, "no test ran"))
         for c in res["cases"]:
             ok, why = judge(top, c)

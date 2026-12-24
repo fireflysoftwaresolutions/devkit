@@ -12,6 +12,9 @@ from . import flow
 
 KINDS = ("decisions", "differences", "alignment", "gate", "architecture", "map")
 OPEN = ("", "open", "tbd", "todo", "?", "-", "–")
+# how people say that something is not settled, in the words a cell opens with; for the columns that say who settled it
+_UNSETTLED = re.compile(r"(?i)(open|abiert[oa]s?|pendientes?|pending|tbd|todo|to do|por (definir|decidir|resolver)|"
+                        r"sin (resolver|decidir|definir)|unresolved|undecided)\b")
 STYLES = ("script", "modular monolith", "modular monolith with process roles", "microservices", "functions", "other")
 _PLACEHOLDER = re.compile(r"^_[^_].*_$|_…_|_\"…\"_")
 _RULE = re.compile(r"^\|?\s*\**(R\d+|[A-Z]+-R\d+)\**\s*\|", re.M)
@@ -19,8 +22,9 @@ _RULE = re.compile(r"^\|?\s*\**(R\d+|[A-Z]+-R\d+)\**\s*\|", re.M)
 
 def _parts(text: str) -> tuple:
     """(kind, body) of a document: the front matter's kind, and the text without front matter and changelog."""
+    text = text.lstrip("\ufeff").replace("\r\n", "\n")
     m = re.match(r"---\n(.*?)\n---\n", text, re.S)
-    kind = re.search(r"^kind:\s*(\S+)", m.group(1), re.M) if m else None
+    kind = re.search(r"^kind:\s*[\"']?([\w-]+)", m.group(1), re.M) if m else None
     body = text[m.end():] if m else text
     return (kind.group(1) if kind else ""), re.split(r"^## Changelog\s*$", body, flags=re.M)[0]
 
@@ -37,7 +41,8 @@ def _rows(text: str) -> list:
         if not ln.strip().startswith("|"):
             head = False
             continue
-        cells = [c.strip() for c in re.split(r"(?<!\\)\|", ln.strip().strip("|"))]
+        inner = re.sub(r"^\||(?<!\\)\|$", "", ln.strip())  # one outer pipe on each side: an empty last cell stays a cell
+        cells = [c.strip() for c in re.split(r"(?<!\\)\|", inner)]
         if not head:
             head = True  # the first row of a table is its heading
         elif not all(re.fullmatch(r":?-+:?", c) for c in cells):
@@ -58,13 +63,19 @@ def _filled(cell: str) -> bool:
 def _settled(body: str, what: str) -> list:
     out = []
     for r in _rows(body):
-        if len(r) >= 2 and not _filled(r[-1]):
+        if len(r) >= 2 and (not _filled(r[-1]) or _UNSETTLED.match(r[-1])):
             out.append(f"{r[0]} is open: {r[1][:60]}" if not _PLACEHOLDER.search(r[1]) else f"{what} {r[0]} is a blank row")
     return out
 
 
+def _absent(body: str, *titles) -> list:
+    """The template's sections a document lacks: a translated or renamed heading would hide what is under it."""
+    return [f"the section “{t}” is missing (keep the template's headings; the text may be in any language)" for t in titles
+            if not re.search(rf"^## {re.escape(t)}\s*$", body, re.M)]
+
+
 def _decisions(body: str) -> list:
-    out = []
+    out = _absent(body, "Decided by the developer", "Taken automatically")
     for r in _rows(_section(body, "Decided by the developer")):
         if len(r) < 3 or not _filled(r[2]) or not re.search(r"[\"“«]", r[2]):
             out.append(f"{r[0]} has no words of the developer beside it")
@@ -121,6 +132,8 @@ def _alignment(body: str, folder: Path) -> list:
             names = list(dict.fromkeys(_RULE.findall((folder / spec).read_text())))
         except OSError:
             out.append(f"Spec: {spec} is not in {folder}")
+        except UnicodeDecodeError:
+            out.append(f"Spec: {spec} is no UTF-8 text")
         else:
             if not names:
                 out.append(f"Spec: {spec} has no table of rules (R1, R2, …)")
@@ -163,7 +176,7 @@ def _lacks(kind: str, body: str, f: Path) -> list:
         return _alignment(body, f.parent)
     if kind == "map":
         from . import asfound
-        return asfound.unanswered(body)
+        return _absent(body, "What the code cannot say") + asfound.unanswered(body)
     return []
 
 
@@ -171,6 +184,13 @@ def beside(decisions_file: str, run=None) -> list:
     """What the documents in the folder of the run's decisions document still lack: "<file>: <what>"."""
     if not decisions_file:
         return []
+    main = Path(decisions_file)
+    try:
+        said = _parts(main.read_text())[0]
+    except (OSError, UnicodeDecodeError):
+        return [f"{main.name}: the decisions document cannot be read"]
+    if said != "decisions":
+        return [f"{main.name}: it is no decisions document (its front matter needs kind: decisions)"]
     out = []
     if (run or {}).get("map"):  # the project's map lives outside the folder of this work
         out += [f"{Path(run['map']).name}: {x}" for x in check(run["map"])]
@@ -178,6 +198,7 @@ def beside(decisions_file: str, run=None) -> list:
         try:
             kind = _parts(f.read_text())[0]
         except (OSError, UnicodeDecodeError):
+            out.append(f"{f.name}: cannot be read as text")
             continue
         if kind in KINDS:
             shut = {"ground": (run or {}).get("ground")}  # its stage is judged by the gate itself, not by a field

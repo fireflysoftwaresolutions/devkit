@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from . import core, ui
@@ -36,8 +37,8 @@ _COMMENT = re.compile(r"^\s*(?://|\*|/\*|#|import\b|package\b|using\b|from\b)")
 
 def _offsets(text: str) -> list:
     out, at = [0], 0
-    for ln in text.splitlines(keepends=True):
-        at += len(ln.encode())
+    for ln in text.split("\n"):  # the lines the syntax tree counts: a form feed ends none
+        at += len(ln.encode()) + 1
         out.append(at)
     return out
 
@@ -77,7 +78,7 @@ def python_faults(text: str) -> list:
                 between(left, right, old, new, f"{old} to {new}")
         elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             a = at(node.lineno, node.col_offset)
-            put(node.lineno, a, at(node.operand.lineno, node.operand.col_offset), "", "not removed")
+            put(node.lineno, a, a + len("not"), "", "not removed")  # its operand may stand in parentheses
         elif isinstance(node, ast.Constant) and type(node.value) in (int, bool):
             a, b = at(node.lineno, node.col_offset), at(node.end_lineno, node.end_col_offset)
             new = str(not node.value) if isinstance(node.value, bool) else str(node.value + 1)
@@ -116,9 +117,10 @@ def _accepted_file(top) -> Path:
     return core.STATE / "mutants" / (hashlib.sha256(core.real(str(top)).encode()).hexdigest()[:16] + ".json")
 
 
-def key(rel: str, line_text: str, said: str) -> str:
-    """A fault's name that survives edits elsewhere in the file: the file, the line as written, and the change."""
-    return hashlib.sha256(f"{rel}\0{line_text.strip()}\0{said}".encode()).hexdigest()[:8]
+def key(rel: str, line_text: str, said: str, nth: int = 0) -> str:
+    """A fault's name that survives edits elsewhere in the file: the file, the line as written, the change, and which
+    of the same faults on the same words it is (`nth`), so accepting one accepts no twin of it."""
+    return hashlib.sha256(f"{rel}\0{line_text.strip()}\0{said}\0{nth}".encode()).hexdigest()[:8]
 
 
 def _verdict(res) -> str:
@@ -147,6 +149,17 @@ def command(a, top, runners) -> int:
     if bad or not files:
         return testx._refuse(f"{bad[0]} is no source file here" if bad else "name the file to plant faults in",
                              "dev test mutants <source file> [--tests <test file>]")
+    m = re.fullmatch(r"(\d+)(?:-(\d+))?", a.lines or "1-999999999")
+    if not m:
+        return testx._refuse(f"--lines {a.lines} is no range of lines", "--lines 40-75")
+    lines = (int(m.group(1)), int(m.group(2) or m.group(1)))
+    for f in files:
+        try:
+            text = (Path(top) / f).read_text("utf-8")
+            if f.endswith(".py"):
+                ast.parse(text)
+        except (UnicodeDecodeError, SyntaxError, ValueError) as e:
+            return testx._refuse(f"{f} cannot be read: {type(e).__name__}", "fix the file first, or name another one")
     tests = [os.path.relpath(os.path.abspath(t), top) for t in a.tests or []] or \
         sorted(t for t in testx._dependents(repo, files) if repo.runnable(t))
     if not tests:
@@ -170,16 +183,18 @@ def command(a, top, runners) -> int:
             return testx._refuse("the tests do not pass before any fault is planted", "dev test run " + " ".join(tests))
         for f in files:
             whole = (Path(dest) / f).read_text()
-            faults = python_faults(whole) if f.endswith(".py") else text_faults(whole)
-            if a.lines:
-                lo, _, hi = a.lines.partition("-")
-                faults = [x for x in faults if int(lo) <= x[0] <= int(hi or lo)]
+            twins = Counter()
+            faults = []
+            for line, said, text in python_faults(whole) if f.endswith(".py") else text_faults(whole):
+                src = whole.split("\n")[line - 1]
+                same = (src.strip(), said)
+                if lines[0] <= line <= lines[1]:
+                    faults.append((line, said, text, src, key(f, src, said, twins[same])))
+                twins[same] += 1
             left += max(0, len(faults) - a.max)
-            for line, said, text in faults[:a.max]:
+            for line, said, text, src, k in faults[:a.max]:
                 (Path(dest) / f).write_text(text)
                 told = run_all()
-                src = whole.splitlines()[line - 1]
-                k = key(f, src, said)
                 if told == "caught":
                     caught += 1
                 elif told == "broken":

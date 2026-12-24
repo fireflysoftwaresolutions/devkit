@@ -40,7 +40,7 @@ class FlowScenario(Scenario):
         """Every stage before the gate ends, each closed by the tech lead with its evidence."""
         self.docs = Path(pg.SESSIONS).parent / "plans"
         self.docs.mkdir(exist_ok=True)
-        (self.docs / "decisions.md").write_text("---\nkind: decisions\n---\nNothing is open.\n")
+        (self.docs / "decisions.md").write_text("---\nkind: decisions\n---\n## Decided by the developer\n\n## Taken automatically\n")
         pg.set_decisions_doc(str(self.docs / "decisions.md"), now=self.m(0))
         for i, name in enumerate(("frame", "research", "decide", "design", "direction", "contracts", "align")):
             if name not in but:
@@ -227,7 +227,8 @@ class GateTests(FlowScenario):
         pg.assign("gate", "Architect", why="nobody else is free", now=self.m(20))
         run = self.run_()
         run["agents"]["a_gate"] = {"persona": "Seraph", "state": "done"}
-        next(s for s in run["plan"] if s["name"] == "gate").update(state="done", owner="a_gate", closed_by="a_gate")
+        next(s for s in run["plan"] if s["name"] == "gate").update(state="done", owner="a_gate", closed_by="a_gate",
+                                                                  taken=self.m(20), finished=self.m(25))
         self.assertIn("author of “design”", " ".join(flow.missing(run)))
         run["agents"]["a_gate"]["persona"] = "Keymaker"
         self.assertEqual(flow.missing(run), [])
@@ -237,6 +238,96 @@ class GateTests(FlowScenario):
         with self.assertRaisesRegex(pg.StepError, "architecture gate"):
             pg.step("api built", check="✓ 3 tests pass", which="api", force=True, now=self.m(2))
         self.assertEqual(self.step_("api")["state"], "pending")
+
+    def test_blocking_a_step_is_no_way_past_the_gate(self):
+        self.product("api=1h [backend]")
+        pg.step("waits for the supplier", which="api", kind="blocked", now=self.m(1))
+        with self.assertRaisesRegex(pg.StepError, "architecture gate"):
+            pg.begin("api", now=self.m(2))
+        with self.assertRaisesRegex(pg.StepError, "architecture gate"):
+            pg.step("api built", check="✓ 3 tests pass", which="api", force=True, now=self.m(2))
+        with self.assertRaisesRegex(pg.StepError, "architecture gate"):
+            pg.step("all done", kind="done", which="api", force=True, why="hurry", now=self.m(2))
+        self.assertNotEqual(self.step_("api")["state"], "done")
+
+    def test_the_gate_reads_the_design_as_it_ends_up(self):
+        self.product("api=1h [backend]")
+        self.close_design(but=("align", "contracts"))
+        run = self.run_()
+        seen = next(s for s in run["plan"] if s["name"] == "gate")
+        for s in run["plan"]:
+            if s["name"] in ("contracts", "align"):
+                s.update(state="done", finished=self.m(9))
+        run["agents"]["a_gate"] = {"persona": "Seraph", "state": "done"}
+        seen.update(state="done", owner="a_gate", closed_by="a_gate", taken=self.m(5), finished=self.m(12))
+        self.assertIn("before “contracts” was finished", " ".join(flow.missing(run)))
+        seen["taken"] = self.m(10)
+        self.assertEqual(flow.missing(run), [])
+
+    def test_architecture_added_and_closed_after_the_gate_is_reviewed_too(self):
+        self.product("api=1h [backend]")
+        self.close_design()
+        self.review_gate()
+        pg.add_step("split the service=20m [architecture]", now=self.m(61))
+        pg.step("split written", check="✓ in the record", which="split the service", now=self.m(70))
+        self.assertEqual(flow.waits(self.run_(), self.step_("api")), [flow.GATE])
+        pg.add_step("second look=20m after split the service [gate]", now=self.m(71))
+        self.assertIn("“second look” is pending", " ".join(flow.missing(self.run_())))
+
+    def test_the_tech_lead_cannot_confirm_a_gate(self):
+        self.product("api=1h [backend]")
+        self.close_design()
+        self.review_gate()
+        pg.reopen("align", "the queue does not fit", now=self.m(30))
+        pg.step("align written", check="✓ traced again", which="align", now=self.m(31))
+        with self.assertRaisesRegex(pg.StepError, "reopen"):
+            pg.confirm("gate", "nothing changed really", now=self.m(32))
+
+    def test_a_gate_is_a_review_whatever_kind_is_declared(self):
+        with self.assertRaisesRegex(pg.StepError, "review"):
+            self.product("second gate=10m [gate] [docs]")
+        self.assertTrue(pg.is_review_step({"name": "g", "stage": "gate", "activity": "docs"}))
+
+    def test_code_does_not_become_something_else_without_a_reason(self):
+        self.product("api=1h [backend]")
+        with self.assertRaisesRegex(pg.StepError, "--why"):
+            pg.assign("api", "Ghost", activity="docs", now=self.m(1))
+        self.assertEqual(self.step_("api")["activity"], "backend")
+
+    def test_a_tag_inside_a_name_is_part_of_the_name(self):
+        run = self.product("render [detail] page=1h [frontend]")
+        self.assertEqual(flow.waits(run, run["plan"][-1]), [flow.GATE])
+
+    def test_a_lookup_handed_to_the_scout_does_not_wait(self):
+        self.product()
+        dispatch.delegate("Which files read the fee table?", to="Sparks", now=self.m(1))
+        self.assertEqual(flow.waits(self.run_(), self.run_()["plan"][-1]), [])
+
+    def test_a_document_that_cannot_be_read_ends_the_review_unverified(self):
+        self.product("api=1h [backend]")
+        self.close_design()
+        (self.docs / "trace.md").write_bytes(b"---\nkind: alignment\n---\n- Spec: spec.md\n")
+        (self.docs / "spec.md").write_bytes(b"| R1 | caf\xe9 |\n")
+        self.review_gate()
+        self.assertEqual(self.step_("gate")["state"], "unverified")
+        self.assertIn("spec.md", self.step_("gate")["unverified_why"])
+
+    def test_the_gate_needs_the_decisions_document_to_exist(self):
+        for ruin in (lambda f: f.unlink(), lambda f: f.write_text("# Notes\n")):
+            with self.subTest():
+                pg.start("Lockers", plan=DESIGN, size="product", replace=True, why="again", now=self.m(0))
+                self.close_design()
+                ruin(self.docs / "decisions.md")
+                self.review_gate()
+                self.assertEqual(self.step_("gate")["state"], "unverified")
+
+    def test_a_finished_product_gives_its_size_to_no_later_run(self):
+        self.product()
+        run = self.run_()
+        run["state"] = "done"
+        pg._save(run)
+        after = pg.start("Fix a typo", plan=["fix=5m [docs]"], replace=True, why="next", now=self.m(1))
+        self.assertNotIn("size", after)
 
     def test_code_that_ran_before_the_run_grew_can_still_close(self):
         pg.start("Export", plan=["api=30m [feature]", "ui=30m [frontend]"], size="feature", now=self.m(0))

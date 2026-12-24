@@ -68,6 +68,37 @@ class RedRunTests(LockersRepo):
         self.assertEqual((rc, kept), (1, []))
         self.assertIn("passes already", out)
 
+    def test_a_new_function_a_new_parameter_and_a_package_deep_in_the_tree_are_missing_behavior(self):
+        (self.top / "backend" / "app" / "returns").mkdir(parents=True)
+        (self.top / "backend" / "app" / "returns" / "__init__.py").write_text("")
+        for head, body in (("from lockers import fees", "self.assertEqual(fees.early(1), 2)"),
+                           ("from lockers import fees", "self.assertEqual(fees.late(1, shop=2), 2)"),
+                           ("from returns import desk", "self.assertEqual(desk.x, 2)")):
+            rc, out, _ = self.red(head, body)
+            self.assertEqual(rc, 0, out)
+
+    def test_code_a_compiler_cannot_find_yet_is_missing_behavior_and_a_broken_build_is_not(self):
+        def verdict(text, rc=1):
+            log = self.top / "run.log"
+            log.write_text(text)
+            return bool(redrun._not_compiled({"rc": rc, "log": str(log)}))
+        for line in ("FeesTest.java:9: error: cannot find symbol", "./fees_test.go:8:9: undefined: Refund",
+                     "error CS0103: The name 'Refund' does not exist in the current context",
+                     "fees.test.ts(4,10): error TS2305: Module has no exported member 'refund'"):
+            self.assertTrue(verdict("compiling\n" + line), line)
+        self.assertFalse(verdict("FeesTest.java:9: error: ';' expected"))
+        self.assertFalse(verdict("Could not resolve dependencies for project"))
+        self.assertTrue(redrun.judge(self.top, {"status": "failed", "message": "Cannot find module '@/lib/refund' from "
+                                                                               "'a.test.ts'"})[0])
+
+    def test_an_import_that_fails_says_that_no_assertion_ran(self):
+        _, out, _ = self.red("from lockers import refunds", "self.assertTrue(True)")
+        self.assertIn("no assertion ran yet", out)
+
+    def test_a_missing_attribute_of_something_that_is_not_ours_is_refused(self):
+        rc, out, _ = self.red("import json", "self.assertEqual(json.laods('1'), 1)")
+        self.assertEqual(rc, 1, out)
+
     def test_a_typo_in_a_package_name_a_crash_and_a_syntax_error_are_refused(self):
         for head, body in (("import jsno", "self.assertEqual(jsno.x, 2)"),
                            ("", "self.assertEqual(undefined_name, 2)"),

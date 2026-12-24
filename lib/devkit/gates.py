@@ -641,8 +641,8 @@ def _execution_receipt_words(words, receipt, cwd, repo=""):
         return []
     if args.cmd == "test":
         sub = getattr(args, "test_cmd", None)
-        if sub not in (None, "run", "prove", "audit"):
-            return []
+        if sub not in (None, "run", "prove", "audit", "red", "mutants") or getattr(args, "show", False):
+            return []  # --show only lists the red runs of before
         normalized = ["dev", "test", sub or "run"]
     elif args.cmd == "ci":
         if not args.run or args.mark_passed or args.dry_run or args.evidence \
