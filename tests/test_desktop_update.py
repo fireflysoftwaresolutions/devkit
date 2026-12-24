@@ -6,6 +6,7 @@
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -107,11 +108,26 @@ class OldBundleTests(unittest.TestCase):
         (self.dist / "devkit-notes.txt").write_text("mine")
         (self.dist / "devkit-mine.mcpb").write_text("mine")  # no version devkit gives
         (self.dist / "devkit-26.10.1.mcpb").symlink_to(self.dist / "devkit-notes.txt")
-        self.assertEqual(desktop.prune_bundles(keep=3), ["devkit-26.11.9.mcpb", "devkit-26.11.10.mcpb"])
+        self.assertEqual(desktop.prune_bundles(keep=3), (["devkit-26.11.9.mcpb", "devkit-26.11.10.mcpb"], ""))
         self.assertEqual(sorted(f.name for f in self.dist.iterdir()), [
             "devkit-26.10.1.mcpb", "devkit-26.11.2.mcpb", "devkit-26.11.28.mcpb", "devkit-26.12.0.mcpb",
             "devkit-26.12.1.mcpb", "devkit-mine.mcpb", "devkit-notes.txt"])
-        self.assertEqual(desktop.prune_bundles(keep=3), [])
+        self.assertEqual(desktop.prune_bundles(keep=3), ([], ""))
+
+    # old bundles are only clutter: a folder devkit may not write leaves them, with the reason, and the install goes on
+    @unittest.skipIf(os.geteuid() == 0, "root writes in any folder")
+    def test_bundles_that_cannot_be_removed_stay_with_the_reason(self):
+        for v in ("26.11.9", "26.11.10", "26.12.0", "26.12.1"):
+            (self.dist / f"devkit-{v}.mcpb").write_text(v)
+        self.addCleanup(self.dist.chmod, 0o755)
+        for mode in (0o555, 0o000):  # not to be written, not even to be read
+            with self.subTest(oct(mode)):
+                self.dist.chmod(mode)
+                removed, why = desktop.prune_bundles(keep=3)
+                self.dist.chmod(0o755)
+                self.assertEqual(removed, [])
+                self.assertIn("Permission denied", why)
+        self.assertEqual(len(list(self.dist.iterdir())), 4)
 
 
 class ServerInstructionsTests(unittest.TestCase):
