@@ -296,6 +296,12 @@ class GateTests(FlowScenario):
         self.assertIn("read an older version: align was reopened", " ".join(flow.missing(self.run_())))
         self.assertEqual(flow.waits(self.run_(), self.step_("api")), [flow.GATE])
 
+    def test_only_the_gate_is_left_when_the_design_is_done(self):
+        self.product("api=1h [backend]")
+        self.close_design()
+        run = self.run_()
+        self.assertEqual((flow.stage(run), flow.missing(run)), ("gate", ["Gate: “gate” is pending"]))
+
     def test_a_review_that_asked_for_changes_says_so(self):
         self.product()
         self.close_design()
