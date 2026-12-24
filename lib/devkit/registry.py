@@ -799,6 +799,7 @@ def pr_fresh(slug: str, branch: str):
 
 
 SIZES_WAIT = 10.0  # seconds a size measurement waits to be stored; then it is not kept (measured again later)
+SIZE_MAX_AGE = 86400  # the scheduled jobs measure only sizes older than a day: du of every project takes minutes
 
 
 def _store_sizes(measured: dict, prune: bool):
@@ -938,7 +939,8 @@ def _main_active(main: Path, wts) -> bool:
     return False
 
 
-def build(with_prs=True, refresh_prs=False, with_sizes=False, refresh_sizes=False, pr_max_age=900) -> dict:
+def build(with_prs=True, refresh_prs=False, with_sizes=False, refresh_sizes=False, pr_max_age=900,
+          size_max_age=3600) -> dict:
     """The projects map of this Mac. The repositories are inspected at once, INSPECT_WORKERS at a time, and their
     checkouts on a second pool of as many (a repository waits for its checkouts, never the other way round), in
     their discover() order. A refresh of the pull requests or the sizes reads every git answer again (GitReads)."""
@@ -967,7 +969,7 @@ def build(with_prs=True, refresh_prs=False, with_sizes=False, refresh_sizes=Fals
     if with_sizes:
         paths = [p["path"] for p in projects] + [w["path"] for p in projects for w in p["worktrees"]
                                                  if not w.get("missing")]
-        sz = sizes(paths, refresh=refresh_sizes)
+        sz = sizes(paths, refresh=refresh_sizes, max_age=size_max_age)
     else:
         sz = _stored_sizes()
     for p in projects:

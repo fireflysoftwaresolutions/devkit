@@ -206,7 +206,7 @@ def _state(co):
 # sync), or at once when the caller is urgent (an embargo, the sync that ends a session, the scheduled one, one a
 # person runs). A change that waits is never stranded: the first wait starts one detached `dev sync --flush-at
 # <epoch>` (flush_handoff), which pushes it on time. STATE/handoff-push.json keeps {repo, last_push, deferred_since,
-# flusher, flush_at, held}, read and written under work._repo_lock.
+# flusher, flush_at, held, nested}, read and written under work._repo_lock.
 
 FLUSH_GRACE = 900     # seconds past its time that a recorded flusher still counts as at work (its push runs then)
 FLUSH_ROUNDS = 12     # rounds a flusher pushes while changes keep coming (an hour at the default interval)
@@ -244,7 +244,8 @@ def push_interval() -> int:
 def _handoff_changes(root: Path) -> tuple:
     """The handoff repository's changes not committed yet -> (paths, held): `held` lists (path, bytes) of each file
     over the size a handoff file may have (audit.PUBLISH_LIMIT, 45 MB): GitHub refuses a file over 100 MB, and
-    then every later push of every Mac."""
+    then every later push of every Mac. A folder that is a git repository of its own is in neither
+    (_nested_repositories): git could only commit a link to it."""
     from . import audit
     paths, held = [], []
     parts = core.gitout(root, "status", "--porcelain", "-z", "--untracked-files=all").split("\0")
@@ -256,6 +257,8 @@ def _handoff_changes(root: Path) -> tuple:
         code, path = entry[:2], entry[3:]
         if "R" in code or "C" in code:  # a rename or copy names its source next
             i += 1
+        if _is_repository(root / path):
+            continue
         try:
             size = os.lstat(root / path).st_size
         except OSError:  # deleted
@@ -265,6 +268,35 @@ def _handoff_changes(root: Path) -> tuple:
         else:
             paths.append(path)
     return paths, held
+
+
+def _is_repository(folder: Path) -> bool:
+    return folder.is_dir() and not folder.is_symlink() and os.path.lexists(folder / ".git")
+
+
+def _nested_repositories(root: Path) -> list:
+    """The folders of the handoff repository that are git repositories of their own (a prototype copied with its .git)
+    -> [(path, whether a commit holds a link to it)], sorted. Git commits such a folder as a link (mode 160000) with
+    none of its files, and refuses the whole `git add` for one without a commit."""
+    found = {}
+    for entry in core.gitout(root, "ls-files", "-s", "-z").split("\0"):
+        if entry.startswith("160000 "):
+            path = entry.split("\t", 1)[1]
+            if (root / path).is_dir() and any((root / path).iterdir()):  # moved out, or another Mac's: nothing here
+                found[path] = core.gitout(root, "ls-tree", "HEAD", "--", path).startswith("160000")
+    for entry in core.gitout(root, "status", "--porcelain", "-z", "--untracked-files=all").split("\0"):
+        path = entry[3:].rstrip("/")
+        if entry[:2] == "??" and _is_repository(root / path):
+            found.setdefault(path, False)
+    return sorted(found.items())
+
+
+def _nested_words(root: Path, path: str, linked: bool) -> str:
+    """What to do about a nested repository. Nothing of it is changed: its history may be the only copy."""
+    link = f", run `git -C {tilde(root)} rm --cached {shlex.quote(path)}`" if linked else ""
+    return (f"{path} is a git repository of its own, so its files are not backed up. Move the folder out of "
+            f"{tilde(root)}, or, to keep its files there, move its .git folder elsewhere{link}; then run `dev sync` "
+            "again")
 
 
 def _ahead(root: Path) -> int:
@@ -298,6 +330,11 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: s
                 f"or move it out of {tilde(root)}.")
     skip = [p for p, _ in held] + [p for p, _ in stuck]
     skip += sorted(work.writing(root) - set(skip))
+    nested = _nested_repositories(root)
+    fresh = [p for p, linked in nested if not linked]
+    skip += fresh
+    if fresh:  # a link someone staged by hand
+        core.git(root, "reset", "-q", "--", *fresh)
     if skip:
         core.git(root, "add", "-A", "--", ".", *(f":(exclude,literal){p}" for p in skip))
         if held:
@@ -318,6 +355,13 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: s
         if not quiet:
             ui.warn(f"handoff repository: {path} {why}. Move it out of {tilde(root)} or make it smaller.")
     st["held"] = {p: s for p, s in held}
+    told = st.get("nested") if isinstance(st.get("nested"), list) else []
+    for path, linked in nested:
+        if path not in told:
+            audit.record("handoff.push", path, "a git repository of its own: its files are not backed up", "blocked")
+        if not quiet:
+            ui.warn(f"handoff repository: {_nested_words(root, path, linked)}.")
+    st["nested"] = [p for p, _ in nested]
     if core.git(root, "diff", "--cached", "--quiet")[0] == 0:
         return False
     n = len(core.gitout(root, "diff", "--cached", "--name-only").splitlines())
@@ -505,7 +549,7 @@ def flush_handoff(at: float, quiet: bool = True, clock=time.time, sleep=time.sle
             if wait > 0:
                 sleep(wait)
             if (root / ".git").exists() and _waiting(root):
-                with core.Lock("sync", wait=FLUSH_SYNC_WAIT) as free:
+                with _sync_lock(FLUSH_SYNC_WAIT, "the push of earlier handoff changes") as free:
                     if free and _waiting(root):
                         result = commit_push(push=CFG["sync"].get("push", True), quiet=quiet, urgent=True,
                                              reason="flush")
@@ -530,6 +574,38 @@ def flush_handoff(at: float, quiet: bool = True, clock=time.time, sleep=time.sle
     finally:
         flush.__exit__(None, None, None)
     return result
+
+
+_SYNC_WAIT = (10, 300)  # seconds a sync waits for another one to end: run by hand or queued; a session's or scheduled
+
+
+def _by_hand(a) -> bool:
+    """A person runs this `dev sync`: not a hook, the job, or a queued one."""
+    return not (a.session or a.scheduled or getattr(a, "delay", 0))
+
+
+@contextlib.contextmanager
+def _sync_lock(wait: float, what: str):
+    """The sync's lock (core.Lock), with a record of who holds it for the next one to name (_sync_holder)."""
+    record = core.STATE / "locks" / "sync.json"
+    with core.Lock("sync", wait=wait) as ok:
+        if ok:
+            with contextlib.suppress(OSError):
+                core.replace_text(record, json.dumps({"pid": os.getpid(), "what": what, "since": int(time.time())}))
+        try:
+            yield ok
+        finally:
+            if ok:
+                with contextlib.suppress(OSError):
+                    record.unlink()
+
+
+def _sync_holder() -> str:
+    """Who holds the sync's lock, in words. A record left by a sync that was killed names nobody."""
+    held = core.read_json(core.STATE / "locks" / "sync.json", {})
+    if not isinstance(held, dict) or not _running(held.get("pid")):
+        return "another devkit process holds the sync"
+    return f"{held.get('what')} (process {held['pid']}, started {ago(held.get('since'))}) is still running"
 
 
 def _sync_handoff(a) -> str:
@@ -1932,6 +2008,16 @@ def cmd_wt(a):
 
 # --------------------------------------------------------------------------- tracking & disk
 
+def _sync_map(a) -> dict:
+    """The project map a sync builds. The scheduled one refreshes the pull requests and measures the sizes older than
+    a day (registry.SIZE_MAX_AGE): measuring every project and worktree each hour took longer than the job's time
+    limit, with the sync's lock held. An offline one reads only the caches."""
+    if a.offline:
+        return registry.build(with_prs=True, refresh_prs=False, with_sizes=False, pr_max_age=10 ** 9)
+    return registry.build(with_prs=True, refresh_prs=a.scheduled, with_sizes=a.scheduled,
+                          size_max_age=registry.SIZE_MAX_AGE)
+
+
 def cmd_sync(a):
     from . import hooks
     STATE.mkdir(parents=True, exist_ok=True)
@@ -1950,14 +2036,14 @@ def cmd_sync(a):
     if a.session:
         with registry.notes_lock(wait=60):  # reentrant: the note writes inside take it again
             hooks.record_session(a.session)
-    with core.Lock("sync", wait=300 if (a.session or a.scheduled) else 10) as ok:
+    what = "the scheduled sync" if a.scheduled else "a session's sync" if a.session else \
+        "a queued sync" if getattr(a, "delay", 0) else "a `dev sync` run by hand"
+    with _sync_lock(_SYNC_WAIT[bool(a.session or a.scheduled)], what) as ok:
         if not ok:
             if not a.quiet:
-                ui.warn("another sync is running")
-            return 0
-        reg = registry.build(with_prs=True, refresh_prs=a.scheduled, with_sizes=a.scheduled,
-                             refresh_sizes=a.scheduled) if not a.offline else \
-            registry.build(with_prs=True, refresh_prs=False, with_sizes=False, pr_max_age=10 ** 9)
+                ui.warn(f"not synced: {_sync_holder()}, so this one did nothing. When it ends, run `dev sync` again")
+            return 1 if _by_hand(a) else 0  # a hook's or a queued one leaves its work to the sync that runs
+        reg = _sync_map(a)
         try:  # the calls a killed session left open end, with the audit its SessionEnd would have made
             from . import identity
             identity.sweep_gone()
@@ -2059,10 +2145,12 @@ def cmd_sync(a):
             except Exception as e:
                 if not a.quiet:
                     ui.warn(f"continuity: {e}")
+        left = _nested_repositories(work.HANDOFF) if (work.HANDOFF / ".git").exists() else []
         if not a.quiet:
-            print(f"{ui.OK} synced {len(reg['projects'])} projects · {len(changed)} file(s) changed"
-                  + (f" · gc: {len(results)} action(s)" if results else "") + f" · {tilde(HANDOFF / 'PROJECTS.md')}")
-    return 0
+            print(f"{ui.WARN if left else ui.OK} synced {len(reg['projects'])} projects · {len(changed)} file(s) changed"
+                  + (f" · gc: {len(results)} action(s)" if results else "") + f" · {tilde(HANDOFF / 'PROJECTS.md')}"
+                  + (f" · {len(left)} folder(s) not backed up" if left else ""))
+    return 1 if left and _by_hand(a) else 0
 
 
 def _with_fresh_prs(reg: dict) -> dict:
@@ -2113,7 +2201,8 @@ def cmd_gc(a):
 
 def _gc_unattended(a):
     print(ui.section("Scanning (PR states refreshed from GitHub)"))
-    reg = registry.build(with_prs=True, refresh_prs=True, with_sizes=True)
+    # the sizes the hourly sync measured that day: measuring every project again doubled the job's time
+    reg = registry.build(with_prs=True, refresh_prs=True, with_sizes=True, size_max_age=registry.SIZE_MAX_AGE)
     pl = gc.plan(reg, with_sizes=True)
     if pl["actions"]:
         print(ui.section(f"Reclaimable: {human_kb(pl['reclaimable_kb'])}"))
