@@ -21,14 +21,13 @@ Everything is deterministic: routing scores come from the roster's words and fil
 from __future__ import annotations
 
 import fnmatch
-import json
 import os
 import re
 import time
 import unicodedata
 
 from . import coord, core, messaging, progress
-from .progress import StepError, _find_step, _lane, _log_change, _new_step, load_run, normalize, current_session
+from .progress import StepError, _find_step, _log_change, _new_step, load_run, normalize, current_session
 
 # files that say who should do the work (globs on the repo-relative path)
 FILE_HINTS = [
@@ -686,6 +685,3 @@ def assign_plan(apply: bool = False, cwd: str | None = None, now: float | None =
             progress._save(run)
     return out
 
-
-def to_json(x) -> str:
-    return json.dumps(x, ensure_ascii=False, default=str)

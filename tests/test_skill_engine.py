@@ -27,7 +27,7 @@ import _hermetic  # noqa: E402
 _hermetic.activate()
 sys.path.insert(0, str(ROOT / "lib"))
 
-from devkit import audit, core, ext, setup  # noqa: E402
+from devkit import audit, ext, setup  # noqa: E402
 
 PLATFORM = "darwin-arm64"
 ENGINE = b"\xcf\xfa\xed\xfe made-up engine for the tests\n"

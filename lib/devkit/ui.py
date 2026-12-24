@@ -35,40 +35,14 @@ BANNER = [
     "██████╔╝███████╗ ╚████╔╝ ██║  ██╗██║   ██║   ",
     "╚═════╝ ╚══════╝  ╚═══╝  ╚═╝  ╚═╝╚═╝   ╚═╝   ",
 ]
-# The firefly (Firefly Software Solutions) and its colour mask:
-#   a antenna · w wing · e eye · b body · g glow · s spark
-FIREFLY = [
-    "    ╲  ╱    ",
-    " ▗▄▖ ◉◉ ▗▄▖ ",
-    " ▝▀▘▐██▌▝▀▘ ",
-    "    ▐▓▓▌    ",
-    "     ▀▀  ✦  ",
-    "   ·   ˚    ",
-]
-FIREFLY_MASK = [
-    "    a  a    ",
-    " www ee www ",
-    " wwwbbbbwww ",
-    "    bggb    ",
-    "     gg  s  ",
-    "   s   s    ",
-]
-TRAIL = "·   ˚  ✦   ⋆  ·  ✧"
-_PAL24 = {"a": (140, 140, 165), "w": (185, 228, 255), "e": (255, 255, 255), "b": (96, 96, 124),
-          "g": (205, 255, 70), "s": (255, 214, 90),
-          # Firefly brand: amber is the light (the spark), paper and charcoal the ink, stone the quiet text
+_PAL24 = {# Firefly brand: amber is the light (the spark), paper and charcoal the ink, stone the quiet text
           "amber": (255, 179, 74), "paper": (243, 241, 235), "charcoal": (16, 17, 15), "stone": (191, 184, 171),
           # the spark on light and unknown themes: 5.0:1 on white, 4.2:1 on black (the setup wizard's amber on light)
           "amber_deep": (163, 95, 0),
           # the quiet text on light: the brand kit's light muted (#62645B), 6.0:1 on white
           "stone_deep": (98, 100, 91)}
-_PAL256 = {"a": 245, "w": 153, "e": 231, "b": 240, "g": 154, "s": 221,
-           # the spark on light and unknown themes: (175, 95, 0), 4.71:1 on white, 4.46:1 on black (the wizard's marks)
+_PAL256 = {# the spark on light and unknown themes: (175, 95, 0), 4.71:1 on white, 4.46:1 on black (the wizard's marks)
            "amber_deep": 130}
-# firefly lime -> cyan -> violet
-_STOPS = [(190, 255, 60), (0, 214, 255), (170, 90, 255)]
-_LINE256 = [154, 49, 45, 39, 63, 99]
-_SHADOW = set("╗╔╝╚║═")
 FRAME_INNER = 68
 TAGLINE = "Every repo in its place. Every agent on the same page."
 TIPS = [
@@ -90,27 +64,12 @@ def width() -> int:
     return shutil.get_terminal_size((100, 24)).columns
 
 
-def _grad(t: float, k: float = 1.0):
-    t = min(1.0, max(0.0, t))
-    seg = 0 if t < 0.5 else 1
-    u = t * 2 - seg
-    a, b = _STOPS[seg], _STOPS[seg + 1]
-    return tuple(int((a[i] + (b[i] - a[i]) * u) * k) for i in range(3))
-
-
 def _fg(rgb, text, bold_=False):
     return f"\x1b[{'1;' if bold_ else ''}38;2;{rgb[0]};{rgb[1]};{rgb[2]}m{text}\x1b[0m"
 
 
 def _fg256(n, text, bold_=False):
     return f"\x1b[{'1;' if bold_ else ''}38;5;{n}m{text}\x1b[0m"
-
-
-def _gradient(line: str, t0: float = 0.0, t1: float = 1.0) -> str:
-    if not TRUECOLOR:
-        return line
-    n = len(line)
-    return "".join(_fg(_grad(t0 + (t1 - t0) * (i / max(1, n - 1))), ch) for i, ch in enumerate(line))
 
 
 def logo_inline() -> str:

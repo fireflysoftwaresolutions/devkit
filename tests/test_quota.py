@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Claude's usage windows, recorded by devkit's status line (hooks.statusline → providers.claude_quota)."""
 import io
-import json
 import os
 import sys
 import tempfile

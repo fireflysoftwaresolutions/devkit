@@ -32,7 +32,7 @@ import _hermetic  # noqa: E402
 
 _hermetic.activate()  # a probe that imports this module by path gets the suite's temporary home too
 
-from devkit import audit, backup, branches, canary, cli, core, crew, delivery, gitx, notes, pipelines, progress, registry, work  # noqa: E402,E501
+from devkit import audit, backup, branches, canary, cli, core, crew, delivery, gitx, notes, progress, registry, work  # noqa: E402,E501
 
 GITHUB_URL = "https://github.com/acme/widget.git"
 PID = "acme/widget"

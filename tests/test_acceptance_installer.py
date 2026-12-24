@@ -13,7 +13,6 @@ the release's own stand-ins, so nothing reaches Homebrew, the network, launchd, 
 The other tests run this branch's `dev install` pieces in a sandbox HOME: turning Codex off, and a Mac on the 26.11.8
 layout moving to this release. Each test names the scenario or the acceptance criterion (INSTALL-AC-n) it proves.
 """
-import contextlib
 import fcntl
 import io
 import json

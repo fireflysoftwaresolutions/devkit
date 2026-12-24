@@ -3149,11 +3149,6 @@ def _foreign_context(run: str, env: dict):
     return None
 
 
-def _step_skip(run: str, shell: str, cond: str, wd, root, env=None):
-    """-> (reason or None, blocking). Blocking: a real check that could not run here. `env`: the step's variables."""
-    return _step_plan(run, shell, cond, wd, root, env)[:2]
-
-
 def _step_plan(run: str, shell: str, cond: str, wd, root, env=None, outputs_read=False):
     """-> (reason or None, blocking, the script to run here, the runner's setup commands left out of it). A step
     that installs its tools and runs a check (`brew install gitleaks && gitleaks detect`) runs the check without the
@@ -6525,19 +6520,6 @@ def cmd_gh(a) -> int:
 # --------------------------------------------------------------------------- registration
 
 COMMAND_NAMES = ("branch", "commit", "rebase", "push", "pr", "run", "release", "issue", "git", "gh")
-HELP = ("Git and GitHub", [
-    ("branch new|rename|ls|clean", "Branches from an up-to-date origin/<default>, named by the standard"),
-    ("branch prune [--apply]", "Every branch with its state; --apply deletes the merged ones, remote and local"),
-    ("branch embargo <branch> --why …", "Keep a branch off the remote; dev backup and dev sync never push it"),
-    ("commit -m \"type(scope): …\"", "Conventional Commit (-a, paths, --amend); --wip/--unwip instead of a stash"),
-    ("rebase [--continue|--abort]", "Fetch and rebase on origin/<default>, with a conflict report"),
-    ("push [--force-with-lease]", "One push: local-CI evidence, embargoes, no default branch, URL of the PR"),
-    ("pr create|view|ls|checks|merge", "PRs from the template; checks --watch with failing logs; gated merge"),
-    ("run ls|view --failed|rerun", "CI runs, failing logs trimmed; rerun only with --flaky \"reason\""),
-    ("release [V | --version V]", "Tag and publish from a verified default branch (CalVer by default)"),
-    ("issue ls|view|create", "Issues, compact"),
-    ("git … · gh …", "Escape hatches with the same policy checks"),
-])
 
 
 def _lang_arg(p):

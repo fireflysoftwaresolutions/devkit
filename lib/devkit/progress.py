@@ -3290,11 +3290,6 @@ def _tell_rewrites(run: dict, step: str, rewrites: list, now: float, checkout: s
 #     absolute or ~ glob names a folder anywhere (a scratch folder, the project's plans) and holds absolute paths;
 #   - on a volume that ignores case (macOS's default), `Readme.md` and `README.md` are one file to both checks.
 
-def _glob_segments(glob: str) -> list:
-    """A scope glob as its segments, ending with the "**" that holds what lies under a folder it matches."""
-    return coord.segments(glob)
-
-
 _FOLDS = {}
 
 

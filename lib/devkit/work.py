@@ -36,7 +36,6 @@ PRESENCE = HANDOFF / "presence"
 PLANS = HANDOFF / "plans"
 TYPES = ("task", "feature", "bug", "spike")
 STATUSES = ("todo", "doing", "blocked", "done", "cancelled")
-BUCKETS = ("now", "next", "later")
 PRIORITIES = ("high", "normal", "low")
 NEEDS_WHY = {"edit", "cancel", "priority", "move", "reopen", "scope", "block", "link"}
 OPEN_ONLY = {"move", "block", "cancel"}  # what changes an open item's place or state; a closed one is reopened first
