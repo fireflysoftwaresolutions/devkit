@@ -60,16 +60,22 @@ class DeadRepo(unittest.TestCase):
         return sorted(k for k, x in self.found(*args)[1].items() if x["sure"] == "sure")
 
 
+    def told(self, files, *args):
+        """Everything said once these files are written, sure or not, but for unused files, as sorted (kind, name)."""
+        self.write(files)
+        return sorted(k for k in self.found(*args)[1] if k[0] != "unused-file")
+
+
 class PythonTests(DeadRepo):
     def test_a_new_function_nothing_uses_fails_and_a_used_one_does_not(self):
-        self.write({"lockers/fees.py": FEES + "\n\ndef early(days):\n    return early(days - 1)\n",
+        self.write({"lockers/fees.py": FEES + "\n\ndef _early(days):\n    return _early(days - 1)\n",
                     "lockers/size.py": "def small(x):\n    return x < 3\n", "run.py": APP + "from lockers import size\n"
                     "size.small(1)\n"})
         rc, got = self.found()
-        self.assertEqual((rc, list(got)), (1, [("unused-function", "early")]))
-        x = got[("unused-function", "early")]
+        self.assertEqual((rc, list(got)), (1, [("unused-function", "_early")]))
+        x = got[("unused-function", "_early")]
         self.assertEqual((x["file"], x["line"], x["sure"]), ("lockers/fees.py", 5, "sure"))
-        self.assertIn("early", x["check"])
+        self.assertIn("_early", x["check"])
 
     def test_nothing_is_said_of_dead_code_that_was_there_before(self):
         self.write({"lockers/old.py": "def _gone():\n    return 1\n"})
@@ -80,56 +86,58 @@ class PythonTests(DeadRepo):
         self.assertIn(("unused-function", "_gone"), self.found("--all")[1])
 
     def test_a_change_that_takes_the_last_use_away_owns_what_it_leaves(self):
-        self.write({"run.py": "print(3)\n"})
+        self.write({"lockers/fees.py": FEES + "\n\ndef _tax(x):\n    return x\n\n\nprint(_tax(1))\n"})
+        self.commit()
+        self.write({"lockers/fees.py": FEES + "\n\ndef _tax(x):\n    return x\n", "run.py": "print(3)\n"})
         rc, got = self.found()
-        self.assertEqual((rc, list(got)), (1, [("unused-function", "late")]))
+        self.assertEqual((rc, {n: x["sure"] for (_, n), x in got.items()}), (1, {"_tax": "sure", "late": "likely"}))
 
     def test_a_name_in_a_string_a_template_or_a_configuration_file_is_used(self):
         names = ("by_getattr", "by_config", "by_template", "by_entry")
         code = "".join(f"\n\ndef {n}():\n    return 1\n" for n in (*names, "by_nobody"))
-        self.assertEqual(self.sure({
+        self.assertEqual(self.told({
             "lockers/fees.py": FEES + code, "run.py": APP + "getattr(fees, 'by_getattr')()\n",
             "jobs.yml": "job: lockers.fees:by_config\n", "page.html": "<p>{{ by_template }}</p>\n",
             "app.toml": "[scripts]\nfees = 'lockers.fees:by_entry'\n"}), [("unused-function", "by_nobody")])
 
     def test_what_a_decorator_registers_is_used_and_a_plain_wrapper_is_not_a_registration(self):
-        self.assertEqual(self.sure({"lockers/fees.py": FEES + "import functools\nfrom web import app\n\n\n"
+        self.assertEqual(self.told({"lockers/fees.py": FEES + "import functools\nfrom web import app\n\n\n"
                                     "@app.route('/fees')\ndef page():\n    return 1\n\n\n"
                                     "@functools.lru_cache()\ndef cached():\n    return 1\n"}),
                          [("unused-function", "cached")])
 
     def test_a_name_built_at_run_time_is_never_sure(self):
-        self.write({"lockers/fees.py": FEES + "\n\ndef on_open(x):\n    return x\n\n\ndef off_open(x):\n    return x\n",
-                    "run.py": APP + "kind = 'open'\nprint(fees.table[f'on_{kind}'])\n"})
+        self.write({"lockers/fees.py": FEES + "\n\ndef _on_open(x):\n    return x\n\n\ndef _off_open(x):\n    return x\n",
+                    "run.py": APP + "kind = 'open'\nprint(fees.table[f'_on_{kind}'])\n"})
         got = self.found()[1]
-        self.assertEqual({n: x["sure"] for (_, n), x in got.items()}, {"on_open": "likely", "off_open": "sure"})
-        self.assertIn("run.py:5", got[("unused-function", "on_open")]["why"])
+        self.assertEqual({n: x["sure"] for (_, n), x in got.items()}, {"_on_open": "likely", "_off_open": "sure"})
+        self.assertIn("run.py:5", got[("unused-function", "_on_open")]["why"])
 
     def test_a_comment_or_a_document_that_names_it_makes_it_likely(self):
-        self.write({"lockers/fees.py": FEES + "\n\ndef early(x):\n    return x\n", "guide.md": "Call `early` first.\n"})
+        self.write({"lockers/fees.py": FEES + "\n\ndef _early(x):\n    return x\n", "guide.md": "Call `_early` first.\n"})
         rc, got = self.found()
-        self.assertEqual((rc, got[("unused-function", "early")]["sure"]), (0, "likely"))
-        self.assertIn("guide.md", got[("unused-function", "early")]["why"])
+        self.assertEqual((rc, got[("unused-function", "_early")]["sure"]), (0, "likely"))
+        self.assertIn("guide.md", got[("unused-function", "_early")]["why"])
 
-    def test_a_public_name_of_a_library_is_likely_and_a_private_one_is_sure(self):
-        self.write({"pyproject.toml": "[build-system]\nrequires = []\n",
-                    "lockers/fees.py": FEES + "\n\ndef early(x):\n    return x\n\n\ndef _late(x):\n    return x\n"})
-        self.assertEqual({n: x["sure"] for (_, n), x in self.found()[1].items()}, {"early": "likely", "_late": "sure"})
+    def test_a_public_name_is_likely_and_a_private_one_is_sure(self):
+        self.write({"lockers/fees.py": FEES + "\n\ndef soon(x):\n    return x\n\n\ndef _late(x):\n    return x\n"})
+        self.assertEqual({n: x["sure"] for (_, n), x in self.found()[1].items()}, {"soon": "likely", "_late": "sure"})
 
     def test_code_only_tests_use_is_told_and_fails_nothing(self):
-        self.write({"lockers/fees.py": FEES + "\n\ndef early(x):\n    return x\n",
-                    "tests/test_fees.py": "from lockers import fees\n\n\ndef test_early():\n    assert fees.early(1) == 1\n"})
+        self.write({"lockers/fees.py": FEES + "\n\ndef _early(x):\n    return x\n",
+                    "tests/test_fees.py": "from lockers import fees\n\n\ndef test_early():\n    assert fees._early(1) == 1\n"})
         rc, got = self.found()
-        self.assertEqual((rc, {k: x["sure"] for k, x in got.items()}), (0, {("test-only", "early"): "likely"}))
+        self.assertEqual((rc, {k: x["sure"] for k, x in got.items()}), (0, {("test-only", "_early"): "likely"}))
 
-    def test_a_same_name_in_another_file_does_not_keep_a_private_function(self):
-        self.assertEqual(self.sure({"lockers/a.py": "def _fmt(x):\n    return x\n",
-                                    "lockers/b.py": "def _fmt(x):\n    return x\n\n\nprint(_fmt(1))\n",
-                                    "run.py": APP + "import lockers.a, lockers.b\nprint(lockers.a.__name__, lockers.b.__name__)\n"}),
-                         [("unused-function", "_fmt")])
+    def test_a_private_name_another_file_writes_too_is_likely(self):
+        self.write({"lockers/a.py": "def _fmt(x):\n    return x\n\n\ndef _cut(x):\n    return x\n",
+                    "lockers/b.py": "def _fmt(x):\n    return x\n\n\nprint(_fmt(1))\n"})
+        got = self.found()[1]
+        self.assertEqual({n: got[("unused-function", n)]["sure"] for n in ("_fmt", "_cut")}, {"_fmt": "likely", "_cut": "sure"})
+        self.assertIn("lockers/b.py", got[("unused-function", "_fmt")]["why"])
 
     def test_classes_methods_constants_and_inner_functions(self):
-        self.assertEqual(self.sure({"lockers/fees.py": FEES + """
+        self.assertEqual(self.told({"lockers/fees.py": FEES + """
 import json
 
 LIMIT = 3
@@ -163,12 +171,13 @@ class Page(json.JSONEncoder):
     def _hook(self):
         return 1
 """, "run.py": APP + "print(fees.Bill().total())\n"}),
-                         [("unused-class", "Plain"), ("unused-constant", "LIMIT"), ("unused-function", "Bill._sum.drop"),
-                          ("unused-method", "Bill._tax")])
+                         [("unused-class", "Page"), ("unused-class", "Plain"), ("unused-constant", "LIMIT"), ("unused-function", "Bill._sum.drop"),
+                          ("unused-method", "Bill._tax"),
+                          ("unused-method", "Page._hook"), ("unused-method", "Page.default")])
 
     def test_inner_functions_handed_on_all_at_once_are_used(self):
         body = "    def door(a):\n        return a\n    return "
-        self.assertEqual(self.sure({"run.py": APP + f"\n\ndef kept():\n{body}dict(**locals())\n\n\ndef lost():\n{body}1\n"
+        self.assertEqual(self.told({"run.py": APP + f"\n\ndef kept():\n{body}dict(**locals())\n\n\ndef lost():\n{body}1\n"
                                                     "kept(), lost()\n"}), [("unused-function", "lost.door")])
 
     def test_a_framework_file_and_a_file_a_configuration_loads_keep_their_names(self):
@@ -246,13 +255,13 @@ def forever():
 
 class OtherLanguageTests(DeadRepo):
     def test_javascript_and_typescript(self):
-        self.assertEqual(self.sure({
+        self.assertEqual(self.told({
             "package.json": '{"name": "lockers", "private": true}',
             "web/fees.ts": """import { rate, size as wide } from "./rates";
 import type { Locker } from "./rates";
 import * as all from "./rates";
 export function late(days: number): number { return days * rate; }
-export function early(days: number): number { return days; }
+export function _early(days: number): number { return days; }
 export const doors = (): Locker[] => [];
 function helper() { return 1; }
 function used() { return `${inside()}`; }
@@ -267,20 +276,14 @@ export { helper2 };
 function helper2() { return new Box(); }
 """, "web/rates.ts": "export const rate = 2;\nexport const size = 3;\nexport interface Locker { id: string }\n",
             "web/main.ts": 'import { late, doors } from "./fees";\nlate(1); doors();\n'}),
-            [("unused-constant", "LIMIT"), ("unused-export", "early"), ("unused-export", "helper2"),
+            [("unused-constant", "LIMIT"), ("unused-export", "_early"), ("unused-export", "helper2"),
              ("unused-function", "helper"), ("unused-import", "all"), ("unused-import", "wide"), ("unused-method", "shut")])
 
-    def test_routes_barrels_and_published_packages_keep_their_exports(self):
+    def test_nothing_is_said_of_what_a_router_finds_by_its_folder(self):
         code = "export function GET() { return 1; }\n"
-        self.assertEqual(self.sure({"package.json": '{"name": "lockers", "private": true, "dependencies": {"next": "16"}}',
-                                    "app/fees/page.ts": code.replace("GET", "metadata"), "app/fees/route.ts": code,
-                                    "web/fees.ts": "export const rate = 1;\n",
-                                    "web/index.ts": 'export * from "./fees";\n',
-                                    "kit/package.json": '{"name": "kit", "main": "a.js"}',
-                                    "kit/a.js": "export function open() { return 1; }\n"}), [])
-        self.assertEqual(self.sure({"package.json": '{"name": "lockers", "private": true}',
-                                    "app/fees/page.ts": code.replace("GET", "metadata")}), [("unused-export", "GET"),
-                                                                                              ("unused-export", "metadata")])
+        self.assertEqual(self.told({"package.json": '{"name": "lockers", "private": true, "dependencies": {"next": "16"}}',
+                                    "app/fees/route.ts": code}), [])
+        self.assertEqual(self.told({"package.json": '{"name": "lockers", "private": true}'}), [("unused-export", "GET")])
 
     def test_code_after_a_return_in_javascript(self):
         self.write({"web.js": """export default function a(x) {
@@ -306,10 +309,10 @@ function b(x) {
 }
 b(2);
 """})
-        self.assertEqual([x["line"] for x in self.found()[1].values() if x["sure"] == "sure"], [11, 15, 18, 20])
+        self.assertEqual([x["line"] for x in self.found()[1].values() if x["sure"] == "sure"], [11, 15, 20])
 
     def test_java_kotlin_php_go_and_csharp(self):
-        self.assertEqual(self.sure({
+        self.assertEqual(self.told({
             "src/Fees.java": """package a;
 import java.util.List;
 import java.util.Map;
@@ -360,7 +363,7 @@ func Late(d door) int { return kept4(int(d.w) + int(wide)) }
   [OnOpen]
   private void Heard5() { }
 }
-"""}), [("unused-constant", "LIMIT"), ("unused-function", "gone2"), ("unused-function", "gone4"), ("unused-function", "gone6"),
+"""}), [("unused-class", "Page"), ("unused-constant", "LIMIT"), ("unused-function", "Late"), ("unused-function", "gone2"), ("unused-function", "gone4"), ("unused-function", "gone6"),
         ("unused-import", "Box"),
         ("unused-import", "Gone"), ("unused-import", "Map"), ("unused-method", "Gone5"), ("unused-method", "Kept5"),
         ("unused-method", "gone"), ("unused-method", "gone3")])
@@ -377,61 +380,91 @@ func Late(d door) int { return kept4(int(d.w) + int(wide)) }
                                     "@jakarta.annotation.Generated(value = \"tool\")\nclass Api {\n}\n"}), [])
 
 
-class ReachedOutOfSightTests(DeadRepo):
-    """Code something reaches without writing its name: only likely, beside a twin that stays sure."""
+class SureTests(DeadRepo):
+    """docs/dead-code.md, "When a finding is sure": each entry of the list, per language, and nothing else."""
+
+    def test_code_after_the_end_of_its_block_is_sure_in_every_language(self):
+        braces = "{ if (x) { return 1; } return 2; gone(); }"
+        self.assertEqual(self.sure({
+            "a.py": "def late(x):\n    for y in x:\n        break\n        gone(1)\n    raise ValueError(x)\n    gone(2)\n",
+            "a.js": f"export default function late(x) {braces}\n", "A.java": f"class A {{ int late(int x) {braces} }}\n",
+            "A.cs": f"class A {{ int Late(int x) {braces} }}\n", "a.php": f"<?php\nfunction late($x) {braces}\n",
+            "a.kt": "fun late(x: Int): Int {\n    return 2\n    gone()\n}\n", "a.go": "package a\n\nfunc Late() int {\n\treturn 2\n\tgone()\n}\n"}),
+            sorted([("unreachable", "gone(1)"), ("unreachable", "gone(2)"), ("unreachable", "gone()"),
+                    ("unreachable", braces and f"export default function late(x) {braces}"[:80]),
+                    ("unreachable", f"class A {{ int late(int x) {braces} }}"[:80]), ("unreachable", f"class A {{ int Late(int x) {braces} }}"[:80]),
+                    ("unreachable", f"function late($x) {braces}"[:80])]))
+
+    def test_a_private_name_on_no_other_line_is_sure_in_every_language(self):
+        self.assertEqual(self.sure({
+            "a.py": "_RATE = 2\n\n\ndef _gone1():\n    return 1\n\n\nclass _Gone2:\n    pass\n\n\nclass Kept:\n    def _gone3(self):\n        return 1\n",
+            "a.ts": "import b from './b';\nfunction gone4() { return b; }\nconst GONE5 = 1;\ntype Gone6 = string;\nexport default class A {\n"
+                    "  private gone7() { return 1; }\n}\n",
+            "A.java": "class A {\n    private int gone8() { return 1; }\n    private static final int GONE9 = 1;\n}\n",
+            "B.cs": "class B {\n    private int Gone10() { return 1; }\n}\n", "c.kt": "private fun gone11(x: Int) = x\n",
+            "d.php": "<?php\nclass D\n{\n    private function gone12() { return 1; }\n}\n", "e.go": "package e\n\nfunc gone13() int {\n\treturn 1\n}\n"}),
+            sorted([("unused-class", "_Gone2"), ("unused-constant", "GONE5"), ("unused-constant", "GONE9"), ("unused-constant", "_RATE"),
+                    ("unused-type", "Gone6"), ("unused-method", "Kept._gone3"), ("unused-method", "gone7"), ("unused-method", "gone8"),
+                    ("unused-method", "Gone10"), ("unused-method", "gone12"),
+                    *[("unused-function", x) for x in ("_gone1", "gone4", "gone11", "gone13")]]))
+
+    def test_an_unused_import_is_sure_only_from_pythons_library_or_as_a_type(self):
+        self.assertEqual(self.sure({"a.py": "import os\nfrom typing import List\nimport requests\nimport xml.dom\nimport readline\n",
+                                    "a.ts": "import type { Door } from './b';\nimport { Fee } from './b';\nimport { type Size } from './b';\nrun();\n",
+                                    "A.java": "import a.b.Gone;\nclass A { }\n", "a.php": "<?php\nuse A\\Gone;\nrun();\n"}),
+                         [("unused-import", "Door"), ("unused-import", "List"), ("unused-import", "os")])
+        self.assertEqual(self.sure({"os.py": "print('ours')\n"}), [("unused-import", "Door"), ("unused-import", "List")])
 
     def level(self, files, *args):
         self.write(files)
         return {n: x["sure"] for (_, n), x in self.found(*args)[1].items()}
 
-    def test_the_exports_of_a_module_handed_on_whole_are_likely_in_typescript(self):
-        one = "export const tallDoor = 1;\n"
-        for use in ("drizzle(1, { schema });", "for (const k in schema) run(schema[k]);", "run(...Object.values(schema));"):
-            with self.subTest(use=use):
-                self.assertEqual(self.level({"package.json": '{"name": "a", "private": true}', "web/schema.ts": one,
-                                             "web/db.ts": f"import * as schema from './schema';\n{use}\n"}),
-                                 {"tallDoor": "likely"})
-        for line in ("const s = require('./schema');\nmodule.exports = { ...s };", "module.exports = require('./schema');",
-                     "import('./schema.js').then(m => run(m));", "export * as schema from './schema';"):
-            with self.subTest(line=line):
-                self.assertEqual(self.level({"web/db.ts": line + "\n"}).get("tallDoor"), "likely")
-        self.assertEqual(self.level({"web/db.ts": "import * as schema from './schema';\nrun(schema.doors);\n"}),
-                         {"tallDoor": "sure"})
-
-    def test_the_index_of_a_folder_handed_on_whole_is_likely(self):
-        self.assertEqual(self.level({"package.json": '{"name": "a", "private": true}', "web/rules/index.ts":
-                                     "export const tallDoor = 1;\n", "web/db.ts": "import * as all from './rules';\nrun(all);\n"}),
-                         {"tallDoor": "likely"})
-
-    def test_the_names_of_a_module_handed_on_whole_are_likely_in_python(self):
-        rules = {"lockers/rules.py": "def by_size(x):\n    return x\n"}
-        for use in ("from lockers import rules\ngetattr(rules, input())(1)\n",
-                    "import inspect\nfrom lockers import rules as r\nprint(inspect.getmembers(r))\n",
-                    "import lockers.rules\nprint(vars(lockers.rules))\n",
-                    "import importlib\nm = importlib.import_module('lockers.rules')\nprint(m)\n",
-                    "import importlib\nm = importlib.import_module(f'lockers.{input()}')\nprint(m)\n"):
-            with self.subTest(use=use):
-                self.assertEqual(self.level({**rules, "run.py": APP + use}).get("by_size"), "likely")
-        self.assertEqual(self.level({**rules, "run.py": APP + "from unittest import mock\nfrom lockers import rules\n"
-                                     "print(rules.other, mock.patch.object(rules, 'other'))\n"})["by_size"], "sure")
-
-    def test_a_private_method_called_by_a_computed_name_is_likely(self):
-        body = "    def _open(self):\n        return 1\n"
-        code = "class Door:\n    def act(self, action):\n        return {}\n\n" + body
-        run = {"run.py": APP + "from lockers import door\ndoor.Door().act('open')\n"}
-        for call in ("getattr(self, f'_{action}')()", "getattr(self, '_' + action)()", "getattr(self, action)()",
-                     "methodcaller(f'_{action}')(self)"):
-            with self.subTest(call=call):
-                self.assertEqual(self.level({**run, "lockers/door.py": code.format(call)}), {"Door._open": "likely"})
-        plain = "class Door:\n" + body
-        self.assertEqual(self.level({"lockers/door.py": plain, "run.py": APP + "from lockers import door\n"
-                                     "getattr(door.Door(), f'_{input()}')()\n"}), {"Door._open": "likely"})
-        self.assertEqual(self.level({"lockers/door.py": plain, "run.py": APP + "from lockers import door\n"
-                                     "print(door.Door())  # not getattr(door, f'_{x}')\n"}), {"Door._open": "sure"})
-        self.assertEqual(self.level({**run, "lockers/door.py": code.format("getattr(self, 'size')")}), {"Door._open": "sure"})
-        self.assertEqual(self.level({"lockers/door.py": "", "run.py": APP, "web/box.ts": "export default class Box {\n"
-                                     "  act(a: string) { return this[a](); }\n  private open() { return 1; }\n}\n"}),
-                         {"open": "likely", "box.ts": "likely"})
+    def test_live_code_that_only_a_framework_or_reflection_reaches_is_never_sure(self):
+        door = "class Door:\n    def run(self, n):\n        return {}\n\n    def _opened(self):\n        return 1\n\n\nprint(Door().run(1))\n"
+        java = "public class A {\n    private static final int MAX_DAYS = 3;\n    private void opened() { }\n    void all(Object o) { }\n}\n"
+        php = "<?php\nclass A\n{\n    private const LATE = 1;\n    private function opened() { return 1; }\n    public function of($x) { return %s; }\n}\n"
+        cases = {
+            "Django settings": {"run.py": "import os\nos.environ.setdefault('DJANGO_SETTINGS_MODULE', 'shop.production')\n",
+                                "shop/production.py": "SECURE_SSL_REDIRECT = True\n"},
+            "Flask settings": {"run.py": "app.config.from_object('shop.defaults')\n", "shop/defaults.py": "JSON_SORT_KEYS = False\n"},
+            "a Python accessor": {"m.py": "import rioxarray\nfrom . import signals\nfrom shop import bus\n"},
+            "a custom element": {"web/main.js": "import { LockerButton } from './button.js';\nimport tag from 'tag';\nrun();\n"},
+            "a decorator that uses dir": {"bus.py": "def listen(c):\n    return [getattr(c, n) for n in dir(c)]\n",
+                                          "m.py": "from bus import listen\n\n\n@listen\nclass Door:\n    def _opened(self):\n        return 1\n"},
+            "a decorator from outside": {"m.py": "from bus import listen\n\n\n@listen\nclass Door:\n    def _opened(self):\n        return 1\n"},
+            **{f"Python {x}": {"m.py": door.format(x)} for x in (
+                "type(self).__dict__", "getattr(self, n)", "getattr(self, f'_{n}')", "getattr(self, '_' + n)", "vars(self)",
+                "methodcaller('_' + n)(self)", "inspect.getmembers(self)")},
+            "getattr on a module": {"run.py": "import sys\nfrom shop import rules\ngetattr(rules, sys.argv[1])()\n",
+                                    "shop/rules.py": "def no_debt():\n    return 1\n\n\ndef _none():\n    return 1\n"},
+            "a namespace import": {"web/db.ts": "import * as schema from './schema';\nrun({ schema });\n",
+                                   "web/schema.ts": "export const parcels = { id: 1 };\n"},
+            "getOwnPropertyNames": {"web/door.ts": "export default class Door {\n  run() { return Object.getOwnPropertyNames(Door.prototype); }\n"
+                                                   "  private opened() { return 1; }\n}\n"},
+            "this[name]": {"web/door.ts": "export default class Door {\n  run(n: string) { return this[n](); }\n  private opened() { return 1; }\n}\n"},
+            "['opened'] elsewhere": {"web/run.ts": "import Door from './door';\nnew Door()['opened']();\n",
+                                     "web/door.ts": "export default class Door {\n  private opened() { return 1; }\n}\n"},
+            "k6 options": {"load/pickup.js": "export const options = { vus: 5 };\nexport default function () { }\nexport function handleSummary(d) { return d; }\n"},
+            "a Medusa route": {"src/api/store/route.ts": "export const GET = async () => { };\n"},
+            "a global script": {"web/sheet.js": "function onOpen() { return 1; }\n"},
+            "getDeclaredMethods elsewhere": {"R.java": "class R {\n  void go(Object o) { o.getClass().getDeclaredMethods(); }\n}\n", "A.java": java},
+            "getDeclaredFields": {"A.java": java.replace("(Object o) {", "(Object o) { A.class.getDeclaredFields();")},
+            "serialPersistentFields": {"A.java": "public class A {\n    private static final ObjectStreamField[] serialPersistentFields = {};\n}\n"},
+            "a Java base class": {"A.java": java.replace("class A", "class A extends Job")},
+            "an annotated Java class": {"A.java": "@Entity\n" + java},
+            "BindingFlags": {"R.cs": "class R { object F(Type t) { return t.GetMethods(BindingFlags.NonPublic); } }\n",
+                             "A.cs": "public class A {\n  private int Opened() { return 1; }\n}\n"},
+            "::class in Kotlin": {"A.kt": "class A {\n  private fun opened(x: Int) = x\n}\nval all = A::class.members\n"},
+            **{f"PHP {x}": {"A.php": php % x} for x in ("constant('self::' . $x)", "(new \\ReflectionClass(self::class))->getConstants()",
+                                                       "$this->$x()", "\\Closure::fromCallable([$this, $x])")},
+            "a Go plugin": {"go.mod": "module a\n", "p.go": "package main\n\nvar HandlerRegisterer = 1\n\nfunc New() int { return 1 }\n\nfunc main() {}\n"},
+            "go:linkname": {"go.mod": "module a\n", "p.go": "package a\n\n//go:linkname now runtime.nanotime\nfunc now() int64 { return 1 }\n"}}
+        for name, files in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.sure(files), [])
+            for f in files:
+                (self.top / f).unlink()
+            core.git(self.top, "checkout", "-q", "--", "run.py")
 
     def test_an_annotation_over_several_lines_registers_the_method_under_it(self):
         java = """class Fees {
@@ -447,10 +480,6 @@ class ReachedOutOfSightTests(DeadRepo):
 """
         self.assertEqual({n: v for n, v in self.level({"src/Fees.java": java}).items() if n != "Fees"}, {"gone": "sure"})
 
-    def test_an_unused_import_of_a_module_of_the_project_is_likely(self):
-        self.assertEqual(self.level({"lockers/signals.py": "print('registers')\n", "lockers/fees.py":
-                                     "import os\nfrom . import signals\n" + FEES}), {"signals": "likely", "os": "sure"})
-
     def test_an_acceptance_ends_when_only_the_indentation_of_python_changes(self):
         body = "def _late(x):\n    if x:\n        x = 1\n    x = 2\n"
         self.write({"lockers/fees.py": FEES + body})
@@ -460,7 +489,7 @@ class ReachedOutOfSightTests(DeadRepo):
         self.assertEqual(self.found()[0], 1)
 
     def test_the_gates_leave_out_a_very_large_file_and_say_so(self):
-        big = "export default 1;\nfunction lone() { return 1; }\n" + "const a = { b: [1, 2, 3], c: 'text' };\n" * 15000
+        big = "export default 1;\nfunction _lone() { return 1; }\n" + "const a = { b: [1, 2, 3], c: 'text' };\n" * 15000
         self.write({"web/big.js": big, "lockers/fees.py": FEES + "\n\ndef _late(x):\n    return x\n"})
         files = [str(self.top / f) for f in ("web/big.js", "lockers/fees.py")]
         notes = []
@@ -498,18 +527,18 @@ class CopyTests(DeadRepo):
 
 
 class AcceptTests(DeadRepo):
-    LONE = "\n\ndef early(days):\n    return days\n"
+    LONE = "\n\ndef _early(days):\n    return days\n"
 
     def setUp(self):
         super().setUp()
         self.write({"lockers/fees.py": FEES + self.LONE})
-        self.id = self.found()[1][("unused-function", "early")]["id"]
+        self.id = self.found()[1][("unused-function", "_early")]["id"]
 
     def test_two_runs_agree_and_an_edit_elsewhere_keeps_the_id(self):
         first = self.found("--all", "--duplicates")
         self.assertEqual(self.found("--all", "--duplicates"), first)
         self.write({"lockers/fees.py": "import math\n\n\nX = math.pi\nprint(X)\n" + FEES + self.LONE})
-        self.assertEqual(self.found()[1][("unused-function", "early")]["id"], self.id)
+        self.assertEqual(self.found()[1][("unused-function", "_early")]["id"], self.id)
 
     def test_a_reason_accepts_one_finding_and_a_missing_one_or_an_unknown_id_is_refused(self):
         self.assertEqual(dev("dead", "--accept", f"{self.id}: ")[0], 2)
@@ -523,13 +552,23 @@ class AcceptTests(DeadRepo):
         dev("dead", "--accept", f"{self.id}: a plugin calls it")
         self.write({"lockers/fees.py": FEES + self.LONE.replace("return days", "return days + 1")})
         rc, got = self.found()
-        self.assertEqual((rc, list(got)), (1, [("unused-function", "early")]))
+        self.assertEqual((rc, list(got)), (1, [("unused-function", "_early")]))
         self.assertEqual([x["what"] for x in self.data["ended"]], ["its code changed"])
         self.write({"lockers/fees.py": FEES})
         self.assertEqual(self.found()[0], 0)
         self.assertEqual([x["id"] for x in self.data["ended"]], [self.id])
         dev("dead", "--prune")
         self.assertEqual(dead.accepted(self.top), {})
+
+    def test_acceptances_at_the_same_time_are_all_kept(self):
+        self.write({"lockers/many.py": "\n\n".join(f"def _f{i}():\n    return {i}\n" for i in range(6))})
+        ids = [x["id"] for (_, n), x in self.found()[1].items() if n.startswith("_f")]
+        self.assertEqual(len(ids), 6)
+        call = SameAnswerTests.CALL.format(lib=str(Path(dead.__file__).parents[1]))
+        at_once = [subprocess.Popen([sys.executable, "-c", call, "dead", "--accept", f"{k}: a later step calls it"], cwd=str(self.top),
+                                    env=_sandbox.env(), stdout=subprocess.DEVNULL) for k in ids]
+        self.assertEqual([p.wait(timeout=120) for p in at_once], [0] * 6)
+        self.assertEqual(sorted(dead.accepted(self.top)), sorted(ids))
 
     def test_a_baseline_accepts_the_old_code_and_not_the_change(self):
         self.write({"lockers/old.py": "def _gone():\n    return 1\n"})
@@ -541,7 +580,7 @@ class AcceptTests(DeadRepo):
         kept = dead.accepted(self.top).values()
         self.assertIn("_gone", [x["name"] for x in kept])
         self.assertIn("unused-file", [x["kind"] for x in kept])
-        self.assertNotIn("early", [x["name"] for x in kept])
+        self.assertNotIn("_early", [x["name"] for x in kept])
         self.assertEqual(self.found()[0], 1)
         self.assertEqual(self.data["ended"], [])
 
@@ -554,11 +593,11 @@ class AcceptTests(DeadRepo):
 class ToolTests(DeadRepo):
     def test_a_tool_the_project_configures_decides_for_what_it_covers(self):
         self.write({"package.json": '{"name": "lockers", "private": true, "devDependencies": {"knip": "5"}}',
-                    "web/a.ts": "import { x } from './b';\nexport const lone = 1;\n", "web/b.ts": "export const x = 1;\n"})
+                    "web/a.ts": "import type { x } from './b';\nexport const _lone = 1;\n", "web/b.ts": "export const x = 1;\n"})
         rc, got = self.found()
         self.assertEqual(self.data["tools"], ["knip"])
-        self.assertEqual(got[("unused-export", "lone")]["sure"], "likely")
-        self.assertIn("npx knip", got[("unused-export", "lone")]["why"])
+        self.assertEqual(got[("unused-export", "_lone")]["sure"], "likely")
+        self.assertIn("npx knip", got[("unused-export", "_lone")]["why"])
         self.assertEqual(got[("unused-import", "x")]["sure"], "sure")
 
     def test_a_configured_ruff_is_named_and_its_own_exceptions_are_respected(self):
@@ -573,14 +612,14 @@ class ToolTests(DeadRepo):
 class SameAnswerTests(unittest.TestCase):
     """One tree, one answer, to the byte: whoever asks, wherever, and with whatever else is installed."""
     FILES = {
-        "lockers/__init__.py": "", "run.py": APP, "guide.md": "Call `early` first. A caf\u00e9.\n",
-        "lockers/fees.py": "import os\nimport re\n" + FEES + "\n\ndef early(x):\n    return x\n\n\ndef _late(x):\n    return "
+        "lockers/__init__.py": "", "run.py": APP, "guide.md": "Call `_early` first. A caf\u00e9.\n",
+        "lockers/fees.py": "import os\nimport re\n" + FEES + "\n\ndef _early(x):\n    return x\n\n\ndef _late(x):\n    return "
                            "f'{x} {_late(x)}'\n\n\ndef on_open(x):\n    return x\n\n\nclass Bill:\n    def _tax(self):\n"
                            "        return f\"\"\"\n{self}\n\"\"\"\n        return 1\n",
         "lockers/new.py": "def pick(x):\n    match x:\n        case 1:\n            return 2\n",
         "lockers/quotes.py": "def quoted(x):\n    return f'{x['a']}'\n",
         "lockers/doors.py": "def handle(kind):\n    return globals()[f'on_{kind}']\n",
-        "web/a.ts": "import { b, c } from './b';\nexport const caf\u00e9 = 1;\nexport const lone = 1;\nfunction gone() { return b; }\n",
+        "web/a.ts": "import { b, c } from './b';\nexport const caf\u00e9 = 1;\nexport const _lone = 1;\nfunction gone() { return b; }\n",
         "web/b.ts": "export const b = 1;\nexport const c = 2;\nexport function deep() { return 1; b(); }\n",
         "src/Fees.java": "package a;\nimport java.util.Map;\nclass Fees {\n  private int gone(int x) { return 1; }\n}\n",
         "one.py": f"def a(days):\n{CopyTests.BLOCK}\n    return size_1\n",
@@ -619,6 +658,13 @@ class SameAnswerTests(unittest.TestCase):
                     "a subfolder": (sys.executable, one / "web", {}), "the system's Python": (other, one, {}),
                     "its own git settings": (sys.executable, one, {"GIT_CONFIG_GLOBAL": str(conf)}),
                     "a ruff on this machine": (sys.executable, one, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"})}
+            plain = {}
+            for name, (python, cwd, extra) in ways.items():
+                p = subprocess.run([python, "-c", self.CALL.format(lib=str(Path(dead.__file__).parents[1])), "dead", "--all"],
+                                   cwd=str(cwd), env=_sandbox.env(**extra), capture_output=True, timeout=120)
+                plain[name] = (p.returncode, p.stdout)
+            self.assertEqual({name: x for name, x in plain.items() if x != plain["plain"]}, {})
+            self.assertEqual(plain["plain"][0], 0)
             for args in ((), ("--all", "--duplicates"), ("--duplicates",)):
                 seen = {}
                 for name, (python, cwd, extra) in ways.items():
@@ -636,8 +682,8 @@ class ProofTests(DeadRepo):
     """Sure needs every file of the repository read: what devkit cannot read makes it likely."""
 
     def one(self, **files):
-        self.write({"lockers/fees.py": FEES + "\n\ndef early_bird(x):\n    return x\n", **files})
-        return self.found()[1].get(("unused-function", "early_bird"), {"sure": "used"})["sure"]
+        self.write({"lockers/fees.py": FEES + "\n\ndef _early_bird(x):\n    return x\n", **files})
+        return self.found()[1].get(("unused-function", "_early_bird"), {"sure": "used"})["sure"]
 
     def test_a_file_that_cannot_be_read_makes_what_it_could_name_likely(self):
         self.assertEqual(self.one(), "sure")
@@ -647,35 +693,30 @@ class ProofTests(DeadRepo):
         self.assertEqual(self.one(), "likely")
 
     def test_code_in_syntax_devkit_does_not_know_still_counts_as_a_use(self):
-        self.assertEqual(self.one(**{"lockers/odd.py": "from lockers.fees import early_bird\nmatch 1:\n  case ((\n"}), "used")
+        self.assertEqual(self.one(**{"lockers/odd.py": "from lockers.fees import _early_bird\nmatch 1:\n  case ((\n"}), "used")
 
     def test_a_name_after_an_escape_or_in_a_wide_or_binary_file_is_found(self):
-        for name, data in (("a.json", b'{"run": "\\nearly_bird()"}'), ("b.rc", "call early_bird".encode("utf-16")),
-                           ("c.bin", b"\0\1early_bird\0"), ("d.min.js", b"early_bird()"), ("e.svg", b"<svg onload='early_bird()'/>")):
+        for name, data in (("a.json", b'{"run": "\\n_early_bird()"}'), ("b.rc", "call _early_bird".encode("utf-16")),
+                           ("c.bin", b"\0\1_early_bird\0"), ("d.min.js", b"_early_bird()"), ("e.svg", b"<svg onload='_early_bird()'/>")):
             with self.subTest(file=name):
-                self.write({"lockers/fees.py": FEES + "\n\ndef early_bird(x):\n    return x\n"})
+                self.write({"lockers/fees.py": FEES + "\n\ndef _early_bird(x):\n    return x\n"})
                 (self.top / name).write_bytes(data)
-                self.assertNotIn(("unused-function", "early_bird"), self.found()[1])
+                self.assertNotIn(("unused-function", "_early_bird"), self.found()[1])
                 (self.top / name).unlink()
 
-    def test_the_same_name_in_another_spelling_is_a_doubt(self):
-        for spelled in ("early-bird", "earlyBird"):
-            with self.subTest(spelled=spelled):
-                self.assertEqual(self.one(**{"jobs.yml": f"run: {spelled}\n"}), "likely")
-
     def test_code_with_brackets_that_do_not_match_is_never_sure(self):
-        code = "export default 1;\nfunction lone() { return 1; }\n"
-        self.assertEqual(self.sure({"web/a.js": code}), [("unused-function", "lone")])
+        code = "export default 1;\nfunction _lone() { return 1; }\n"
+        self.assertEqual(self.sure({"web/a.js": code}), [("unused-function", "_lone")])
         self.assertEqual(self.sure({"web/a.js": code + "const a = (1];\n"}), [])
 
     def test_a_submodule_may_use_it(self):
-        self.write({"lockers/fees.py": FEES + "\n\ndef early_bird(x):\n    return x\n"})
+        self.write({"lockers/fees.py": FEES + "\n\ndef _early_bird(x):\n    return x\n"})
         head = core.gitout(self.top, "rev-parse", "HEAD")
         core.git(self.top, "update-index", "--add", "--cacheinfo", f"160000,{head},kit")
-        self.assertEqual(self.found()[1][("unused-function", "early_bird")]["sure"], "likely")
+        self.assertEqual(self.found()[1][("unused-function", "_early_bird")]["sure"], "likely")
 
     def test_every_finding_says_to_look_before_deleting(self):
-        self.write({"lockers/fees.py": "import os\n" + FEES + "    print(1)\n\n\ndef early(x):\n    return x\n", "guide.md": "`early`\n",
+        self.write({"lockers/fees.py": "import os\n" + FEES + "    print(1)\n\n\ndef _early(x):\n    return x\n", "guide.md": "`_early`\n",
                     "lockers/lonely.py": "RATE = 1\n"})
         got = self.found()[1]
         self.assertGreater(len(got), 3)
@@ -709,8 +750,8 @@ class ConfigTests(DeadRepo):
                 self.assertIn(words, err)
 
     def test_what_is_left_out_is_not_reported_and_still_uses_other_code(self):
-        self.write({"lockers/fees.py": FEES + "\n\ndef early(x):\n    return x\n", "old/a.py": "from lockers.fees import early\nimport os\n"
-                    "early(1)\n", dead.ACCEPTED: '{"version": 1, "leave_out": ["old/"]}'})
+        self.write({"lockers/fees.py": FEES + "\n\ndef _early(x):\n    return x\n", "old/a.py": "from lockers.fees import _early\nimport os\n"
+                    "_early(1)\n", dead.ACCEPTED: '{"version": 1, "leave_out": ["old/"]}'})
         self.assertEqual(self.found(), (0, {}))
         self.write({dead.ACCEPTED: '{"version": 1, "leave_out": []}'})
         self.assertEqual([k for k in self.found()[1]], [("unused-import", "os")])
@@ -731,28 +772,28 @@ class GateTests(DeadRepo):
 
     def test_the_stop_hook_sends_back_sure_dead_code_of_the_turns_files_only(self):
         head = core.gitout(self.top, "rev-parse", "HEAD")
-        self.write({"lockers/fees.py": FEES + "\n\ndef early(x):\n    return x\n", "lockers/b.py": "def _b():\n    return 1\n"})
+        self.write({"lockers/fees.py": FEES + "\n\ndef _early(x):\n    return x\n", "lockers/b.py": "def _b():\n    return 1\n"})
         self.commit()  # a commit of the turn hides nothing
         said = dead.stop_gate(self.top, [str(self.top / "lockers/fees.py")], head)
-        self.assertIn("lockers/fees.py:5 unused-function `early`", said)
+        self.assertIn("lockers/fees.py:5 unused-function `_early`", said)
         self.assertNotIn("lockers/b.py", said)
         self.assertIsNone(dead.stop_gate(self.top, [str(self.top / "run.py")], head))
 
     def test_the_stop_hook_reads_the_turns_edits_and_goes_quiet_once_the_code_is_used(self):
         log = self.turn()
         data, sess = {"transcript_path": str(log), "cwd": str(self.top)}, {"top": str(self.top)}
-        self.write({"lockers/fees.py": FEES + "\n\ndef early(x):\n    return x\n"})
-        self.assertIn("`early`", hooks._dead_gate(data, sess) or "")
-        self.write({"run.py": APP + "print(fees.early(1))\n"})
+        self.write({"lockers/fees.py": FEES + "\n\ndef _early(x):\n    return x\n"})
+        self.assertIn("`_early`", hooks._dead_gate(data, sess) or "")
+        self.write({"run.py": APP + "print(fees._early(1))\n"})
         self.assertIsNone(hooks._dead_gate(data, sess))
 
     def test_the_stop_hook_tells_the_developer_what_it_did_not_check(self):
-        self.write({"lockers/fees.py": FEES + "\n\ndef early(x):\n    return x\n", dead.ACCEPTED: '{"version": 1,\n "acepted": {}}'})
+        self.write({"lockers/fees.py": FEES + "\n\ndef _early(x):\n    return x\n", dead.ACCEPTED: '{"version": 1,\n "acepted": {}}'})
         sess = {"top": str(self.top)}
         self.assertIsNone(hooks._dead_gate({"transcript_path": str(self.turn()), "cwd": str(self.top)}, sess))
         self.assertIn(f"dead code not checked: {dead.ACCEPTED}:2:", sess["dead_unchecked"])
         (self.top / dead.ACCEPTED).unlink()
-        self.assertIn("`early`", hooks._dead_gate({"transcript_path": str(self.turn()), "cwd": str(self.top)}, sess))
+        self.assertIn("`_early`", hooks._dead_gate({"transcript_path": str(self.turn()), "cwd": str(self.top)}, sess))
         self.assertNotIn("dead_unchecked", sess)
 
     def turn(self):
@@ -765,15 +806,15 @@ class GateTests(DeadRepo):
         return log
 
     def test_a_member_answers_for_the_lines_it_wrote(self):
-        self.write({"lockers/fees.py": FEES + "\n\ndef early(x):\n    return x\n\n\ndef other(x):\n    return x\n"})
+        self.write({"lockers/fees.py": FEES + "\n\ndef _early(x):\n    return x\n\n\ndef other(x):\n    return x\n"})
         path = os.path.realpath(self.top / "lockers/fees.py")
-        got = self.gate("lockers/fees.py", written={path: (False, ["def early(x):\n    return x\n"])})
+        got = self.gate("lockers/fees.py", written={path: (False, ["def _early(x):\n    return x\n"])})
         self.assertEqual([f["rule"] for f in got], ["dead"])
-        self.assertIn("`early`", got[0]["evidence"])
+        self.assertIn("`_early`", got[0]["evidence"])
         self.assertNotIn("`other`", got[0]["evidence"])
 
     def test_the_gate_lets_the_work_through_when_its_time_is_up_or_the_reason_is_given(self):
-        self.write({"lockers/fees.py": FEES + "\n\ndef early(x):\n    return x\n"})
+        self.write({"lockers/fees.py": FEES + "\n\ndef _early(x):\n    return x\n"})
         files = [str(self.top / "lockers/fees.py")]
         found = dead.added_by(self.top, files)
         self.assertEqual(len(found), 1)
@@ -784,7 +825,7 @@ class GateTests(DeadRepo):
         self.assertEqual(dead.added_by(self.top, files), [])
 
     def test_what_is_only_likely_sends_nobody_back(self):
-        self.write({"lockers/fees.py": FEES + "\n\ndef early(x):\n    return x\n", "guide.md": "Call `early`.\n"})
+        self.write({"lockers/fees.py": FEES + "\n\ndef _early(x):\n    return x\n", "guide.md": "Call `_early`.\n"})
         self.assertEqual(self.gate("lockers/fees.py"), [])
 
 
@@ -796,11 +837,11 @@ class LocalCiTests(DeadRepo):
         rc, out, err = dev("ci", "--run")
         self.assertEqual(rc, 0, out + err)
         self.assertNotIn("dead code", out + err)
-        self.write({"lockers/fees.py": FEES + "\n\ndef early(x):\n    return x\n\n\ndef lone(x):\n    return x\n", "guide.md": "`lone`\n"})
+        self.write({"lockers/fees.py": FEES + "\n\ndef _early(x):\n    return x\n\n\ndef _lone(x):\n    return x\n", "guide.md": "`_lone`\n"})
         rc, out, err = dev("ci", "--run")
         self.assertEqual(rc, 0, out + err)
-        self.assertIn("1 piece of dead code, which fails nothing here: lockers/fees.py:5 unused-function `early`", out + err)
-        self.assertNotIn("`lone`", out + err)
+        self.assertIn("1 piece of dead code, which fails nothing here: lockers/fees.py:5 unused-function `_early`", out + err)
+        self.assertNotIn("`_lone`", out + err)
 
 
 class MapTests(DeadRepo):
