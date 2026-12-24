@@ -2077,7 +2077,7 @@ def _pytest_around(body, name, path) -> bool:
     setUp, tearDown and cleanups inside the call. The traceback names each frame's function (its `def` line, or `in
     name`); without one (--tb=line), or when the file does not define the test, nothing is known."""
     names = {next(g for g in m if g) for m in re.findall(
-        r"(?m)^\s*(?:async )?def (\w+)\(|^\S+:\d+: in (\w+)$|^\s*File \".+\", line \d+, in (\w+)$", body or "")}
+        r"(?m)^\s*(?:async )?def (\w+)\(|^\S+:\d+: in (\w+)$|^[\s|]*File \".+\", line \d+, in (\w+)$", body or "")}
     bare = name.split("[")[0]
     return bool(names) and bare not in names and _defined(path, bare)
 
@@ -2538,6 +2538,11 @@ def parse_unittest(text, top, runner, names=()) -> list:
         while j < len(lines) and not re.fullmatch(r"[=-]{20,}", lines[j]):
             body.append(lines[j])
             j += 1
+        # an exception group (asyncio.TaskGroup) is printed as a tree: `  | ` before the group's own traceback, and
+        # deeper before its members'. Without that first margin the group reads as any other error; its members do not
+        grouped = any(b.startswith("  + Exception Group Traceback") for b in body)
+        if grouped:
+            body = [re.sub(r"^  [|+] ?", "", b) for b in body]
         frames = [(k, fm) for k, fm in ((k, _UT_FRAME.match(b)) for k, b in enumerate(body)) if fm]
         mine = [(k, fm) for k, fm in frames if not _relto(top, fm.group(1)).startswith(("/", ".."))]
         file, line = _ut_file(top, runner, id_), None
@@ -2548,7 +2553,8 @@ def parse_unittest(text, top, runner, names=()) -> list:
             _first_line("\n".join(b for b in body if not b.startswith("Traceback")))
         prev = cases.get(id_)
         # where the last traceback starts: a method unittest calls around the test is no failure of the test's body
-        last = max([k for k, b in enumerate(body) if b.startswith("Traceback (most recent call last)")], default=0)
+        last = max([k for k, b in enumerate(body) if b.startswith(("Traceback (most recent call last)",
+                                                                       "Exception Group Traceback"))], default=0)
         mine_ = [body[k] for k, _ in frames if k > last]
         around = _UT_AROUND.search(mine_[0]) if mine_ else None
         # a test whose method its file defines has a frame of its own in any failure of its body; a cleanup's has none
@@ -2565,6 +2571,8 @@ def parse_unittest(text, top, runner, names=()) -> list:
         # FAIL: the test's assertion failed; ERROR: it raised something else
         cases[id_]["failure"] = ("assertion" if m.group(1) == "FAIL" else "an unexpected success"
                                  if m.group(1) == "UNEXPECTED SUCCESS" else _failure_of(msg, error=True))
+        if grouped and any(re.match(r"\s*\| AssertionError\b", b) for b in body):
+            cases[id_]["failure"] = "assertion"  # one that failed in a task
         # The innermost traceback may be production code. Keep the selected test's origin separate so proof
         # attribution does not replace its own error with another failure from the same test module.
         cases[id_]["test_file"] = _ut_file(top, runner, id_)
