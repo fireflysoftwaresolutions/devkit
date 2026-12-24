@@ -14,7 +14,9 @@ carried no call token.
 
 A record is written only by a process whose call token devkit verified (identity, how "token"), so it names the call and
 the caller that ran it; a project's own code, which devkit runs without the token, writes none. It is a file of this
-user's state like every other record: it protects against a mistake, not against a program that forges state."""
+user's state like every other record: it protects against a mistake, not against a program that forges state.
+The gates take no record from a lane whose calls name this file, audit each proof a record met, and show it to the
+reviewer, who can run the proof again."""
 from __future__ import annotations
 
 import json
@@ -58,11 +60,16 @@ class _Tee:
         return getattr(self._stream, name)
 
 
-def summary(text) -> str:
+_COLOR = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def summary(text, errors="", want_json=False) -> str:
     """The part of a run's output the gates read: of a JSON result, the fields they judge; of text, the telling lines
-    and the last ones, with secrets redacted. None (too long to keep) reads as inconclusive."""
+    and the last ones, with secrets redacted. `text`: what it wrote to its standard output, the only place a JSON
+    result is read from; `errors`: its error stream, where a notice (a busy record) can come before the result. None
+    (too long to keep) reads as inconclusive, and so does a run asked for JSON (`want_json`) that gave none."""
     from . import audit, core
-    if text is None:
+    if text is None or errors is None:
         return "verification is inconclusive: the output was too long to keep"
     try:
         data = core.load_json(text)
@@ -84,7 +91,9 @@ def summary(text) -> str:
         if isinstance(data.get("advice"), str):
             out["advice"] = data["advice"][:300]
         return json.dumps(out)
-    lines = text.splitlines()
+    lines = _COLOR.sub("", f"{text}\n{errors}").splitlines()
+    if want_json:
+        lines.append("verification is inconclusive: its JSON result could not be read")
     first = [ln[:300] for ln in lines[:-TAIL] if _TELLING.search(ln)][:TAIL]
     return audit.redact("\n".join(first + [ln[:300] for ln in lines[-TAIL:]]))
 
@@ -112,19 +121,19 @@ class recording:
         if who.how != "token" or not token:
             return
         self.sid, self.tid, self.caller = who.session, token[0], who.lane
-        self.cwd, self.at, self.kept = os.getcwd(), time.time(), [[], 0]
+        self.cwd, self.at, self.kept = os.getcwd(), time.time(), ([[], 0], [[], 0])  # one copy per stream
         self.streams = sys.stdout, sys.stderr
-        sys.stdout, sys.stderr = _Tee(sys.stdout, self.kept), _Tee(sys.stderr, self.kept)
+        sys.stdout, sys.stderr = _Tee(sys.stdout, self.kept[0]), _Tee(sys.stderr, self.kept[1])
 
     def __exit__(self, *exc):
         if not self.sid:
             return False
         sys.stdout, sys.stderr = self.streams
         try:
-            text = None if self.kept[0] is None else "".join(self.kept[0])
+            text, errors = (None if k[0] is None else "".join(k[0]) for k in self.kept)
             _append(self.sid, {"tid": self.tid, "caller": self.caller, "argv": self.argv, "cwd": self.cwd,
                                "exe": os.path.realpath(sys.argv[0] or ""), "rc": self.rc, "ts": round(self.at, 3),
-                               "ended": round(time.time(), 3), "output": summary(text)})
+                               "ended": round(time.time(), 3), "output": summary(text, errors, "--json" in self.argv)})
         except Exception:  # noqa: BLE001 - without a record the gates refuse the call, as they did before
             pass
         return False
@@ -144,6 +153,10 @@ def _append(sid: str, rec: dict):
             os.close(fd)
     finally:
         os.close(folder)
+
+
+# a call that names the results file or its folder: a record could have been written by hand (gates.crew_gates)
+NAMED = re.compile(r"\.results\.|results\.jsonl|devkit/calls/")
 
 
 def results(sid: str, caller: str) -> dict:

@@ -5413,7 +5413,8 @@ def build_parser(only: str = None):
     x.add_argument("which", help="step number or part of its name")
     x.add_argument("--to", nargs="+", required=True, help="the subagent's description or name, e.g. Neo")
     x.add_argument("--scope", help="the files it owns, comma-separated globs; an edit outside them gets advice. "
-                                      "\"+a/**\" adds to the scope the step has, \"-a/**\" takes from it")
+                                      "\"!a/b.py\" leaves a file out; \"+a/**\" adds to the scope the step has, "
+                                      "\"-a/**\" takes from it")
     x.add_argument("--why", help="assign a member the crew's RACI does not make Responsible (recorded)")
     x.add_argument("--activity", help="the step's kind of work, an id from dev crew raci (backend, ux, …): it decides "
                                       "the RACI check and the approver, in any language")
