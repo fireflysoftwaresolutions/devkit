@@ -116,8 +116,8 @@ never move or rename repositories yourself (`dev adopt` does that, with the user
 ## 3. How to work
 
 - **Size the work first, and say it in one line;** the developer can change it (the `crew` skill, section 3).
-  - **Fix** (one cause, one place, no contract changes): a failing test, the fix, the check. No plan, no document, no
-    member.
+  - **Fix** (one cause, one place, no contract changes): a failing test, the fix, the check; a typo in a text
+    needs no test. No plan, no document, no member.
   - **Feature** (new behavior in an existing design): a short spec with criteria, tests first, build, review.
   - **Product** (a new system or module, several contracts, a change of architecture): `dev progress start --size
     product`. The architecture is complete, aligned, and reviewed before product code; devkit refuses a step of code

@@ -117,7 +117,7 @@ Size the request first, in one line the developer can change. `dev progress star
 
 | Size | When | What it gets |
 | --- | --- | --- |
-| Fix | One cause, one place, no contract changes | A failing test, the fix, the check. No plan, no document, no member |
+| Fix | One cause, one place, no contract changes | A failing test, the fix, the check; a typo in a text needs no test. No plan, no document, no member |
 | Feature | New behavior inside an existing design | A short spec with criteria, the contract if one changes, tests first, build, review |
 | Product | A new system or module, several contracts, or a change of architecture | Every stage below |
 
