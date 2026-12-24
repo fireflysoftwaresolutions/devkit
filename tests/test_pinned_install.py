@@ -410,10 +410,16 @@ class StrictRenameTests(Sandbox):
 
 
 class DoctorTests(Sandbox):
+    def last_step(self, pin):
+        """The install that runs from `pin` reached its end."""
+        with mock.patch.object(setup, "DEVKIT_HOME", pin):
+            setup.record_finished()
+
     def test_doctor_fails_on_a_tampered_file_and_install_rebuilds_the_copy(self):
         pin = self.install()
         setup.write_claude_settings(include_hooks=True)
         setup.install_cli()
+        self.last_step(pin)
         self.assertTrue(all(ok for ok, _, _ in self.checks().values()), self.checks())
         rules = pin / "lib" / "devkit" / "rules.py"
         os.chmod(rules, 0o644)
@@ -437,6 +443,7 @@ class DoctorTests(Sandbox):
         self.assertIn(f"changed {core.PIN_MANIFEST}", detail)
         setup.record_install(setup.pin(self.src))  # the fix: `dev install` rebuilds the copy from git
         self.assertEqual(rules.read_text(), "DENY = True\n")
+        self.last_step(pin)
         self.assertTrue(all(ok for ok, _, _ in self.checks().values()), self.checks())
         self.assertIn("tampered", [r.get("ref", {}).get("result") for r in self.audits() if r["action"] == "install.pin"])
 

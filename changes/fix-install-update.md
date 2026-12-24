@@ -21,3 +21,10 @@
 - An update without network no longer takes your skills away. When a skill's source cannot be reached, or one of its
   files cannot be copied, the skill stays as installed before, and `dev install` names it with the reason. It used to
   unlink every skill of that source and report `✓ 0 skills linked`.
+- `dev install` and `dev update` end with the truth: whether devkit is installed, each thing that did not finish, with
+  its reason, and the running sessions to restart. When something did not finish, the exit code is `3`, no longer `0`.
+  A plugin that could not be installed is no longer counted as installed.
+- `dev doctor` says when the last install stopped before its last step. It no longer crashes when `gh auth status`
+  answers in one line.
+- Claude Code's MCP servers that did not change are left alone at each update, and one whose new version cannot be added
+  comes back as it was.

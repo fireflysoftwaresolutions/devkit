@@ -130,7 +130,12 @@ class quiet_mode:
         _QUIET[0] = self.prev
 
 
+FAILED = []  # (the step, what it said) of each ✗ line since `dev install` started, for its last words
+_STEP = [""]
+
+
 def step(title):
+    _STEP[0] = title
     if not _QUIET[0]:
         print(f"\n{ui.bold(ui.cyan('▸'))} {ui.bold(title)}")
 
@@ -146,6 +151,7 @@ def note(msg):
 
 
 def fail(msg):
+    FAILED.append((_STEP[0], str(msg)))
     print(f"  {ui.FAIL} {msg}")
 
 
@@ -529,11 +535,34 @@ def record_install(info: dict) -> dict:
     path = Path(info["path"])
     rec = {"name": info["name"], "version": info["version"], "commit": info["commit"], "path": str(path),
            "source": str(info.get("source") or ""), "verified": info.get("verified"),
-           "manifest_sha256": _sha256(path / core.PIN_MANIFEST), "installed_at": round(time.time(), 3)}
+           "manifest_sha256": _sha256(path / core.PIN_MANIFEST), "installed_at": round(time.time(), 3),
+           "finished": False}  # until its last step ran (record_finished)
     f = core.install_record_file()
     f.parent.mkdir(parents=True, exist_ok=True)
     core.replace_text(f, json.dumps(rec, indent=1) + "\n")  # a temporary file of its own: two installs never share one
     return rec
+
+
+def record_finished() -> None:
+    """The install that runs from this copy ran every step: install.json says so. One that was stopped leaves
+    `finished` false; a record without the key was written before devkit kept it."""
+    rec = core.install_record()
+    if rec.get("path") and core.real(rec["path"]) == core.real(DEVKIT_HOME) and rec.get("finished") is False:
+        core.replace_text(core.install_record_file(), json.dumps({**rec, "finished": True}, indent=1) + "\n")
+
+
+def install_due(home) -> str:
+    """Why `dev install` still has work to do for the checkout at `home`, though the checkout itself is up to date:
+    nothing is installed, the hooks run another commit (after a rollback, or an update stopped before its pin), or
+    the install stopped before its last step. "" when nothing is left."""
+    rec, home = core.install_record(), Path(home)
+    if not rec.get("path") or not core.is_pinned(rec["path"]):
+        return "no copy of devkit is installed for the hooks"
+    if rec.get("commit") != core.gitout(home, "rev-parse", "--verify", "-q", "HEAD^{commit}"):
+        return f"devkit {rec.get('version')} is installed, not the checkout's version"
+    if rec.get("finished") is False:
+        return f"the install of devkit {rec.get('version')} stopped before its last step"
+    return ""
 
 
 def select_pin(version: str) -> dict:
@@ -668,6 +697,9 @@ def pin_checks() -> list:
                 f"{(rec.get('verified') or {}).get('detail', 'verification unknown')}" if same else
                 f"install.json says {rec.get('version')} ({(rec.get('commit') or '')[:7]}), the copy holds "
                 f"{man.get('version')} ({(man.get('commit') or '')[:7]})", "dev install"))
+    if rec.get("finished") is False:
+        out.append(("the last install finished", False, f"the install of devkit {rec.get('version')} stopped before "
+                    f"its last step, so some settings can still be the version before's", "dev install"))
     problems = verify_pin(path)
     if rec.get("manifest_sha256") and (path / core.PIN_MANIFEST).is_file() \
             and _sha256(path / core.PIN_MANIFEST) != rec["manifest_sha256"]:
@@ -1943,6 +1975,34 @@ def write_claude_settings(include_hooks=True):
     return new != cur
 
 
+def _plugins_said(there: int, missing: int):
+    """How many of the wanted plugins the agent has now: never "installed" for one whose install failed."""
+    if missing:
+        note(f"{there} plugins installed and enabled, {missing} not installed (above)")
+    else:
+        done(f"{there} plugins installed and enabled")
+
+
+def _claude_mcp(name: str, spec: dict):
+    """Register one MCP server for the user in Claude Code. One that already runs what `spec` says is left alone; one
+    that changes is removed and added, and comes back as it was when the new one cannot be added."""
+    from . import ext
+    servers = (read_json(HOME / ".claude.json", {}) or {}).get("mcpServers")
+    old = servers.get(name) if isinstance(servers, dict) else None
+    if old and _mcp_shape(old) == _mcp_shape(spec):
+        done(f"MCP {name}")
+        return
+    rc, _, _ = sh(["claude", "mcp", "get", name], timeout=30)
+    if rc == 0:
+        sh(["claude", "mcp", "remove", "-s", "user", name], timeout=30)
+    rc, out, err = sh(ext.mcp_add_argv("claude", name, spec), timeout=60)
+    if rc == 0:
+        done(f"MCP {name}")
+        return
+    back = bool(old) and sh(ext.mcp_add_argv("claude", name, old), timeout=60)[0] == 0
+    fail(f"MCP {name}: {err or out}" + (" (the one from before is back)" if back else ""))
+
+
 def setup_claude():
     step("Claude Code (CLI + Desktop): settings, hooks, plugins, MCP")
     from . import policy
@@ -1972,11 +2032,13 @@ def setup_claude():
             done(f"marketplace {name} added") if rc == 0 else fail(f"marketplace {name}: {(e or o)[-200:]}")
     sh(["claude", "plugin", "marketplace", "update"], timeout=300)
     _, listed, _ = sh(["claude", "plugin", "list"], timeout=60)
+    missing = 0
     for p in plugins["plugins"]:
         if p in listed:
             continue
         rc, out, err = sh(["claude", "plugin", "install", p, "-s", "user", "-y"], timeout=300)
         done(f"installed {p}") if rc == 0 else fail(f"{p}: {(err or out)[-200:]}")
+        missing += rc != 0
     sh(["claude", "plugin", "marketplace", "update", "firefly-devkit"], timeout=120)
     if plugin_copy_stale(CLAUDE_HOME / "plugins" / "cache" / "firefly-devkit" / "devkit"):
         sh(["claude", "plugin", "marketplace", "update", "firefly-devkit"], timeout=120)
@@ -1986,18 +2048,14 @@ def setup_claude():
             fail(f"devkit plugin copy is out of date in Claude Code: {(err or out)[-160:]}")
         else:
             done("devkit plugin reinstalled from this checkout (skills, commands, agents)")
-    done(f"{len(plugins['plugins'])} plugins installed and enabled")
+    _plugins_said(len(plugins["plugins"]) - missing, missing)
     try:
         _extensions("claude")
         retired = None
     except RuntimeError as e:  # the MCP servers still register; the failure is raised after them
         retired = e
     for name, spec in plugins.get("mcp", {}).items():
-        rc, _, _ = sh(["claude", "mcp", "get", name], timeout=30)
-        if rc == 0:
-            sh(["claude", "mcp", "remove", "-s", "user", name], timeout=30)
-        rc, out, err = sh(ext.mcp_add_argv("claude", name, spec), timeout=60)
-        done(f"MCP {name}") if rc == 0 else fail(f"MCP {name}: {err or out}")
+        _claude_mcp(name, spec)
     if retired is not None:
         raise retired
 
@@ -2485,6 +2543,7 @@ def setup_codex():
     read = codex_plugins_read("codex")
     states = _codex_states(plugins["plugins"], read)
     skipped = {}
+    missing = 0
     for p in plugins["plugins"]:
         state, why = states[p]
         own = read["own"] if not read["own"].problem else read["full"]
@@ -2496,6 +2555,7 @@ def setup_codex():
             continue
         rc, out, err = sh(["codex", "plugin", "add", p], timeout=300)
         done(f"installed {p}") if rc == 0 else fail(f"{p}: {(err or out)[-200:]}")
+        missing += rc != 0
         ext.forget_codex_plugin_reads()
     for why, ids in skipped.items():
         note(f"not added ({why}): {', '.join(ids)}" + (" — dev ext remove takes each out of your set"
@@ -2510,7 +2570,7 @@ def setup_codex():
         else:
             n = len(list((DEVKIT_HOME / "plugin" / "commands").glob("*.md")))
             done(f"devkit plugin reinstalled from this checkout (skills, and {n} commands as skills)")
-    done(f"{len(plugins['plugins']) - sum(map(len, skipped.values()))} plugins installed and enabled")
+    _plugins_said(len(plugins["plugins"]) - sum(map(len, skipped.values())) - missing, missing)
     _extensions("codex")
 
 
@@ -3591,7 +3651,8 @@ def _run_install(only, unverified_why, version, as_pinned, commit_template, assu
              ("codex", setup_codex), ("desktop", setup_desktop), ("docker", setup_docker), ("docs", setup_docs_tools),
              ("launchd", setup_launchd), ("prompt", install_prompt), ("shell", install_shell),
              ("bugs", install_bug_consent)]
-    failed, problems = False, False
+    failed, problems = "", False  # failed: why, for the first required step that failed
+    FAILED.clear()
     PIN_MOVES.clear()  # this run's moves only (move_npm_pins), for the summary below
     for name, fn in steps:
         if only and name not in only:
@@ -3606,7 +3667,7 @@ def _run_install(only, unverified_why, version, as_pinned, commit_template, assu
                 gone = remove_agent(name)
             except Exception as e:  # keep going; doctor reports what is left
                 fail(f"{name}: {e}")
-                failed = True
+                failed = failed or f"{name}: {e}"
                 continue
             done(f"removed devkit's {', '.join(gone)}; {label} and your own settings stay" if gone else
                  f"nothing of devkit's is left in {label}; {label} and your own settings stay")
@@ -3618,7 +3679,7 @@ def _run_install(only, unverified_why, version, as_pinned, commit_template, assu
             if name in OPTIONAL_STEPS:
                 problems = True
             else:
-                failed = True
+                failed = failed or f"{name}: {e}"
     if not only:
         step("Pinned copies")
         removed = prune_pins()
@@ -3626,8 +3687,41 @@ def _run_install(only, unverified_why, version, as_pinned, commit_template, assu
              + (f"; removed {', '.join(removed)}" if removed else "") + " · rollback: `dev install --version <v>`")
     if PIN_MOVES:
         print(f"\n{ui.OK} Moved to devkit's pins: {', '.join(PIN_MOVES)}")
+    if not only and not failed:
+        record_finished()
+    _last_words(failed, whole=not only)
     print(f"\n{ui.ARROW} Run {ui.bold('dev doctor')} to verify, and open a new terminal (or `exec zsh`).")
-    return (1 if failed else INSTALL_PROBLEMS if problems else 0), None
+    return (1 if failed else INSTALL_PROBLEMS if problems or FAILED else 0), None
+
+
+PROBLEMS_SHOWN = 8
+
+
+def _last_words(failed: str, whole: bool):
+    """How the install ended, after pages of output: whether devkit is installed, each thing that did not finish (its
+    ✗ line scrolled away long ago), and the running sessions that still have the hooks they started with."""
+    n = len(FAILED)
+    if n:
+        what = f"{n} thing{'s' if n > 1 else ''} did not finish"
+        print(f"\n{ui.WARN} " + (f"devkit {core.VERSION} is installed, but {what}:" if whole and not failed else
+                                f"{what[0].upper()}{what[1:]}:"))
+        for title, msg in FAILED[:PROBLEMS_SHOWN]:  # not "✗": the wizard counts those lines, and has counted these
+            print(f"  - {title}: {' '.join(msg.split())[:200]}")
+        if n > PROBLEMS_SHOWN:
+            print(f"  - and {n - PROBLEMS_SHOWN} more, marked ✗ above")
+        print("  Fix what they say, then run `dev install` again; it is safe to repeat.")
+        if failed:
+            print(f"  {ui.FAIL} devkit {core.VERSION} did not finish installing: {failed}")
+    elif whole:
+        print(f"\n{ui.OK} devkit {core.VERSION} is installed")
+    if whole:
+        from . import hooks
+        old = [s for s in hooks.sessions_to_restart() if s["devkit"] != core.VERSION]
+        if old:
+            print(f"\n{ui.WARN} {len(old)} running session{'s' if len(old) > 1 else ''} started on another devkit: "
+                  f"restart each to load devkit {core.VERSION}'s hooks and instructions")
+            for line in hooks.restart_lines(old):
+                print(line)
 
 
 # --------------------------------------------------------------------------- doctor
@@ -3956,6 +4050,12 @@ def doctor_job_ran(job: dict, rc) -> bool:
     return rc in (0, None) or (list(job.get("cmd") or [])[:1] == ["doctor"] and rc == DOCTOR_CHECKS_FAILED)
 
 
+def _gh_account(said: str) -> str:
+    """The line of `gh auth status` that names the account: its second, under the host's name; what there is when gh
+    said less, so a gh that answers in another shape never stops the doctor's other checks."""
+    return "".join(said.strip().split("\n")[:2][-1:]).strip()
+
+
 def doctor() -> int:
     print(ui.banner("doctor"))
     from . import profiles, wizard
@@ -3984,7 +4084,7 @@ def doctor() -> int:
     check(*wizard.npm_pin_check(CFG.get("stacks") or []))
     rc, out, err = sh(["gh", "auth", "status"], timeout=20)
     gh_ok = rc == 0
-    check("GitHub", "gh authenticated", rc == 0, (out + err).split("\n")[1].strip() if rc == 0 else err[:120],
+    check("GitHub", "gh authenticated", rc == 0, _gh_account(out + err) if rc == 0 else err[:120],
           "gh auth login -s repo,read:org,workflow,gist")
     u = core.gh_user()
     name, email = core.sh(["git", "config", "--global", "user.name"])[1], core.sh(["git", "config", "--global", "user.email"])[1]

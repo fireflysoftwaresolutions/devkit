@@ -1987,10 +1987,17 @@ checkout's commit in `~/.local/share/devkit/releases/<version>-<commit>/` and ru
 hooks, the status line, `~/.local/bin/dev`, the scheduled jobs, and the Claude Desktop extension run it,
 never the checkout. It pins only a release (a `vYY.MM.PATCH` tag that GitHub has on the same commit) or a commit whose
 `bin/dev ci --run` passed on this Mac, and refuses tracked files with uncommitted changes and code that does not
-compile. It keeps the newest three copies and any copy in use, and retires the others: their `bin/dev` runs the
+compile. It keeps the newest three copies and any copy in use, a running session's included, and retires the others: their `bin/dev` runs the
 installed release, so a session that started before the install runs it too. It runs for whoever calls it; the
 release or test evidence, your saved settings, and the host's permissions still apply. See
 [Getting started › The pinned copy](getting-started.md#the-pinned-copy).
+
+Its last lines say how it ended: whether devkit is installed, each thing that did not finish and why, and the running
+sessions that still have the hooks of another devkit. It exits with `0` when everything finished, `3` when devkit is
+installed but something did not finish (a skill whose source could not be reached, a plugin, an optional tool), `1` when it
+stopped or a required step failed, and `2` when the configuration is invalid. One install runs at a time on a Mac: a
+second one changes nothing and says so. When the copy cannot be written (a full disk), the installed one stays.
+Running it again after a stop is safe, and `dev doctor` says when the last install did not reach its last step.
 
 | Option | Effect |
 | --- | --- |
