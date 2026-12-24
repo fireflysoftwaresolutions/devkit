@@ -2740,6 +2740,39 @@ def run_complete(runner, rc, completion=None, failures=()) -> bool:
     return rc == 0 or (rc == 1 and bool(failures))
 
 
+@contextlib.contextmanager
+def _raised_signals():
+    """While a test run is on, a signal that would end dev at once (Ctrl-C, SIGTERM for a stopped agent task, SIGHUP for
+    a closed terminal) is raised in it instead, as gitx._step_shell does: the run is in a session of its own, which the
+    signal does not reach, so dev stops it before it ends. Yields the function to call once the run has started: a
+    signal that comes before it waits for that call, for a run that has just started has no one else to stop it."""
+    import signal
+    from .gitx import _signal_exit
+    held, on, saved = [], [], {}
+
+    def on_signal(signum, _frame):
+        if on:
+            raise _signal_exit(signum)
+        held.append(signum)
+
+    def started():
+        on.append(True)
+        if held:
+            raise _signal_exit(held[0])
+    for sig, default in ((signal.SIGINT, signal.default_int_handler), (signal.SIGTERM, signal.SIG_DFL),
+                         (signal.SIGHUP, signal.SIG_DFL)):
+        with contextlib.suppress(ValueError, OSError):  # only the main thread can handle a signal
+            if signal.getsignal(sig) == default:
+                saved[sig] = signal.signal(sig, on_signal)
+    try:
+        yield started
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+        if held and not on:  # the run never started
+            raise _signal_exit(held[0])
+
+
 def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, stream=False, log=None,
               timeout=None, isolated_imports=False, own_temp=False) -> dict:
     """Run one selection with one runner; stream the output when asked; parse the results. `own_temp`: the tests get
@@ -2814,23 +2847,28 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
     log.parent.mkdir(parents=True, exist_ok=True)
     out, t0 = [], time.time()
     try:
-        # A run with a limit (dev ci --run --resume's partial rerun) gets a session of its own, so the limit or an
-        # interrupt stops every process it started, as the full step runner does (gitx._step_shell): killing only
-        # the runner left its workers and the tests' children running, holding the output open past the limit. Like
-        # every process devkit starts in a session of its own, it never carries the call token (detached_env).
-        # nosemgrep: python36-compatibility-Popen1 (devkit needs Python 3.9+, where Popen takes errors=)
-        with open(log, "w") as fh, subprocess.Popen([str(x) for x in cmd["argv"]], cwd=cmd["cwd"],
-                                                   env=identity.detached_env(full_env), stdout=subprocess.PIPE,
-                                                   stderr=subprocess.STDOUT, text=True, errors="replace",
-                                                   start_new_session=bool(timeout)) as proc:
+        # Each run gets a session of its own, so its end, its limit (dev ci --run --resume's partial rerun) or a signal
+        # to dev stops every process it started, as the full step runner does (gitx._step_shell): stopping only the
+        # runner left its workers and the tests' children running, holding the output open. Like every process devkit
+        # starts in a session of its own, it never carries the call token (detached_env). Popen takes
+        # errors= on every Python devkit runs on (3.9+).
+        import threading
+        from .gitx import _stop_group
+        argv = [str(x) for x in cmd["argv"]]
+        with open(log, "w") as fh, _raised_signals() as started, \
+                subprocess.Popen(argv, cwd=cmd["cwd"], env=identity.detached_env(full_env),  # nosemgrep: python36-compatibility-Popen1
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                                 start_new_session=True) as proc:
             timer = None
             if timeout:
-                import threading
-                from .gitx import _stop_group
                 timer = threading.Timer(timeout, _stop_group, (proc,))
                 timer.daemon = True
                 timer.start()
+            # what the runner leaves running when it ends (a server a test started) stops with it
+            ending = threading.Thread(target=lambda: (proc.wait(), _stop_group(proc)), daemon=True)
+            ending.start()
             try:
+                started()
                 for ln in proc.stdout:
                     out.append(ln)
                     fh.write(ln)
@@ -2838,9 +2876,9 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
                         sys.stdout.write(ln)
                         sys.stdout.flush()
                 rc = proc.wait()
+                ending.join()
             except BaseException:
-                if timeout:
-                    _stop_group(proc)
+                _stop_group(proc)
                 raise
             finally:
                 if timer:
