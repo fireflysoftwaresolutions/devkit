@@ -89,6 +89,16 @@ class ValidatorTests(unittest.TestCase):
         spec = flow(edges=[{"from": "a", "to": "c", "route": "straight"}])
         self.assertTrue(any("runs through node b" in p for p in d.check(spec)))
 
+    def test_a_straight_edge_between_nodes_out_of_line_touches_neither(self):
+        nodes = [{"id": "app", "label": "App", "col": 0, "row": 0}, {"id": "locker", "label": "Locker", "col": 2, "row": 1}]
+        edge = {"from": "app", "to": "locker", "label": "opens"}
+        problems = d.check(flow(nodes=nodes, edges=[dict(edge, route="straight")]))
+        self.assertEqual([p.split(": a straight")[0] for p in problems],
+                         ["edge: app->locker does not touch app or locker"])
+        self.assertEqual(d.check(flow(nodes=nodes, edges=[edge])), [])
+        nodes[1]["row"] = 0  # in line: the straight edge reaches both
+        self.assertEqual(d.check(flow(nodes=nodes, edges=[dict(edge, route="straight")])), [])
+
     def test_label_overlap(self):
         spec = flow(grid={"col": 200, "row": 120}, edges=[{"from": "a", "to": "b", "label": "a very long edge label"}])
         self.assertTrue(any(p.startswith("label") for p in d.check(spec)))

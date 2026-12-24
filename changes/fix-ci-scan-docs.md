@@ -9,3 +9,5 @@
 - `dev ci --run --resume` keeps a passed test suite that no changed file can reach also when its command goes through
   `uv run` options, a package script, or `-m`/`-k`, or when the change is in a folder the suite does not collect. It
   names the changed file that makes a step run again.
+- `dev diagram check` fails a straight edge between nodes that are not in line. It passed a line that touched neither
+  node.

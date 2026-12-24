@@ -55,6 +55,7 @@ commit them). Specs under a `diagrams/` folder render to the sibling `images/dia
 | --- | --- |
 | `overlap` | nodes closer than 8 px, groups overlapping without nesting, a node straddling a group |
 | `overflow` | text that does not fit its box (boxes grow; a fixed `width` can still be too small) |
+| `edge` | an edge that does not touch the nodes it connects: `route: "straight"` between nodes that are not in line |
 | `crossing` | an edge through a node it does not connect, through a label, or through a group title |
 | `label` | edge labels colliding with each other, with nodes, group titles, the kicker, legend, or caption |
 | `contrast` | text below 4.5:1 (3:1 for large text) or meaningful marks below 3:1, in either theme |

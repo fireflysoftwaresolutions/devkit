@@ -1196,7 +1196,14 @@ def validate(m: Model, theme: str = "light") -> list:
         label_lines = len(lines)
         if label_lines > max_lines * 2 or any(w > max_w + 0.5 for w in widths):
             P.append(f"overflow: text of {owner} does not fit its box")
+    ends = {**{gid: g[0] for gid, g in m.groups.items()}, **m.nodes}
     for eid, fa, ta, pts, colour, width in m.edges:
+        if m.kind != "sequence" and fa in ends and ta in ends:  # a message runs between lifelines, not boxes
+            loose = [nid for nid, (x, y) in ((fa, pts[0]), (ta, pts[-1]))
+                     if not ends[nid].grow(1).contains(Rect(x, y, 0, 0))]
+            if loose:
+                P.append(f"edge: {eid} does not touch {' or '.join(loose)}: a straight edge needs its ends in line, so "
+                         "take `route` out or move a node")
         for nid, r in m.nodes.items():
             if nid in (fa, ta):
                 continue
