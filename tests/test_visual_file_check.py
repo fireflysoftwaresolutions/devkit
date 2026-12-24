@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Firefly Software Solutions Inc.
 # SPDX-License-Identifier: Apache-2.0
 #
-# `dev visual check <file>` (lib/devkit/visual/file_check.py, and deliverable() in checks.js) draws an SVG or an HTML
+# `dev visual check <file>` (lib/devkit/visual/file_check.py, and fileChecks() in checks.js) draws an SVG or an HTML
 # file in the pinned Chromium and fails on what a reader would see wrong. Each check has a planted defect and a clean
 # twin that differs from it by the defect alone, so a check that fires on everything fails here too. The files are of
 # parcel lockers and invoices, written into a temporary folder. Without node, gitleaks, or the pinned Playwright the

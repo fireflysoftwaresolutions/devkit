@@ -4,7 +4,7 @@
 
 The file is drawn in the pinned Chromium by the capture driver (capture.cjs, with its bounds and its redaction), at each
 size it is used at, and checks.js measures what is drawn: the layout checks every capture gets, and those of
-`deliverable()` there (text cut off or out of its box, boxes that almost line up or almost match, lines that stop short
+`fileChecks()` there (text cut off or out of its box, boxes that almost line up or almost match, lines that stop short
 of the box they point at, slides that do not show). Nothing is recorded: the driver writes its picture into a new 0700
 folder that is deleted when the check ends, and no audit is opened.
 
