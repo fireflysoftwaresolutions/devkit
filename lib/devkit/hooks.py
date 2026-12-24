@@ -1126,7 +1126,12 @@ def _dead_findings(data: dict, sess: dict) -> tuple:
         if not files:
             return top, None
         from . import dead
-        return top, dead.stop_gate(top, files, sess.get("head") or "", budget.wait(dead.GATE_SECONDS))
+        notes = []
+        msg = dead.stop_gate(top, files, sess.get("head") or "", budget.wait(dead.GATE_SECONDS), notes)
+        sess.pop("dead_unchecked", None)
+        if notes:  # no clean answer: the developer reads it at the end of the turn (stop)
+            sess["dead_unchecked"] = "devkit: dead code " + "; dead code ".join(notes) + "."
+        return top, msg
     except Exception:
         _log(f"stop dead code: {traceback.format_exc()[-300:]}")
         return None, None
@@ -1373,6 +1378,9 @@ def stop(agent: str):
                 why = gate(data, sess)
                 if why:
                     reasons.append((rule, why))
+            unchecked = sess.pop("dead_unchecked", "")
+            if unchecked:
+                out["systemMessage"] = " ".join(x for x in (out.get("systemMessage"), unchecked) if x)
             reasons += _watch_reasons(agent, data)  # members or CI can still answer: what wakes the idle session
         try:  # lessons the reply names were applied: that use keeps them alive
             from . import lessons as _les

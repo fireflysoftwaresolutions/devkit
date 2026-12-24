@@ -4015,6 +4015,22 @@ def step_limit(s, rec=None, given=None) -> tuple:
     if mins > STEP_FLOOR_MIN:
         return mins, learned
     return STEP_FLOOR_MIN, f"the {STEP_FLOOR_MIN}-minute default"
+def _name_dead(top):
+    """Say which code of the branch's change surely nothing uses. It never changes the result of the run: the project's
+    own pipeline decides what fails (docs/dead-code.md says how to make it `dev dead`)."""
+    from . import dead, testx
+    notes = []
+    try:
+        found = dead.added_by(top, [os.path.join(top, f) for f in testx.changed_files(top)], seconds=None, notes=notes)
+    except Exception as e:
+        found, notes = [], [f"not checked: {type(e).__name__}; run dev dead"]
+    for n in notes:
+        ui.warn(f"dead code {n}")
+    if found:
+        ui.warn(f"the change adds {len(found)} piece{'s' if len(found) != 1 else ''} of dead code, which fails nothing "
+                "here: " + "; ".join(dead.said(x) for x in found[:5]) + (" …" if len(found) > 5 else "") + " · dev dead")
+
+
 
 
 def _docker_space(top) -> str:
@@ -4282,6 +4298,7 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
                     if not keep_going:
                         stop = True
                         break
+    _name_dead(c.top)
             ends.append("failure" if broke else pipelines.UNKNOWN if blocked else "success")
             outputs = _job_outputs(j, lctx)  # a matrix job's outputs: its last combination's, as on GitHub
             if stop:

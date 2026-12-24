@@ -935,7 +935,7 @@ each check that fails, naming every missing item and the command that fixes it:
    | Skills | The skills of each procedure phase it worked in, and the skills devkit's rules require for the files it changed |
    | Unfinished work | No stubs, placeholders, or untracked TODOs in the files it changed |
    | Tests | No test that cannot fail in the test files it changed |
-   | Dead code | No code it wrote that surely nothing uses or that can never run, without a [reason](dead-code.md#keep-something-with-a-reason) |
+   | Dead code | No code it wrote that surely nothing uses or that can never run, without a [reason](dead-code.md#keep-something-with-a-reason); what could not be checked is in the audit trail (`dead.gate`) |
    | Lessons | Two or more refusals answered with a lesson that was recorded or counted: a `dev lesson add` or `dev lesson recur` whose output shows the lesson's id with its check mark (a refused add or a recur of no lesson does not count, whatever its exit code), or a vote on the bug a refusal's marker names. A refusal the [bug registry](bug-registry.md) served a workaround for in the session, or one an open lesson of the project, its initiatives, or the global scope covers, owes nothing |
    | Background work | Every started command has ended; native completion or a correlated terminal output must establish its result before it can support verification |
 

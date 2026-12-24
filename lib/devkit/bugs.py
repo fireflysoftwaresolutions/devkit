@@ -1712,7 +1712,7 @@ def stdlib_namespaces() -> list:
     devkit's source imports a module this list leaves out. tomllib joins on Python 3.11 and later."""
     import __future__, _thread, argparse, ast, base64, bisect, builtins, calendar, collections  # noqa: E401
     import configparser, contextlib, contextvars, copy, csv, ctypes, dataclasses, datetime, difflib, fcntl, filecmp  # noqa: E401
-    import fnmatch, functools, getpass, glob, gzip, hashlib, hmac, html, importlib, io, itertools, json  # noqa: E401
+    import fnmatch, functools, gc, getpass, glob, gzip, hashlib, hmac, html, importlib, io, itertools, json  # noqa: E401
     import marshal, math, os, pathlib, platform, plistlib, posixpath, pty, py_compile, random, re  # noqa: E401
     import secrets, select, selectors, shlex, shutil, signal, socket, stat, statistics, string, struct  # noqa: E401
     import subprocess, sys  # noqa: E401

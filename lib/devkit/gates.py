@@ -1417,7 +1417,11 @@ def _test_findings(top, files, written=None) -> list:
 def _dead_findings(top, files, written=None) -> list:
     """The dead code this member wrote. Another gate still judges the member when this one breaks or runs out of time."""
     from . import dead
-    found = _or_none(lambda: dead.added_by(top, files)) or []
+    notes = []
+    found = _or_none(lambda: dead.added_by(top, files, notes=notes)) or []
+    if notes:  # the member is not held back for it, and nobody reads it as clean: dev audit --action dead.gate
+        from . import audit
+        audit.record("dead.gate", top, "dead code " + "; ".join(notes), "recorded")
     if written is not None:
         found = [f for f in found if _mine(written, top, f["file"], _line(top, f["file"], f["line"]))]
     if not found:
@@ -1426,7 +1430,7 @@ def _dead_findings(top, files, written=None) -> list:
     lines = "; ".join(f"{dead.said(f)} ({f['id']}): {f['why']}" for f in found[:5])
     more = f" (and {len(found) - 5} more)" if len(found) > 5 else ""
     return [_finding("dead", ", ".join(where), lines + more,
-                     'use it or delete it; if it must stay, for example because another member\'s step will call it, run '
+                     'use it, or delete it once you know that nothing outside the repository uses it; if it must stay, for example because another member\'s step will call it, run '
                      '`dev dead --accept "<id>: <why>"`; then check with `dev dead ' + " ".join(where) + "`")]
 
 

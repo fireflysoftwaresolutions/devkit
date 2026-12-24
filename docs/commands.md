@@ -1307,7 +1307,8 @@ it run.
 
 Dead code: definitions nothing uses, unused imports, code that can never run, and files nobody imports. By default it
 checks what this branch's change adds or leaves without a last use, against the same base as `dev test`, and exits 1
-when a sure finding has no reason. It never deletes anything. [Dead and duplicated code](dead-code.md) explains the kinds
+when a sure finding has no reason, and 2 when it could not check, such as with a broken configuration. It never deletes
+anything, and has no time limit. [Dead and duplicated code](dead-code.md) explains the kinds
 and how sure each one is.
 
 | Option | What it does |
@@ -1319,7 +1320,7 @@ and how sure each one is.
 | `--accept "<id>: <why>"` | Keeps a finding with its reason in `.devkit/dead-code.json`, which you commit; repeat it for more |
 | `--baseline --why "…"` | Accepts all that exists today, without what your current change adds |
 | `--prune` | Takes out the accepted findings whose code changed or is gone |
-| `--json` | The findings, the accepted ones, the ended ones, and the project's own tools, for scripts |
+| `--json` | The findings, the accepted ones, the ended ones, and what was left out or could not be read, for scripts; the same bytes on every machine |
 
 ### `dev visual <command> … [-p PROJECT]`
 
