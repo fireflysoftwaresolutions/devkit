@@ -312,8 +312,17 @@ def _info(man: dict, path: Path, verified=None, reused=False) -> dict:
             "files": len(man.get("files") or {}), "reused": reused}
 
 
+def _same_copy(dest: Path, files: dict) -> bool:
+    """Whether the pinned copy at `dest` is intact and holds exactly `files` ({relative path: SHA-256}, read from git
+    just now, never from its own manifest)."""
+    return dest.is_dir() and not verify_pin(dest) and \
+        (read_json(dest / core.PIN_MANIFEST, {}) or {}).get("files") == files
+
+
 def _build(source: Path, commit: str, tree: str, version: str, name: str, verified: dict) -> Path:
-    """git archive `commit` into a new read-only copy with its manifest; replaces a copy of the same name."""
+    """git archive `commit` into a new read-only copy with its manifest. A copy of the same name that holds the same
+    files stays where it is, so the hooks that run from it never find it gone; any other is replaced, and comes back
+    when the new one cannot take its place."""
     root = core.pin_root()
     root.mkdir(parents=True, exist_ok=True)
     tmp, old = root / f".{name}.tmp-{os.getpid()}", None
@@ -333,12 +342,15 @@ def _build(source: Path, commit: str, tree: str, version: str, name: str, verifi
                                f"tree): {', '.join(bad[:4])}")
             tf.extractall(str(tmp), members=members, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
         _precompile(tmp / "lib")
+        dest = root / name
+        files = {rel: _sha256(f) for rel, f in sorted(_files(tmp).items())}
+        if _same_copy(dest, files):
+            _remove_tree(tmp)
+            return dest
         man = {"name": name, "version": version, "commit": commit, "tree": tree, "source": str(source),
-               "created": round(time.time(), 3), "verified": verified,
-               "files": {rel: _sha256(f) for rel, f in sorted(_files(tmp).items())}}
+               "created": round(time.time(), 3), "verified": verified, "files": files}
         (tmp / core.PIN_MANIFEST).write_text(json.dumps(man, indent=1, sort_keys=True) + "\n")
         _read_only(tmp)
-        dest = root / name
         # some Macs refuse to rename a folder its owner cannot write, even within one parent: each folder that moves
         # is writable while it moves, and the copy is read-only again once it is in place
         if dest.exists():
@@ -350,6 +362,9 @@ def _build(source: Path, commit: str, tree: str, version: str, name: str, verifi
         os.chmod(dest, 0o555)
     except BaseException:
         _remove_tree(tmp)
+        if old and old.exists() and not dest.exists():
+            os.rename(old, dest)
+            os.chmod(dest, 0o555)
         raise
     if old:
         _remove_tree(old)
@@ -440,8 +455,9 @@ def pinned_copies() -> list:
 
 def pins_in_use() -> set:
     """Real paths of the pinned copies something still runs: the installed one, this process, ~/.local/bin/dev (the
-    copy it names and the one it reaches), and any copy that Claude's settings, Claude's managed settings, Codex's
-    hooks, a launchd job or ~/.zshrc (which puts ~/.local/bin on the PATH) names."""
+    copy it names and the one it reaches), any copy that Claude's settings, Claude's managed settings, Codex's
+    hooks, a launchd job or ~/.zshrc (which puts ~/.local/bin on the PATH) names, and the copy each running session
+    started with (_session_copies)."""
     from . import policy
     roots = {str(core.pin_root()), core.real(core.pin_root())}
     used = set()
@@ -470,7 +486,24 @@ def pins_in_use() -> set:
             continue
         for m in pat.finditer(text):
             add(core.pin_root() / m.group(2))
+    for d in _session_copies():
+        add(d)
     return used
+
+
+def _session_copies() -> list:
+    """The pinned copies whose hooks the running sessions still run: a session keeps the hooks it started with, by
+    their path, until it is restarted. That is the copy of the version its record names, and the newest one made
+    before its process started: after a compaction the record is a new one, which names a later version."""
+    from . import hooks
+    copies, out = pinned_copies(), []
+    for s in hooks.sessions_to_restart():
+        rec = read_json(STATE / "sessions" / f"{s['agent']}-{s['session']}.json", {}) or {}
+        out += [d for m, d in copies if s["devkit"] and m.get("version") == s["devkit"]]
+        began = rec.get("pid_started")
+        if isinstance(began, (int, float)) and not isinstance(began, bool):
+            out += [d for m, d in copies if (m.get("created") or 0) <= began][:1]  # newest first
+    return out
 
 
 def prune_pins(keep: int = PIN_KEEP) -> list:
@@ -508,7 +541,10 @@ def select_pin(version: str) -> dict:
     copies = pinned_copies()
     hits = [(m, d) for m, d in copies if d.name == version or d.name.startswith(version + "-")]
     if not hits:
-        raise PinError(f"no pinned copy of {version}; there are: {', '.join(d.name for _, d in copies) or 'none'}.")
+        release = version.split("-")[0]
+        raise PinError(f"no pinned copy of {version}; there are: {', '.join(d.name for _, d in copies) or 'none'}. To "
+                       f"install that release anyway: git -C {tilde(core.source_home())} checkout v{release}, then "
+                       f"{tilde(core.source_home() / 'bin' / 'dev')} install.")
     man, d = hits[0]
     core.restore_pin(d)  # a rollback: the copy a newer install retired runs its own code again
     problems = verify_pin(d)
@@ -3438,14 +3474,18 @@ OPTIONAL_STEPS = frozenset({"tools", "docker", "docs", "launchd"})
 INSTALL_PROBLEMS = 3
 
 
+INSTALL_LOCK = "install"  # core.Lock's name: one `dev install` at a time on this Mac
+INSTALL_WAIT = 3  # seconds to wait for it: long enough for the moment between the two halves of another install
+
+
 def run_install(only=None, unverified_why=None, version=None, as_pinned=False, commit_template=None,
                 assume_yes=False, skip_packages=False) -> int:
     """`dev install`. From a checkout it pins the checkout (or switches to `version`), then starts itself again from
     that pinned copy (`--as-pinned`), which runs the steps, so every path they write names the copy; `only` re-applies
     some steps from the installed copy without pinning. Before it changes anything it names the running sessions that
     use devkit, which must be restarted (hooks.confirm_restart; `assume_yes`: go on without asking). -> exit code (0;
-    1 when the copy was refused, the developer stopped it, or a required step failed; INSTALL_PROBLEMS when only
-    optional steps failed; 2 when the configuration is invalid)."""
+    1 when the copy was refused, the developer stopped it, another install runs, or a required step failed;
+    INSTALL_PROBLEMS when only optional steps failed; 2 when the configuration is invalid)."""
     _line_buffered()
     from . import profiles
     cfg, errors = core.config_snapshot()
@@ -3468,21 +3508,42 @@ def run_install(only=None, unverified_why=None, version=None, as_pinned=False, c
         if not hooks.confirm_restart(assume_yes=assume_yes):
             fail("stopped before any change: restart those sessions, or run dev install again and go on")
             return 1
+    with core.Lock(INSTALL_LOCK, wait=INSTALL_WAIT) as held:
+        if not held:
+            fail("another dev install is running on this Mac, so this one changed nothing: run it again when that "
+                 "one ends")
+            return 1
+        rc, argv = _run_install(only, unverified_why, version, as_pinned, commit_template, assume_yes, skip_packages)
+    if argv:  # the second half, from the pinned copy; it takes the lock again
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execv(sys.executable, argv)
+    return rc
+
+
+def _run_install(only, unverified_why, version, as_pinned, commit_template, assume_yes, skip_packages) -> tuple:
+    """run_install once nothing stops it, under INSTALL_LOCK -> (exit code, None), or (None, the command that goes on
+    from the copy it pinned)."""
     try:
         target = _choose_copy(only, unverified_why, version, as_pinned)
-    except PinError as e:
-        fail(str(e))
-        _audit("install.pin", tilde(core.source_home()), str(e), outcome="refused")
-        return 1
+    except (PinError, OSError) as e:  # OSError: a full disk, a folder this account cannot write
+        why = str(e)
+        if isinstance(e, OSError):
+            kept = core.install_record().get("name")
+            why = (f"the pinned copy could not be written: {e.strerror or e}"
+                   + (f" ({tilde(e.filename)})" if e.filename else "")
+                   + (f". {kept} stays installed" if kept else ". Nothing is installed")
+                   + "; fix that, then run `dev install` again.")
+        fail(why)
+        _audit("install.pin", tilde(core.source_home()), why, outcome="refused")
+        return 1, None
     if core.real(target) != core.real(DEVKIT_HOME):
         argv = [sys.executable, "-I", "-S", str(target / "bin" / "dev"), "install", "--as-pinned"]  # as its shebang
         argv += ["--only", ",".join(sorted(only))] if only else []
         argv += ["--commit-template", commit_template] if commit_template else []
         argv += ["--skip-packages"] if skip_packages else []
         argv += ["--yes"] if assume_yes else []  # the developer's --yes holds in the pinned copy too
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os.execv(sys.executable, argv)
+        return None, argv
     if core.is_current_pin():  # before any step: an older session's hooks run this release from now on
         try:
             retired = core.retire_other_pins()
@@ -3531,7 +3592,7 @@ def run_install(only=None, unverified_why=None, version=None, as_pinned=False, c
     if PIN_MOVES:
         print(f"\n{ui.OK} Moved to devkit's pins: {', '.join(PIN_MOVES)}")
     print(f"\n{ui.ARROW} Run {ui.bold('dev doctor')} to verify, and open a new terminal (or `exec zsh`).")
-    return 1 if failed else INSTALL_PROBLEMS if problems else 0
+    return (1 if failed else INSTALL_PROBLEMS if problems else 0), None
 
 
 # --------------------------------------------------------------------------- doctor

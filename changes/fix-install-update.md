@@ -11,3 +11,10 @@
 - The installer can be run again after a first download that stopped halfway. It downloads devkit beside its folder and
   moves it into place when it is complete; a folder that an earlier installer left without its files is replaced.
   Before, the next run said the folder was "a git checkout, but not of devkit" and stopped.
+- `dev install` that cannot write its copy (a full disk, a folder without permission) says so and names the version
+  that stays installed, instead of ending as a devkit crash. When the copy being replaced cannot be replaced, the old one
+  comes back; the same release installed again leaves its copy in place, so running hooks never miss it.
+- Two `dev install` runs at once no longer write over each other: the second changes nothing and says why.
+- An update no longer removes the copy that a running session's hooks still use. After three updates, every hook of a
+  session that was never restarted failed.
+- `dev install --version` of a release with no copy on this Mac says how to install it.
