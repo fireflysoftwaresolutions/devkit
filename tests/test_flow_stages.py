@@ -269,6 +269,40 @@ class GateTests(FlowScenario):
         self.assertEqual({a["id"] for a in raci.activities()} - flow.FREE - set(flow.STAGE_OF), set())
         self.assertEqual(flow.FREE & set(flow.STAGE_OF), set())
 
+    def test_the_skeleton_and_the_slices_wait_and_the_design_of_the_same_kind_does_not(self):
+        run = {"size": "product", "plan": []}
+        for stage, want in (("skeleton", [flow.GATE]), ("slices", [flow.GATE]), ("detail", []), ("gate", [])):
+            self.assertEqual(flow.waits(run, {"name": "x", "activity": "database", "stage": stage}), want, stage)
+
+    def test_only_a_product_somebody_looks_at_needs_a_direction(self):
+        def named(*kinds):
+            return " ".join(flow.missing({"size": "product", "plan": [{"name": k, "activity": k} for k in kinds]}))
+        self.assertIn("Direction: no step", named("backend", "frontend"))
+        self.assertNotIn("Direction", named("backend"))
+
+    def test_a_product_without_a_gate_review_is_told_how_to_add_one(self):
+        pg.start("Lockers", plan=[x for x in DESIGN if "[gate]" not in x] + ["api=1h [backend]"], size="product",
+                 now=self.m(0))
+        self.close_design()
+        self.assertEqual(flow.missing(self.run_()), ["Gate: no review step: dev progress add \"gate review=30m after "
+                                                     "<the alignment> [gate]\""])
+
+    def test_a_design_redone_after_the_gate_is_reviewed_again(self):
+        self.product("api=1h [backend]")
+        self.close_design()
+        self.review_gate()
+        pg.reopen("align", "the queue does not fit", now=self.m(30))
+        pg.step("align written", check="✓ traced again", which="align", now=self.m(31))
+        self.assertIn("read an older version: align was reopened", " ".join(flow.missing(self.run_())))
+        self.assertEqual(flow.waits(self.run_(), self.step_("api")), [flow.GATE])
+
+    def test_a_review_that_asked_for_changes_says_so(self):
+        self.product()
+        self.close_design()
+        run = self.run_()
+        next(s for s in run["plan"] if s["name"] == "gate").update(state="unverified", verdict="changes")
+        self.assertEqual(flow.missing(run), ["Gate: “gate” asked for changes"])
+
     def test_a_kind_devkit_only_guessed_from_words_counts_as_code(self):
         guessed = {"name": "the docs service", "activity": "docs", "activity_from": "words"}
         self.assertTrue(flow.builds(guessed))
@@ -335,6 +369,12 @@ class StageTests(FlowScenario):
         want = [(str(i), s[1]) for i, s in enumerate(flow.STAGES, 1)]
         for page in ("docs/crew.md", "plugin/skills/crew/SKILL.md"):
             self.assertEqual(re.findall(r"^\| (\d+) (\w+) \|", (root / page).read_text(), re.M), want, page)
+
+    def test_a_run_with_two_steps_of_code_and_no_size_gets_one_hint(self):
+        for kinds, hinted in ((("backend", "frontend"), True), (("backend", "docs"), False)):
+            _, out, err = progress_cli_out("start", "Export", "--plan", "; ".join(f"{k} work [{k}]" for k in kinds),
+                                           "--replace", "--why", "test")
+            self.assertEqual("this run has no size" in out, hinted, out + err)
 
     def test_the_command_starts_a_sized_run_and_refuses_code(self):
         rc, out, err = progress_cli_out("start", "Parcel lockers", "--size", "feature", "--risk", "money")
