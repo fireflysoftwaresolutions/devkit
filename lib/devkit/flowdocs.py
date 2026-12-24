@@ -13,15 +13,18 @@ from . import flow
 KINDS = ("decisions", "differences", "alignment", "gate", "architecture", "map")
 OPEN = ("", "open", "tbd", "todo", "?", "-", "–")
 # how people say that something is not settled, in the words a cell opens with; for the columns that say who settled it
-_UNSETTLED = re.compile(r"(?i)((still|aún|todavía|sigue)\s+)?(open|abiert[oa]s?|pendientes?|pending|tbd|todo(?=\s*(:|$))|"
-                        r"to do|por (definir|decidir|resolver)|sin (resolver|decidir|definir)|unresolved|undecided)\b")
-_DECIDED = re.compile(r"\b[ADUQ]\d+\b")  # a cell that names the decision is settled, whatever word it opens with
+_UNSETTLED = re.compile(r"(?i)((still|aún|todavía|sigue)\s+)?(open|abiert[oa]s?|pendientes?|pending|tbd|todo(?=\s*([:(]|$))|"
+                        r"to do|por (definir|decidir|resolver)|sin (resolver|decidir|definir)|unresolved|undecided|"
+                        r"not( yet)? (decided|settled|resolved)|no (decidido|resuelto))\b")
+# "Open API wins (A3)" opens with such a word and is settled: it goes on with other words and names its decision
+_GOES_ON = re.compile(r"(?i)(open|abiert[oa]s?)\s+(?!(waits?|waiting|until|till|see|pending|for now|hasta|espera|ver)\b)\w"
+                      r".*\b[ADU]\d+\b")
 
 
 def unsettled(cell: str) -> bool:
     """Does the cell say that its question is still open: empty, a blank of the template, or a word for it?"""
     bare = re.sub(r"[*_`~]", "", cell).strip()
-    return not _filled(cell) or not _filled(bare) or bool(_UNSETTLED.match(bare)) and not _DECIDED.search(bare)
+    return not _filled(cell) or not _filled(bare) or bool(_UNSETTLED.match(bare)) and not _GOES_ON.match(bare)
 
 
 STYLES = ("script", "modular monolith", "modular monolith with process roles", "microservices", "functions", "other")

@@ -620,6 +620,9 @@ def _hook(event, args):
         if why:
             _refuse("process", str(args[1])[:200], why)
         return
+    if event == "os.exec" and os.getpid() == _S.get("owner"):  # devkit ends a command this way (dev update)
+        _refuse("process", str(args[0])[:200], "it would replace the test run with another program, a real "
+                                               "`dev install` among them; patch os.execv")
     if event in ("os.posix_spawn", "os.exec"):  # (path, argv, env)
         why = _child(args[1], args[2], None)
         if why:

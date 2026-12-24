@@ -24,7 +24,7 @@ import signal
 import subprocess
 from pathlib import Path
 
-from . import core, ui
+from . import core, identity, ui
 
 SKIP = ["node_modules", ".venv", "venv", "vendor", "dist", "build", "target", ".git", ".worktrees", ".next"]
 
@@ -241,7 +241,7 @@ def _run(args, cwd):
     own, stopped whole: semgrep works in child processes that would go on without it."""
     try:
         p = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                             start_new_session=True)
+                             start_new_session=True, env=identity.detached_env())
     except OSError as e:
         return 124, "", str(e)
     try:

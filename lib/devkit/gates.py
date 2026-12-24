@@ -573,6 +573,16 @@ def _proof_owed(phase: dict, changed, invocations=None, top="") -> bool:
     return bool(proof) and (kind is None or any(kind(f) for f in changed))
 
 
+def _planted(receipts, cwd, agent, repo, changed) -> bool:
+    """Did the member's latest `dev test mutants` end well on a file it changed? Faults planted elsewhere say nothing
+    about its work."""
+    if not _proof_met("dev test mutants", receipts, cwd, agent, True, None, repo):
+        return False
+    planted = _attempts("dev test mutants", receipts, cwd, agent, repo)[0][-1][0].get("paths") or []
+    return any(f == p or f.endswith("/" + p) or p.endswith("/" + f) for f in changed
+               for p in (os.path.normpath(x) for x in planted))
+
+
 def _run_of(agent: str, session: str):
     from . import progress
     return progress.load_run(agent, session)
@@ -649,7 +659,8 @@ def _execution_receipt_words(words, receipt, cwd, repo=""):
         if sub not in (None, "run", "prove", "audit", "red", "mutants") or getattr(args, "show", False):
             return []  # --show only lists the red runs of before
         normalized = ["dev", "test", sub or "run"]
-        receipt["plain"], receipt["paths"] = sub is None, [str(p) for p in getattr(args, "paths", None) or []]
+        receipt["plain"], receipt["paths"] = sub is None, [
+            str(p) for p in getattr(args, "paths", None) or getattr(args, "files", None) or []]
     elif args.cmd == "ci":
         if not args.run or args.mark_passed or args.dry_run or args.evidence \
                 or args.query in ("audit", "init", "watch", "watches"):
@@ -1417,8 +1428,7 @@ def crew_gates(member, transcript_path, cwd, roster=None, agent: str = "", sessi
             why = []
             if proof and not red_owed(x, proof_kinds, run):
                 continue
-            if " ".join(str(proof or "").split()) == "dev test red" and _proof_met(
-                    "dev test mutants", receipts, cwd, agent, True, None, repo):
+            if " ".join(str(proof or "").split()) == "dev test red" and _planted(receipts, cwd, agent, repo, kinds):
                 continue  # tests that pin what the code does already are never red: planted faults prove them
             tests = [f for f in kinds if not os.path.isabs(f) and not f.startswith("~") and _is_test(f)
                      and os.path.isfile(os.path.join(top, f))] if top else []

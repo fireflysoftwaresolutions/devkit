@@ -225,6 +225,10 @@ class RefusedAccess(unittest.TestCase):
         self.assertEqual(0, subprocess.run(["/usr/bin/true", os.path.join(own, "x"), self.real["state"] + "-other"],
                                            cwd=own).returncode)
 
+    # dev update ends by becoming `dev install`: a test that does not patch os.execv would install for real
+    def test_the_run_never_becomes_another_program(self):
+        self.assert_refused(lambda: os.execv("/usr/bin/true", ["true"]), "/usr/bin/true")
+
     # a security notice ignores DEVKIT_NO_NOTIFY, so the run itself refuses osascript: a test never shows the
     # developer a desktop notification, by any spelling of the program or way of starting it. The script only
     # returns a word, so a run without the refusal shows nothing either

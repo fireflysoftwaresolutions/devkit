@@ -67,6 +67,13 @@ class ClassTests(DecisionScenario):
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.run_()["decisions"][0]["class"], "take")
 
+    def test_the_reason_of_a_decision_brings_no_closed_topic_back(self):
+        self.feature()
+        with mock.patch.object(work, "_commit", lambda *a, **k: None):
+            topics.close("acme/api", "a pilot", ["pilot"], "no pilot")
+        with self.assertRaisesRegex(pg.StepError, "C1"):
+            self.ask("take", why="a pilot would tell us")
+
     def test_a_fix_and_a_run_without_a_size_need_no_class(self):
         pg.start("Typo", plan=["fix=5m"], size="fix", mode="auto", now=self.m(0))
         self.assertEqual(self.ask()["state"], "decided")
@@ -133,6 +140,11 @@ class TopicTests(DecisionScenario):
         self.assertIsNone(topics.match("acme/api", "Rewrite it in C?"))
         topics.close("acme/api", "a trial", ["試験"], "no")
         self.assertIsNotNone(topics.match("acme/api", "最初に試験をしますか"))
+        topics.close("acme/api", "the framework", [".NET"], "no")
+        self.assertIsNone(topics.match("acme/api", "What is the net price?"))
+        self.assertIsNotNone(topics.match("acme/api", "Write it in .NET?"))
+        topics.close("acme/api", "the tag", ["launch"], "no")
+        self.assertIsNotNone(topics.match("acme/api", "Use #launch as the channel?"))
         with self.assertRaisesRegex(ValueError, "word"):
             topics.close("acme/api", "signs", ["+++"], "no")
 

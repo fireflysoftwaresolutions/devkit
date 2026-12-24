@@ -38,6 +38,8 @@ COMMANDS = [
         ("initiative [new|add|ls|show]", "Cross-project initiatives: member projects, workstreams, progress"),
         ("task [add|start|done|ls]", "Tasks (Now / Next / Later / Done) of a project, or of an initiative with -i"),
         ("note set k=v …", "Project status, priority, milestone, due date, tags"),
+        ("flow [size|map|check|topic]", "Where the work is: its size, its stage, what the next one needs; closed "
+                                        "topics; an existing project's map"),
         ("plan new|revise|approve|ls", "Versioned plans and specs; every change records who and why"),
         ("team", "Who is working on what, on every machine; who holds which task"),
         ("progress [start|step|note|done]", "Live progress of agent work with ETA; note says what a running step "

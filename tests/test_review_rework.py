@@ -151,7 +151,7 @@ class LaneWorkAfterACloseTests(Base):
         pg.start("Fix", plan=["x=30m [backend]", "y=30m [backend]"], now=self.m(0))
         pg.assign("x", "Tank", activity="backend", scope="src/**", now=self.m(0))
         pg.assign("y", "Tank", activity="backend", scope="web/**", now=self.m(0))
-        launch("a_tank", "devkit:tank", f"{TANK}: x and y", at=self.m(1))
+        launch("a_tank", "devkit:tank", f"{TANK}: x", at=self.m(1))
         pg.step("x built", which="x", check="⚠ 2 of 3 tests", from_agent="a_tank", now=self.m(10))
         pg.step("x", which="x", check="✓ ran the 3 tests myself", now=self.m(15), force=True)
         self.edit("a_tank", "web/y.ts", self.m(25))
@@ -200,7 +200,7 @@ class StepWorkRuleTests(Base):
         pg.start("Fix", plan=["x=30m [backend]", "y=30m [backend]"], now=self.m(0))
         pg.assign("x", "Tank", activity="backend", scope=x_scope, now=self.m(0))
         pg.assign("y", "Tank", activity="backend", scope="web/**", now=self.m(0))
-        launch("a_tank", "devkit:tank", f"{TANK}: x and y", at=self.m(1))
+        launch("a_tank", "devkit:tank", f"{TANK}: x", at=self.m(1))
         pg.step("x built", which="x", check="⚠ 2 of 3 tests", from_agent="a_tank", now=self.m(10))
 
     def test_a_file_the_lane_edited_after_the_step_ended_is_not_the_steps_file(self):
@@ -322,7 +322,7 @@ class OverlappingStepsOfOneLaneTests(Base):
         pg.start("Fix", plan=["x=30m [backend]", "y=30m [backend]"], now=self.m(0))
         pg.assign("x", "Tank", activity="backend", scope="src/**", now=self.m(0))
         pg.assign("y", "Tank", activity="backend", scope=y_scope, now=self.m(0))
-        launch("a_tank", "devkit:tank", f"{TANK}: x and y", at=self.m(1))
+        launch("a_tank", "devkit:tank", f"{TANK}: x", at=self.m(1))
         pg.step("x built", which="x", check=x_check, from_agent="a_tank", now=self.m(10))
         self.assertEqual((self.st("y")["owner"], self.st("y")["taken"]), ("a_tank", self.m(10)))
 
@@ -347,7 +347,7 @@ class OverlappingStepsOfOneLaneTests(Base):
         pg.start("Fix", plan=["x=30m [backend]", "y=30m [backend]"], now=self.m(0))
         pg.assign("x", "Tank", activity="backend", scope="src/**", now=self.m(0))
         pg.assign("y", "Tank", activity="backend", scope="web/**", now=self.m(0))
-        launch("a_tank", "devkit:tank", f"{TANK}: x and y", at=self.m(1))
+        launch("a_tank", "devkit:tank", f"{TANK}: x", at=self.m(1))
         self.edit("a_tank", "tests/test_api.py", self.m(5))  # for x, outside its scope
         pg.step("x built", which="x", check="⚠ 2 of 3 tests", from_agent="a_tank", now=self.m(10))
         pg.step("x", which="x", check="✓ ran the 3 tests myself", now=self.m(15), force=True)
@@ -359,6 +359,7 @@ class OverlappingStepsOfOneLaneTests(Base):
         pg.assign("x", "Tank", activity="backend", scope="src/**", now=self.m(0))
         pg.assign("z", "Tank", activity="backend", scope="web/**", now=self.m(0))
         self.assertEqual(self.told("overlap"), [])
+        launch("a_tank", "devkit:tank", f"{TANK}: x", at=self.m(0))  # x is at work: one that waits is no news
         pg.assign("y", "Tank", activity="backend", scope="src/api/**", now=self.m(0))
         told = self.told("overlap")
         self.assertEqual(len(told), 1)

@@ -580,7 +580,7 @@ TEXT_OPTIONS = frozenset({
     "--why", "--check", "--next", "--title", "--body", "-m", "--message", "--log", "--note", "--done", "--evidence",
     "--cause", "--prevent", "--detect", "--fix", "--happened", "--error", "--match", "--retire-when", "--verified",
     "--breaking", "--options", "--flaky", "--plan", "--search", "--grep", "--hint", "--dev", "--text",
-    "--cursor", "--request-id", "--command", "--section",
+    "--cursor", "--request-id", "--command", "--section", "--accept", "--said", "--words",
     "--avoid", "--clean", "--css", "--data", "--do", "--element", "--exclude", "--expect", "--impact", "--keeps",
     "--mask", "--na", "--on", "--relates", "--route", "--selector", "--state-do", "--task", "--trigger", "--when",
     "--within"})
@@ -602,6 +602,7 @@ NAME_OPTIONS = frozenset({
     "--decision", "--dpr", "--edge", "--evidence-capture", "--first-look", "--guide", "--include", "--journey",
     "--locale", "--mark", "--node", "--of", "--page", "--pages", "--pass", "--region", "--root", "--states",
     "--status", "--storage-state", "--theme", "--tier", "--timezone", "--viewport", "--vision",
+    "--class", "--risk", "--tests",
     "-C", "-d", "-e", "-g", "-i", "-n", "-o", "-p", "-t", "-U", "-w"})
 # NAME_OPTIONS that a command reads as a flag, or whose value it may leave out: there the next word is no value
 NAME_FLAGS = {
@@ -623,7 +624,7 @@ NAME_TEXT = {
 }
 # dev's options that take no value: with TEXT_OPTIONS and NAME_OPTIONS, every option name dev's parser knows
 FLAG_OPTIONS = frozenset((
-    "--abort --accept --accept-ci --affected --all --all-branches --all-jobs --all-projects --allow-behind --amend "
+    "--abort --accept-ci --affected --age --all --all-branches --all-jobs --all-projects --allow-behind --amend "
     "--apply --as-pinned --ast --auto --auto-only --cached --case-sensitive --changed --ci-passed --claim --commands "
     "--comment --comments --continue --count --cross --discard --draft --dry-run --edit --fail-fast --failed --fill "
     "--final --finish --fixed --for-chat --force --force-in-use --force-with-lease --forced-colors --full-path "

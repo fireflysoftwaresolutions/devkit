@@ -37,6 +37,10 @@ class FlowProofTests(base.GateCase):
     def test_planted_faults_stand_in_for_a_red_run(self):
         self.assertNotIn("dev test red", self.owed(PLANTED))
 
+    def test_planted_faults_in_a_file_the_member_did_not_change_stand_in_for_nothing(self):
+        other = ("dev test mutants other.py", PLANTED[1])
+        self.assertIn("dev test red", self.owed(other))
+
     def test_listing_old_red_runs_proves_nothing(self):
         self.assertIn("dev test red", self.owed(("dev test red --show", "2026-12-24 10:00 · 1a2b · test_ac1")))
 

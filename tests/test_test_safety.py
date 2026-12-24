@@ -587,7 +587,8 @@ class HelperImportIsolationTests(unittest.TestCase):
                 continue  # data only (test_language_samples): it reaches no home
             first_devkit = re.search(r"(?m)^(?:from devkit\b|import devkit\b)", text)
             # its own activation, or an import of a helper module that activates (checked here too)
-            isolates = re.search(r"(?m)^_hermetic\.activate\(\)|^from test_\w+ import|^import test_\w+", text)
+            isolates = re.search(r"(?m)^_hermetic\.activate\(\)|^import _hermetic\b|^from test_\w+ import|"
+                                 r"^import test_\w+", text)
             if not isolates or (first_devkit and first_devkit.start() < isolates.start()):
                 late.append(name)
         self.assertEqual([], late)

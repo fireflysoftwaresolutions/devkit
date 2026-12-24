@@ -293,7 +293,7 @@ def delegate(task: str, to: str = "auto", files=None, scope: str = "", after: st
             kind = raci.member_activity(m["id"], task)
             kind = kind["id"] if isinstance(kind, dict) else kind
             codes = [x["id"] for x in raci.roles_of(m["id"])["R"] if x["id"] in progress.flow.BUILDS]
-            if kind and kind not in progress.flow.BUILDS and codes:
+            if kind in ("debug", "codebase") and codes:
                 kind = codes[0]  # its words chose a kind that waits for nothing, for a member who writes code
             if kind:
                 s["activity"], s["activity_from"] = kind, "member"

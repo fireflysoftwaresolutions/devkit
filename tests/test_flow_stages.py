@@ -300,6 +300,34 @@ class GateTests(FlowScenario):
         run["plan"][-1].update(state="done", finished=self.m(90), owner="a_gate", authors=["a_gate"])
         self.assertEqual(flow.missing(run), [], "finished later, by the reviewer")
 
+    def test_a_gate_only_the_tech_lead_closed_is_no_first_pass(self):
+        self.product("api=1h [backend]")
+        self.close_design()
+        pg.step("gate read", check="✓ looks good", which="gate", now=self.m(20))
+        pg.add_step("returns screen=20m [detail]", now=self.m(22))
+        pg.reopen("gate", "a member reads it", now=self.m(23))
+        self.review_gate(at=24)
+        self.assertEqual(flow.waits(self.run_(), self.step_("api")), [flow.GATE])
+        self.assertIn("“returns screen” is pending", " ".join(flow.missing(self.run_())))
+
+    def test_design_work_handed_to_a_member_who_also_writes_code_keeps_its_kind(self):
+        self.product()
+        dispatch.delegate("threat model of the pickup code", to="Keymaker", now=self.m(1))
+        self.assertEqual(flow.waits(self.run_(), self.run_()["plan"][-1]), [])
+
+    def test_a_review_with_an_open_row_says_the_row_and_not_changes(self):
+        self.product("api=1h [backend]")
+        self.close_design()
+        self.review_gate(check="✗ the refund flow has no owner")
+        table = "---\nkind: gate\n---\n| Id | Q | W | Settled by |\n| --- | --- | --- | --- |\n| Q1 | who? | x | open |\n"
+        (self.docs / "gate.md").write_text(table)
+        pg.reopen("gate", "again", now=self.m(30))
+        launch("a_gate2", "devkit:seraph", "Seraph: gate", at=self.m(31))
+        state.update(pg.session_path("claude", "s1"),
+                     lambda s: s.setdefault(gates.PASSED, {}).update({"a_gate2": self.m(35)}))
+        self.end("a_gate2", "gate", self.m(35), member="seraph", check="✓ every question is settled")
+        self.assertNotIn("asked for changes", " ".join(flow.missing(self.run_())))
+
     def test_skipping_a_review_that_asked_for_changes_opens_nothing(self):
         run, _ = self.gated()
         run["plan"].append({"name": "second look", "stage": "gate", "activity": "review", "state": "skipped",

@@ -75,7 +75,7 @@
         },
         {
           "phase": "Route",
-          "do": "Say the size in one line: fix, feature or product (`--risk` raises it). A fix gets a failing test, the fix and a check, and nothing else. Classify the rest by the RACI: one kind of work under ten minutes, do it yourself; otherwise plan it with the crew.",
+          "do": "Say the size in one line: fix, feature or product (`--risk` raises it). A fix gets a failing test (none for a typo in a text), the fix and a check, and nothing else. Classify the rest by the RACI: one kind of work under ten minutes, do it yourself; otherwise plan it with the crew.",
           "skills": [
             "crew"
           ],

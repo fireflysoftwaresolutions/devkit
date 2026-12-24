@@ -2353,7 +2353,7 @@ def _finish_step(run, s, now, agent, sid, by: str = "main", check: str = ""):
     else:
         s["ended"] = now
     s.update(state="done", finished=now, closed_by=str(by or "main")[:80])
-    if flow.stage_of(s) == "gate":
+    if flow.stage_of(s) == "gate" and s["closed_by"] != "main":
         s.setdefault("first_finished", now)
     _keep_promises(run, s, now, check)
     _rechecked(run, s)
@@ -4914,7 +4914,7 @@ def crew_decision(question: str, options=None, recommend: str = "", from_agent: 
             raise StepError(f"the recommendation “{rec}” is not one of the options: {' | '.join(opts)}")
         from . import topics
         shut = topics.match(run.get("project") or "",
-                            " | ".join([question] + [re.sub(r"^\s*[A-Za-z]\s*:\s*", "", o) for o in opts]))
+                            " | ".join([question, why or ""] + [re.sub(r"^\s*[A-Za-z]\s*:\s*", "", o) for o in opts]))
         if shut:
             raise StepError(topics.refusal(shut))
         if kind and kind not in CLASSES:
@@ -9178,6 +9178,8 @@ def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now
                     approvals.from_review(run, st, said, now, doer_of=lambda s_: member_of_step(run, s_))
                 except approvals.ApprovalError as e:
                     _audit("crew.approval-refused", st["name"], str(e)[:300], "refused", project=run.get("project") or "")
+        else:
+            st.pop("verdict", None)  # an earlier review's word on it is replaced by this one's
         if old == "unverified" and not _worked_on_since(run, st, st.get("unverified_at") or 0, sid):
             st["unverified_why"] = str(why or "")[:300]  # its work is the one a verdict since saw: it keeps its time
         else:

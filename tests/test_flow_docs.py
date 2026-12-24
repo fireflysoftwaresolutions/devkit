@@ -140,9 +140,11 @@ class DocTests(unittest.TestCase):
         head = "| Id | Where | Difference | Settled by |\n| --- | --- | --- | --- |\n"
         for cell in ("abierto", "Pendiente", "open: ask Ana", "OPEN", "por decidir", "", "?", "sin resolver"):
             self.assertEqual(len(self.check("differences", head + f"|X1|a|b|{cell}|")), 1, repr(cell))
-        for cell in ("**open**", "still open", "aún abierto", "_pendiente_", "TODO: ask"):
+        for cell in ("**open**", "still open", "aún abierto", "_pendiente_", "TODO: ask", "open, waits for D7",
+                     "open: see Q2", "pending U3's answer", "TODO (Ana)", "not decided", "no decidido",
+                     "open until A4 lands"):
             self.assertEqual(len(self.check("differences", head + f"|X1|a|b|{cell}|")), 1, repr(cell))
-        for cell in ("the API's name (A4)", "openid names win", "no: both stay, A5", "Open API wins (A3)",
+        for cell in ("the API's name (A4)", "openid names win", "no: both stay, A5", "Open API wins (A3)", "note 3 of A4", "not used: A5",
                      "todo el flujo usa el nombre del API"):
             self.assertEqual(self.check("differences", head + f"| X1 | a | b | {cell} |"), [], cell)
 
