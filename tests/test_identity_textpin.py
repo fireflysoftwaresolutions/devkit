@@ -412,6 +412,7 @@ class TextPinBackgroundTests(TextPinCase):
         tid = data["tool_use_id"]
         marks = (identity.pin_path("s1", tid), identity.uses_path("s1", tid), identity.used_path("s1", tid))
         self.assertTrue(all(m.exists() for m in marks))
+        self.starts[shell] = None  # the wait's shell ended long ago: a pin stays only while its process runs
         identity._kept_background("s1", time.time() + identity.BACKGROUND_KEEP_S + 1)
         self.assertEqual([m for m in marks if m.exists()], [])
         self.assertFalse(identity.background_path("s1", tid).exists())
@@ -966,6 +967,7 @@ class TextPinHookFailureTests(TextPinCase):
         data, shell = self.call("dev progress note expired", timeout=5_000)
         self.assertEqual(self.in_shell(shell, "progress", "note", "expired")[0], 0)
         entry = pg.call_entry(data)
+        self.starts[shell] = None  # its shell ended: a pin stays only while its process runs
         pg.open_calls("s1", now=entry["ts"] + entry["ttl"] + pg.APPROVAL_S + 1)
         self.assertEqual(len(self.records("calls.text-use-without-result")), 1)
         self.assertFalse(identity.pin_path("s1", data["tool_use_id"]).exists())
@@ -980,6 +982,7 @@ class TextPinHookFailureTests(TextPinCase):
         data, shell = self.call("dev progress note ended")
         self.assertEqual(self.in_shell(shell, "progress", "note", "ended")[0], 0)
         other, _ = self.call("dev crew inbox")  # an open call that changed nothing: nothing to explain
+        self.starts[shell] = None  # its shell ended: a pin stays only while its process runs
         end = {"session_id": "s1", "hook_event_name": "SessionEnd", "reason": "exit", "cwd": str(self.root)}
         with mock.patch.object(hooks, "_stdin_json", lambda: dict(end)), \
                 mock.patch.object(hooks, "_spawn_sync", lambda *a, **k: None):
