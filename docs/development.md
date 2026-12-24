@@ -60,6 +60,7 @@ lib/devkit/
   state.py              serialized, atomic writes of the session and run records
   scope.py              whether a turn is development work
   stubs.py              dev stubs: unfinished work in delivered code
+  dead.py · deadread.py     dev dead: dead and copied code, what the team accepts; what each language defines and uses
   testx.py · testaudit.py   dev test: failed first, then the blast radius, dev test prove; dev test audit
   delivery.py           dev delivery: detect, recommend, and record a delivery policy; the tag check
   fs.py                 dev files, find, grep, diff, rm, mv, and cp: token-light and recoverable

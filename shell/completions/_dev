@@ -168,6 +168,7 @@ _dev() {
         'grep:Search contents with ripgrep'
         'diff:Token-light git diff'
         'stubs:Unfinished work'
+        'dead:Dead code your change adds, or the whole repository'\''s'
         'team:Who is working on what, across machines and developers'
         'initiative:Cross-project initiatives'
         'overview:Portfolio digest'
@@ -255,6 +256,7 @@ _dev() {
         (grep) _dev__grep && ret=0 ;;
         (diff) _dev__diff && ret=0 ;;
         (stubs) _dev__stubs && ret=0 ;;
+        (dead) _dev__dead && ret=0 ;;
         (team) _dev__team && ret=0 ;;
         (initiative) _dev__initiative && ret=0 ;;
         (overview) _dev__overview && ret=0 ;;
@@ -1682,6 +1684,20 @@ _dev__stubs() {
     '--all[every tracked file, not only the changes]' \
     '--json[json]' \
     '(--project -p)'{-p+,--project=}'[another project]:project: _dev_live projects -' \
+    '*:paths:_files'
+}
+
+_dev__dead() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '(--all --changed)--changed[what this branch'\''s change adds]' \
+    '(--all --changed)--all[the whole repository]' \
+    '--duplicates[also blocks of code copied from elsewhere]' \
+    '*--accept=[keep a finding, with its reason]:id\: why: ' \
+    '--baseline[accept all that exists today, so that only new dead code fails]' \
+    '--why=[the reason for --baseline]:why: ' \
+    '--prune[take out accepted findings whose code changed or is gone]' \
+    '--json[json]' \
     '*:paths:_files'
 }
 

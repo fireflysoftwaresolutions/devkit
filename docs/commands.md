@@ -1303,6 +1303,24 @@ The same check runs in the Stop hook (the files a development turn edited), whic
 pre-tool hook before `git commit` and `dev commit` (what the commit takes), which adds a warning to the call and lets
 it run.
 
+### `dev dead [<paths>…] [--changed | --all] [--duplicates] [--json]`
+
+Dead code: definitions nothing uses, unused imports, code that can never run, and files nobody imports. By default it
+checks what this branch's change adds or leaves without a last use, against the same base as `dev test`, and exits 1
+when a sure finding has no reason. It never deletes anything. [Dead and duplicated code](dead-code.md) explains the kinds
+and how sure each one is.
+
+| Option | What it does |
+| --- | --- |
+| `<paths>…` | Limits the answer to these files and folders |
+| `--changed` | What this branch's change adds (the default) |
+| `--all` | The whole repository; it reports and never fails |
+| `--duplicates` | Also blocks of code copied from elsewhere |
+| `--accept "<id>: <why>"` | Keeps a finding with its reason in `.devkit/dead-code.json`, which you commit; repeat it for more |
+| `--baseline --why "…"` | Accepts all that exists today, without what your current change adds |
+| `--prune` | Takes out the accepted findings whose code changed or is gone |
+| `--json` | The findings, the accepted ones, the ended ones, and the project's own tools, for scripts |
+
 ### `dev visual <command> … [-p PROJECT]`
 
 Visual diagnosis: an audit of a screen, a component, a journey, a section, or the whole product, with captures that

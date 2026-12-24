@@ -48,6 +48,7 @@ Then follow one request the whole way:
 | [Run CI on your Mac](local-ci.md) | `dev ci --run`: run what GitHub CI runs before the one push, read what is skipped and why, resume after a failure, and record a suite on other hosts |
 | [Choose an architecture style](architecture-styles.md) | From a script to microservices: when to choose each, when not to, and what the record of the decision holds |
 | [Testing](testing.md) | `dev test`: failed first, then the blast radius of your changes; `dev test red`, `dev test audit`, `dev test prove`, and `dev test mutants`: tests that come first and can fail; `dev ci --run --resume` |
+| [Dead and duplicated code](dead-code.md) | `dev dead`: what your change adds that nothing uses, how sure devkit is, reasons the team shares, a baseline for an old project |
 | [Visual diagnosis](visual-diagnosis.md) | `dev visual`: reviewing a screen, a flow, a product, a deck, or a PDF with captures that keep their recipe, the product map, structure and screen passes in a fixed order, findings verified on the same recipe, the checks, and what is never stored |
 | [CI/CD pipelines](ci-cd.md) | `dev ci audit` and `dev ci init` on GitHub Actions, GitLab, Bitbucket, and Azure; `dev ci watch`: every run followed to the end, each result reported once, failures diagnosed; `dev ci watch --wait` and `dev ci watches`: a wait that wakes the agent |
 | [Delivery](delivery.md) | The delivery policy, local-first GitOps (one integration branch, one push, one CI run), following CI with `dev ci status`, releases |
@@ -64,7 +65,7 @@ Then follow one request the whole way:
 
 | Guide | What it covers |
 | --- | --- |
-| [Commands](commands.md) | Every `dev` command and option: git and GitHub, `dev progress` and `dev crew`, lessons, `dev bug`, jobs and audit, the file commands, `dev test` and `dev stubs`, `dev ci status`, `watch`, `audit`, and `init`, `dev delivery`, `dev ext`, `dev impeccable`, `dev update --check`, the `dcd` and `dwt` shell functions, and `dev completion` |
+| [Commands](commands.md) | Every `dev` command and option: git and GitHub, `dev progress` and `dev crew`, lessons, `dev bug`, jobs and audit, the file commands, `dev test`, `dev stubs`, and `dev dead`, `dev ci status`, `watch`, `audit`, and `init`, `dev delivery`, `dev ext`, `dev impeccable`, `dev update --check`, the `dcd` and `dwt` shell functions, and `dev completion` |
 | [Configuration](configuration.md) | Every key of `~/.config/devkit/config.json`, personal agent rules, environment variables, the files that apply to everyone |
 | [Agent setup](agent-setup.md) | What devkit configures in Claude Code and Codex, the crew's agents and Codex roles, the global instructions, every hook, how devkit stays on |
 | [Skills and plugins](skills-and-plugins.md) | The devkit plugin, required skills, the curated catalog and optional groups, impeccable and `dev impeccable`, who changes extensions with `dev ext` and how drift shows, and what was left out |

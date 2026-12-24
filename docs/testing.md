@@ -473,6 +473,7 @@ When the tests come after the code, for a bug fix or legacy work, `dev test prov
 devkit builds things for real. `dev stubs` finds TODO and FIXME markers, "not implemented" code, placeholders, and
 empty Python bodies in your changes; the Stop hook sends a turn back for them, and a commit that would take them gets
 a warning, unless the line names its task (`TODO(T-…)`) or issue. See [Commands › Quality](commands.md#quality).
+Code that is finished but that nothing uses is another matter: see [Dead and duplicated code](dead-code.md).
 
 ## Configuration and data
 

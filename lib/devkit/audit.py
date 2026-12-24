@@ -468,6 +468,7 @@ COMMAND_ARGS = {
     "crew route": "task:text*", "crew rules": "", "crew set": "name:name field:name value:text+",
     "crew show": "name:name+", "crew sync": "",
     "dashboard": "action:name?",
+    "dead": "paths:name*",
     "delivery": "", "delivery apply": "",
     "desktop": "action:name",
     "diagram": "rest:text...",
@@ -580,7 +581,7 @@ TEXT_OPTIONS = frozenset({
     "--why", "--check", "--next", "--title", "--body", "-m", "--message", "--log", "--note", "--done", "--evidence",
     "--cause", "--prevent", "--detect", "--fix", "--happened", "--error", "--match", "--retire-when", "--verified",
     "--breaking", "--options", "--flaky", "--plan", "--search", "--grep", "--hint", "--dev", "--text",
-    "--cursor", "--request-id", "--command", "--section",
+    "--cursor", "--request-id", "--command", "--section", "--accept",
     "--avoid", "--clean", "--css", "--data", "--do", "--element", "--exclude", "--expect", "--impact", "--keeps",
     "--mask", "--na", "--on", "--relates", "--route", "--selector", "--state-do", "--task", "--trigger", "--when",
     "--within"})
@@ -2145,6 +2146,7 @@ ACTIONS = {
     "git.backup": ("data", "info"), "git.backup-skipped": ("data", "notice"), "git.embargo": ("decision", "notice"),
     "branch": ("data", "notice"),  # branch.pruned: a merged branch deleted (remote, local, its worktree) and how merged
     "stubs.gate": ("refusal", "warning"), "tests.gate": ("refusal", "warning"),
+    "dead.gate": ("refusal", "warning"),
     "stop": ("refusal", "notice"), "stop.prevented": ("lifecycle", "info"),
     "config": ("config", "notice"), "config.blocked": ("security", "warning"),
     "canary": ("lifecycle", "notice"),
@@ -2919,6 +2921,8 @@ def _changes(argv: list) -> bool:
         return False
     if cmd in ("free", "gc"):  # the plan only reads; item numbers, --safe and --apply delete
         return any(x in ("--apply", "--safe") or x.isdigit() for x in argv[1:])
+    if cmd == "dead":  # a finding is accepted, or an acceptance ends
+        return any(x.split("=")[0] in ("--accept", "--baseline", "--prune") for x in argv[1:])
     if cmd == "branch" and sub == "prune":  # the listing only reads; --apply deletes
         return "--apply" in argv
     if cmd == "crew" and sub == "route":

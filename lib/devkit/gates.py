@@ -20,6 +20,7 @@ agent (`agent_of`: a Claude Code transcript or a Codex rollout), whose commands 
            tool call, or a read of the skill's SKILL.md
   stubs    the files it changed leave no unfinished work and no untracked deferrals (the `stubs` module)
   tests    the test files it changed hold no test that cannot fail (`testaudit`, high findings)
+  dead     the code it wrote is used and can run (`dead`, sure findings its change added)
 The files it changed are those of its Write and Edit calls and, for what it wrote through its shell, the files of the
 checkout's worktree diff since its lane started that one of its commands writes (`_shell_write`: a redirection into
 the file, or a command naming it that the read-only classifier does not hold); a command that only reads a
@@ -58,9 +59,9 @@ from pathlib import Path
 from . import core, skillguard
 from .hooks import SHELL_TOOLS  # Bash, Monitor and Codex's shells
 
-RULES = ("proofs", "skills", "stubs", "tests", "lessons", "background")
+RULES = ("proofs", "skills", "stubs", "tests", "dead", "lessons", "background")
 LABELS = {"proofs": "proof not run", "skills": "skill not loaded", "stubs": "unfinished work in",
-          "tests": "tests that cannot fail in", "lessons": "no lesson after repeated refusals:",
+          "tests": "tests that cannot fail in", "dead": "dead code in", "lessons": "no lesson after repeated refusals:",
           "background": "still running in the background:"}
 MAX_BYTES = 8_000_000  # the end of a very long member transcript is enough
 # The session record's pass tokens, {agent id: the time its stop passed}: check writes one only when it judged a stop
@@ -1368,6 +1369,22 @@ def _test_findings(top, files, written=None) -> list:
                      + " ".join(where) + "`")]
 
 
+def _dead_findings(top, files, written=None) -> list:
+    """The dead code this member wrote. Another gate still judges the member when this one breaks or runs out of time."""
+    from . import dead
+    found = _or_none(lambda: dead.added_by(top, files)) or []
+    if written is not None:
+        found = [f for f in found if _mine(written, top, f["file"], _line(top, f["file"], f["line"]))]
+    if not found:
+        return []
+    where = sorted({f["file"] for f in found})
+    lines = "; ".join(f"{dead.said(f)} ({f['id']}): {f['why']}" for f in found[:5])
+    more = f" (and {len(found) - 5} more)" if len(found) > 5 else ""
+    return [_finding("dead", ", ".join(where), lines + more,
+                     'use it or delete it; if it must stay, for example because another member\'s step will call it, run '
+                     '`dev dead --accept "<id>: <why>"`; then check with `dev dead ' + " ".join(where) + "`")]
+
+
 def crew_gates(member, transcript_path, cwd, roster=None, agent: str = "", session: str = "",
                lane: str = "", by_lead: bool = False, accepted=None, successful: bool = False) -> list:
     """What a crew member still owes, from its own transcript: [{rule, item, evidence, fix}], in the order of
@@ -1446,6 +1463,7 @@ def crew_gates(member, transcript_path, cwd, roster=None, agent: str = "", sessi
         changed = in_repo + sorted(shell)
         found += _stub_findings(top, changed, written)
         found += _test_findings(top, changed, written)
+        found += _dead_findings(top, changed, written)
     owed = _owed(refusals, session, top) if not read_only and len(refusals) >= 2 and \
         not _answered(inv, refusals, _invocations(_lessons_done(transcript_path), agent)) else []
     if len(owed) >= 2:
