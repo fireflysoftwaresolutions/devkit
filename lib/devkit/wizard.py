@@ -1167,22 +1167,6 @@ def _stop(p):
         p.wait()
 
 
-def _ended(rc) -> str:
-    """How a child ended, in words."""
-    if getattr(rc, "timed_out", False):
-        return "stopped at its time limit"
-    if getattr(rc, "signal", ""):
-        return f"stopped by {rc.signal}"
-    if rc < 0:
-        try:
-            return f"stopped by {signal.Signals(-rc).name}"
-        except ValueError:
-            return f"stopped by signal {-rc}"
-    if rc == CRASH_EXIT and getattr(rc, "crash", None):
-        return f"devkit crashed (exit code {int(rc)})"
-    return f"exit code {int(rc)}"
-
-
 @contextmanager
 def _brewfile(lines):
     with tempfile.NamedTemporaryFile("w", suffix=".Brewfile", delete=False) as tf:
@@ -2853,7 +2837,6 @@ class _Wizard:
 
 # --------------------------------------------------------------------------- the summary (W-16), shared by both ends
 
-CLAUDE_SHORT = {"bypassPermissions": "no prompts", "acceptEdits": "asks before commands", "default": "asks for everything"}
 CODEX_SHORT = {"full": "no prompts", "workspace": "sandboxed"}
 WAY_DESC = {("claude", "browser"): "Your browser opens claude.ai. Sign in there, then come back here.",
             ("claude", "sso"): "For Claude Team or Enterprise accounts that sign in through your company.",

@@ -114,8 +114,6 @@ class MemberHeaderTests(unittest.TestCase):
         text = ("**[Firefly> DevKit · Ingeniera de experiencia de desarrollo y herramientas (Kid)]** devkit · `main` · "
                 "x\n- **Done:** x\n- **Check:** ✓ 3 tests\n- **Next:** y")
         self.assertTrue(canary.has_marker(text))
-        self.assertEqual(canary.CREW_RE.match(text).group(1),
-                         "Ingeniera de experiencia de desarrollo y herramientas (Kid)")
         self.assertEqual(bare(text), [])
 
 

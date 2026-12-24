@@ -172,7 +172,7 @@ class ConfirmTests(unittest.TestCase):
 
     def test_the_default_is_highlighted(self):
         self.assertIn("[ No ]", plain("\n".join(tui.Confirm("Go?", False).lines(80))))
-        self.assertIn("[ Yes ]", plain(tui.Confirm("Go?", True).inline(80)))
+        self.assertIn("[ Yes ]", plain("\n".join(tui.Confirm("Go?", True).lines(80))))
 
 
 class TextTests(unittest.TestCase):

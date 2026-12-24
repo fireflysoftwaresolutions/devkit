@@ -23,7 +23,6 @@ from .core import (DEV, HANDOFF, LOCAL, NOTES, RESERVED_TOP, STATE, WT_ROOT, ago
 
 AUTO_START = "<!-- dev:auto:start -->"
 AUTO_END = "<!-- dev:auto:end -->"
-LOG_HEADER = "## Session log"
 SKIP_DIRS = {"node_modules", ".git", "vendor", "dist", "build", "target", ".venv", "venv", ".next", "__pycache__"}
 
 # --------------------------------------------------------------------------- discovery
@@ -1644,9 +1643,6 @@ def render_map(reg: dict) -> str:
     return "\n".join(out)
 
 
-NOTE_TEMPLATE = notesmod.TEMPLATE  # kept for backward compatibility
-
-
 AUTO_PART = "<!-- dev:auto:mac {} -->"  # opens one Mac's part of the auto block, by its machine id (identity.machine)
 _AUTO_PART = re.compile(r"^<!-- dev:auto:mac (\S+) -->$", re.M)
 _REFRESHED = re.compile(r"_Auto-refreshed by `dev sync`[^.\n]*\.")  # a part's time, which alone is no change
@@ -1899,65 +1895,6 @@ def _update_note(p: dict, create: bool, auto: bool = True) -> bool:
         if _REFRESHED.sub("", text) == _REFRESHED.sub("", new):
             return False
     return write_if_changed(f, new)
-
-
-def add_session_line(pid: str, line: str, key: str) -> bool:
-    """Insert (or replace, by session key) a line at the top of the note's session log, under the notes lock (see
-    update_note). -> whether the note changed."""
-    with notes_lock(_note_wait()) as got:
-        return _add_session_line(pid, line, key) if got else False
-
-
-def _add_session_line(pid: str, line: str, key: str) -> bool:
-    f = note_path(pid)
-    if not f.exists():
-        return False
-    text = f.read_text()
-    marker = f"<!-- s:{key} -->"
-    entry = f"- {line} {marker}"
-    lines = text.splitlines()
-    lines = [ln for ln in lines if marker not in ln]
-    try:
-        i = next(i for i, ln in enumerate(lines) if ln.strip() == LOG_HEADER)
-    except StopIteration:
-        lines += ["", LOG_HEADER]
-        i = len(lines) - 1
-    j = i + 1
-    while j < len(lines) and lines[j].lstrip().startswith("<!--") and "s:" not in lines[j]:
-        j += 1
-    lines.insert(j, entry)
-    return write_if_changed(f, "\n".join(lines) + "\n")
-
-
-def human_sections(pid: str, max_chars=4000) -> str:
-    """Compact digest of a note for session context: only sections with real content, open tasks, recent sessions."""
-    f = note_path(pid)
-    if not f.exists():
-        return ""
-    ns = notesmod.summarize(f.read_text())
-    t = ns["tasks"]
-    parts = []
-    if ns["purpose"]:
-        parts.append("Purpose: " + ns["purpose"])
-    if ns["state"]:
-        parts.append("Current state:\n" + ns["state"])
-    if t["now"]:
-        parts.append("Tasks, Now:\n" + "\n".join("- " + x for x in t["now"]))
-    if t["next"]:
-        parts.append("Tasks, Next:\n" + "\n".join("- " + x for x in t["next"][:8])
-                     + (f"\n- … {len(t['next']) - 8} more (`dev task`)" if len(t["next"]) > 8 else ""))
-    if ns["decisions"]:
-        parts.append("Decisions and gotchas:\n" + ns["decisions"])
-    if ns["links"]:
-        parts.append("Links:\n" + ns["links"])
-    if ns["sessions"]:
-        parts.append("Recent sessions:\n" + "\n".join("- " + x for x in ns["sessions"][:5]))
-    if not parts:
-        return "(The note is still empty: fill Purpose and Current state as you learn the project.)"
-    text = "\n\n".join(parts)
-    if len(text) > max_chars:
-        text = text[:max_chars].rsplit("\n", 1)[0] + "\n… (truncated; read the full note)"
-    return text
 
 
 def render_tasks(reg: dict) -> str:

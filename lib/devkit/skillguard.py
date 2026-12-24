@@ -10,7 +10,7 @@
 3. Finish   Stop refuses to end a turn that changed files matching a rule, or ran a shell command of a rule's
             `commands`, while the rule's skills were never loaded in the session (once per skill per session), with
             the reason and the files or commands. Files on disk outside every repository are scratch work.
-Rules also answer for a kind of work (`rules_for_activity`) and for a command the agent runs (`rules_for_command`).
+Rules also answer for a kind of work (`rules_for_activity`) and for the commands the agent runs (`rules_for_commands`).
 
 Loaded skills are read from the session transcript: Claude's Skill tool calls and reads of SKILL.md files; Codex
 shell commands that read a skill's SKILL.md. Everything fails open.
@@ -173,12 +173,6 @@ def _read_matches(p, rx) -> bool:
 def rules_for_activity(activity_id: str) -> list:
     """The rules for a declared kind of work (an id from the crew's RACI)."""
     return [r for r in rules() if activity_id and activity_id in (r.get("activities") or [])]
-
-
-def rules_for_command(command: str) -> list:
-    """The rules whose command words a shell command runs ("gh workflow run ci.yml" → workflows); text inside quotes
-    is not a command."""
-    return [r for r, _ in rules_for_commands([command])]
 
 
 def rules_for_commands(commands) -> list:

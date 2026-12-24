@@ -33,7 +33,6 @@ NOW = time.time()
 TODAY = time.strftime("%Y-%m-%d", time.localtime(NOW))
 YESTERDAY = time.strftime("%Y-%m-%d", time.localtime(NOW - 86400))
 PAST = time.strftime("%Y-%m-%d", time.localtime(NOW - 5 * 86400))
-FUTURE = time.strftime("%Y-%m-%d", time.localtime(NOW + 20 * 86400))
 ISO = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 3600))
 MARK = "[Firefly> DevKit]"           # the status-line marker agents write
 FAKE_PAT = "ghp_" + "0123456789abcdefABCDEF0123456789abcd"   # built at runtime: no token-shaped literal in the file
@@ -265,7 +264,7 @@ class RenderTests(unittest.TestCase):
                        "function pageTabs", "function crumbs", "function fitTables", "function statusCard", "function statusLine", "function liveRun", "function timePanel", "function membersBlock",
                        "function roadmap", "function progOf", "function highlight", 'role: "tablist"', 'role: "tabpanel"'):
             self.assertIn(needle, js, needle)
-        for needle in ("function icon(", "function sessionBlock", "function actionGroups", "function cmdMenu", "function rowClick"):
+        for needle in ("function icon(", "function sessionBlock", "function cmdMenu", "function rowClick"):
             self.assertIn(needle, js, needle)
         for needle in ("prefers-reduced-motion", "@media print", "--logo-dark", "max-width:768px", ".ptabs{position:sticky", "main .tw.st:not(.x) table.t th", "main .tw.st.x{overflow-x:auto}", ".sblock{", ".figs{"):
             self.assertIn(needle, css, needle)

@@ -22,24 +22,24 @@ it. devkit never deletes anything.
 Used by the Stop hook and the crew gates (sure findings a turn or a member added), `dev flow map` and `dev dead`."""
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from . import core, deadread
+from . import core, deadconfig, deadread
 
-ACCEPTED = ".devkit/dead-code.json"
-ABOUT = "Dead code this team keeps, each with its reason. Written by dev dead --accept and --baseline."
+ACCEPTED = deadconfig.FILE
+GATE_BYTES = 500_000  # and read no file larger than this: one file is read in one go, whatever the time
 GATE_SECONDS = 4  # the Stop hook and the crew gates give up after this long, and let the work through
 COPY_TOKENS = 100  # tokens (names, numbers, strings, signs) two blocks must share to be a copy
 COPY_LINES = 8
-_SKIP = re.compile(r"(^|/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|composer\.lock|uv\.lock|"
+_NAMES_ONLY = re.compile(r"(^|/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|composer\.lock|uv\.lock|"
                    r"poetry\.lock|go\.sum|Cargo\.lock)$|\.(min\.(js|css)|map|svg|lock)$", re.I)
 _DEFINES = re.compile(r"(?:\b(?:def|class|function\s*\*?|const|let|var|val|type|interface|enum|record|struct|trait|object)\s+|"
                       r"\bfunc\s+(?:\([^)]*\)\s*)?|\bfun\s+(?:<[^(\n]*>\s*)?(?:[\w<>?,. ]+\.)?)([A-Za-z_$][\w$]*)|"
@@ -59,9 +59,14 @@ _ROUTERS = re.compile(r'"(next|nuxt|nitropack|gatsby|astro|expo-router|vercel|ne
 _FOLDERS = re.compile(r"(^|/)(pages|app|routes|api|server|middleware|layouts|plugins|functions|composables|utils|components|"
                       r"stores|hooks|content)/")
 _SHOWN = re.compile(r"(^|/)(examples?|samples?|demos?|docs?|snippets)/")
+_JS_FILES = tuple(e for e, lang in deadread.LANG.items() if lang == "js")
 
 
 class OutOfTime(Exception):
+    pass
+
+
+class GitFailed(Exception):
     pass
 
 
@@ -69,30 +74,78 @@ def _id(*parts) -> str:
     return hashlib.sha256("\0".join(str(p) for p in parts).encode()).hexdigest()[:8]
 
 
-def _digest(text: str) -> str:
-    return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()[:12]
+def _digest(text: str, rel: str = "") -> str:
+    """A digest of a piece of code that white space does not change, but for the indentation of Python, which is code."""
+    if rel.endswith(".py"):
+        text = "\n".join(re.match(r"\s*", ln).group(0) + " ".join(ln.split()) for ln in text.split("\n") if ln.strip())
+    else:
+        text = " ".join(text.split())
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
-def _git(top, *args, timeout=60) -> str:
-    rc, out, _ = core.git(str(top), *args, timeout=timeout)
-    return out if rc in (0, 1) else ""
+# what a developer sets for their own git must not change the answer: ignored files, prefixes, renames, the locale
+_PLAIN_GIT = ("-c", "core.excludesFile=/dev/null", "-c", "core.attributesFile=/dev/null", "-c", "core.quotepath=off",
+              "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "grep.patternType=default", "-c", "core.fsmonitor=false")
+
+
+_IGNORED = "--exclude-per-directory=.gitignore"  # what the repository ignores, never what one clone or user does
+
+
+def _git(top, *args, seconds=None, ok=(0,)) -> str:
+    """The output of a git command, with no setting of the user's in it. A failure is raised, never read as empty."""
+    try:
+        p = subprocess.run(["git", "-C", str(top), *_PLAIN_GIT, *args], capture_output=True, timeout=seconds,
+                           env={**os.environ, "LC_ALL": "C"})
+    except subprocess.TimeoutExpired:
+        raise OutOfTime from None
+    if p.returncode not in ok:
+        raise GitFailed(f"git {args[0]} failed: {p.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    return p.stdout.decode("utf-8", "replace")
+
+
+def _files_reader():
+    from . import testx
+
+    class Files(testx._Repo):
+        """testx's rules for what a test is and what imports what, over the files git shows without the user's settings
+        and without the runner's listing, which depends on what is installed."""
+
+        def __init__(self, top, files):
+            self.top = str(top)
+            self.existing = [f for f in files if not testx.SKIP_SEGMENTS & set(f.split("/")[:-1])]
+            self.ex = self.all = set(self.existing)
+            self._text, self._graphs, self._runners, self._pytest, self.listed, self.tests = {}, {}, None, {}, {}, []
+    return Files
 
 
 class Tree:
     """The files of a working tree and what they name. `until`: the time.monotonic() after which reading stops."""
 
     def __init__(self, top, until=None):
-        from . import testx
         self.top, self.until = str(top), until
-        self.repo = testx._Repo(self.top)
-        listed = _git(self.top, "ls-files", "-z", "-co", "--exclude-standard").split("\0")
-        gone = set(_git(self.top, "ls-files", "-z", "-d").split("\0"))
-        self.files = sorted({f for f in listed if f and f not in gone and f != ACCEPTED and not _SKIP.search(f)
-                             and not os.path.islink(os.path.join(self.top, f))})
-        self.sources = [f for f in self.files if f in self.repo.ex and deadread.lang_of(f)]
+        rows = [r.split("\t", 1) for r in self._ls("-s") if "\t" in r]
+        kept = {f for f in {f for _, f in rows} | set(self._ls("-o", _IGNORED)) if f and not f.endswith("/")}
+        self.unseen = [f"the submodule {f}" for mode, f in rows if mode.startswith("160000")]  # files no reading covers
+        self.files = []
+        for f in sorted(kept - {f for mode, f in rows if mode.startswith("160000")} - set(self._ls("-d")) - {ACCEPTED}):
+            path = os.path.join(self.top, f)
+            if not os.path.islink(path):
+                self.files.append(f)
+            elif deadread.lang_of(f) and not core.is_under(os.path.realpath(path), os.path.realpath(self.top)):
+                self.unseen.append(f"{f}, a link to a file outside the repository,")
+        self.settings = deadconfig.load(self.top, self.files)
+        self.repo = _files_reader()(self.top, self.files)
+        self.sources = [f for f in self.files if f in self.repo.ex and deadread.lang_of(f) and not _NAMES_ONLY.search(f)
+                        and not deadconfig.left_out(f, self.settings["leave_out"])]
+        self.unparsed = []  # source files whose syntax devkit does not know: they use names and define none
         self.uses = defaultdict(list)  # name -> [(file, line, how, near)]
         self._library, self._built, self._tests = {}, {}, {}
-        self._stars = self._routers = None
+        self._stars = self._routers = self._modules = self._wide = None
+        self._whole, self._private, self._handed = {}, {}, {}
+
+    def _ls(self, *flags) -> list:
+        left = None if self.until is None else max(0.2, self.until - time.monotonic())
+        return [f for f in _git(self.top, "ls-files", "-z", *flags, seconds=left).split("\0") if f]
 
     def tick(self):
         if self.until is not None and time.monotonic() > self.until:
@@ -102,13 +155,18 @@ class Tree:
         """A file's text; None when it is binary or too large to read."""
         try:
             path = os.path.join(self.top, rel)
-            if os.path.getsize(path) > deadread.MAX_BYTES:
+            if os.path.getsize(path) > (deadread.MAX_BYTES if self.until is None else GATE_BYTES):
                 return None
             with open(path, "rb") as fh:
                 data = fh.read()
-        except OSError:
+        except FileNotFoundError:
             return ""
-        return None if b"\0" in data[:8000] else data.decode("utf-8", "replace")
+        except OSError as e:
+            self.unseen += [x for x in [f"{rel} ({type(e).__name__})"] if x not in self.unseen]
+            return ""
+        if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            return data.decode("utf-16", "replace")
+        return None if b"\0" in data[:8000] else data.decode("utf-8-sig", "replace")
 
     def test(self, rel) -> bool:
         if rel not in self._tests:
@@ -118,43 +176,47 @@ class Tree:
     def read(self, rel, wanted, whole=True):
         self.tick()
         text = self.text(rel)
-        if text is None:
+        if text is None or _NAMES_ONLY.search(rel):
             return self._search(rel, wanted)
         r = deadread.read(rel, text, wanted, self.test(rel), whole)
+        if r.unread and rel not in self.unparsed:
+            self.unparsed.append(rel)
         for name, seen in r.uses.items():
             self.uses[name] += [(rel, *x) for x in sorted(seen)]
         return r
 
     def _search(self, rel, wanted):
-        """A binary or very large file: only whether it holds a name."""
+        """A binary, very large, or machine-written file: only whether it holds a name."""
         r = deadread.Reading()
         try:
             data = Path(self.top, rel).read_bytes() if wanted else b""
-        except OSError:
+        except OSError as e:
             data = b""
-        if b"\0" not in data[:8000]:
-            for w in set(re.findall(rb"[A-Za-z_$][\w$]*", data)):
-                if w.decode() in wanted:
-                    self.uses[w.decode()].append((rel, 0, "string", False))
+            self.unseen += [x for x in [f"{rel} ({type(e).__name__})"] if x not in self.unseen]
+        for w in sorted(deadread.words(data.decode("latin-1")) if data else ()):
+            if w in wanted:
+                self.uses[w].append((rel, 0, "string", False))
         return r
 
-    def holding(self, names, words=True) -> list:
-        """The files that hold one of these names (as whole words, unless `words` is False), as `git grep` finds them; all
-        files when there are too many names."""
+    def holding(self, names) -> list:
+        """The files whose bytes hold one of these texts, in any letter case, as `git grep` finds them, with the few that
+        it cannot search (UTF-16); all files when there are too many texts."""
         if len(names) > 300:
             return self.files
         self.tick()
-        args = ["grep", "-lzIwiF" if words else "-lzIF", "--untracked"] + [x for n in sorted(names) for x in ("-e", n)]
         left = None if self.until is None else max(0.2, self.until - time.monotonic())
-        try:
-            p = subprocess.run(["git", "-C", self.top, *args], capture_output=True, text=True, errors="replace",
-                               timeout=left or 120)
-        except subprocess.TimeoutExpired:
-            raise OutOfTime from None
-        if p.returncode not in (0, 1):
-            return self.files
-        there = set(p.stdout.split("\0"))
-        return [f for f in self.files if f in there]
+        there = set(_git(self.top, "grep", "-lzaiF", "--untracked", "--no-exclude-standard", *[x for n in sorted(names) for x in ("-e", n)],
+                         seconds=left, ok=(0, 1)).split("\0"))
+        if self._wide is None:
+            self._wide = set()
+            for f in self.files:
+                try:
+                    with open(os.path.join(self.top, f), "rb") as fh:
+                        if fh.read(2) in (b"\xff\xfe", b"\xfe\xff"):
+                            self._wide.add(f)
+                except OSError as e:
+                    self.unseen += [x for x in [f"{f} ({type(e).__name__})"] if x not in self.unseen]
+        return [f for f in self.files if f in there or f in self._wide]
 
     def library(self, rel) -> bool:
         """Does another project install this one? The nearest manifest above the file says it."""
@@ -185,9 +247,72 @@ class Tree:
         return True
 
     def loaded(self, rel) -> str:
-        """The configuration file that names this file with its extension, and may load it and call what is in it, or ""."""
-        f = next((f for f in self.holding({os.path.basename(rel)}, words=False) if _CONFIG.search(f)), "")
+        """The configuration file that names this file, or its module (`lockers.rules`), and may load it and call what is
+        in it, or ""."""
+        f = next((f for f in self.holding({os.path.basename(rel)}) if _CONFIG.search(f)), "")
+        if not f and rel.endswith(".py") and "/" in rel:  # `lockers.rules` alone; `lockers.rules:late` says what it takes
+            name = ".".join(rel[:-3].split("/")[-2:])
+            f = next((f for f in self.holding({name}) if _CONFIG.search(f)
+                      and re.search(rf"\b{re.escape(name)}(?![\w:.])", self.text(f) or "")), "")
         return f"{f} names its file and may load it" if f else ""
+
+    def whole(self, rel) -> str:
+        """Another file that takes this module as a value (`import * as fees` passed on or indexed, getattr(fees, name)),
+        so that it may reach what no line names, or ""."""
+        if rel not in self._whole:
+            self._whole[rel] = f = next((f for f in self._importing(rel)), "")
+            self._whole[rel] = f"{f} takes the whole module as a value and may reach any of its names" if f else ""
+        return self._whole[rel]
+
+    def _importing(self, rel):
+        lang, stem = deadread.lang_of(rel), os.path.basename(rel).rsplit(".", 1)[0]
+        folders = [x for x in rel.split("/")[:-1] if x]
+        folder = folders[-1] if folders else ""
+        if lang == "py":
+            if stem == "__init__":
+                stem, folder = folder, folders[-2] if len(folders) > 1 else ""
+            bare = re.compile(rf"\b{re.escape(stem)}\b(?!\s*\.\s*[A-Za-z_])|"
+                              r"\b(?:import_module|__import__|iter_modules|walk_packages)\b")
+            for f in self.holding({x for x in (stem, folder) if x}) if stem else ():
+                self.tick()
+                if f == rel or not f.endswith((".py", ".ipynb")):
+                    continue
+                if f not in self._handed:
+                    text = self.text(f)
+                    if text is not None and not bare.search(text):
+                        continue  # it only ever writes `module.name`
+                    self._handed[f] = None if text is None or not f.endswith(".py") else deadread.Handed(text, f)
+                if self._handed[f] is None or self._handed[f].holds(rel):
+                    yield f
+        elif lang == "js":
+            stems = {stem} | (set(folders[-2:]) if stem == "index" else set())
+            for f in self.holding(stems) if stem != "index" else self.files:
+                self.tick()
+                if f != rel and f.endswith((*_JS_FILES, ".vue", ".svelte", ".astro", ".html", ".mdx")) and \
+                        deadread.script_hands_on(self.text(f) or "", stems):
+                    yield f
+
+    def respelled(self, name) -> str:
+        """A file that writes a name of several words in another spelling (`early-bird` or `earlyBird` for `early_bird`),
+        as a command line, a template or a serializer does, or ""."""
+        parts = [x.lower() for x in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+", name)]
+        if name.startswith("_") or len(parts) < 2:
+            return ""
+        forms = {"-".join(parts), "_".join(parts), parts[0] + "".join(x.capitalize() for x in parts[1:]),
+                 "".join(x.capitalize() for x in parts)} - {name}
+        rx = re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, sorted(forms))) + r")(?![\w-])")
+        for f in self.holding(forms):
+            m = None if f.lower().endswith(deadread.DOCS) else rx.search(self.text(f) or "")
+            if m:
+                return f"{f} writes `{m.group(1)}`, the same words in another spelling"
+        return ""
+
+    def module(self, name) -> bool:
+        """Is this the name of a Python module or package of the project?"""
+        if self._modules is None:
+            own = [f for f in self.files if f.endswith(".py")]
+            self._modules = {os.path.basename(f)[:-3] for f in own} | {x for f in own for x in f.split("/")[:-1]}
+        return name in self._modules
 
     def routed(self, rel) -> bool:
         """Does a framework of this project find a JavaScript or TypeScript file, and what it exports, by its folder?"""
@@ -208,14 +333,25 @@ class Tree:
         f = self._stars.get(os.path.basename(rel).rsplit(".", 1)[0])
         return f"{f} hands on all of its exports" if f else ""
 
+    def _calls_private(self, f) -> bool:
+        if f not in self._private:
+            text = self.text(f)
+            self._private[f] = text is None or ("getattr" in text or "methodcaller" in text or "attrgetter" in text) and (
+                not f.endswith(".py") or deadread.python_calls_private(text))
+        return self._private[f]
+
     def built(self, name) -> str:
         """Where a name like this one is put together at run time, or ""."""
+        if name.startswith("_"):  # getattr(door, f"_{action}") may call any private name
+            for f in self.holding({q + x for q in "\"'`" for x in ("_{", "_${", "_%s", "_" + q)}):
+                if f.endswith((".py", ".ipynb")) and self._calls_private(f):
+                    return f"{f} calls names it builds from `_`"
         cuts = [(name[:n], name[n:]) for n in range(1, len(name)) if name[n - 1] == "_" or name[n] == "_" or name[n].isupper()]
         heads = {h for h, t in cuts if len(h) > 2 and (h[-1] == "_" or t[0].isupper())}
         tails = {t for _, t in cuts if len(t) > 2 and (t[0] == "_" or t[0].isupper())}
         glued = {h + x for h in heads for x in ("{", "${", "%s", *(("'", '"', "`") if h[-1] == "_" else ()))} | {
             x + t for t in tails for x in ("}", "%s")}
-        for f in self.holding(glued, words=False) if glued else ():
+        for f in self.holding(glued) if glued else ():
             if f.lower().endswith(deadread.DOCS):
                 continue
             if f not in self._built:
@@ -240,8 +376,6 @@ def _tools(tree) -> list:
     def says(rx, text_rx):
         return any(re.search(text_rx, tree.text(f) or "") for f in names if re.search(rx, f))
     out = []
-    if configured(r"(^|/)\.?ruff\.toml$") or says(r"(^|/)pyproject\.toml$", r"(?m)^\[tool\.ruff"):
-        out.append(("ruff", ("py",), ("unused-import",), "ruff check --select F401"))
     if says(r"(^|/)pyproject\.toml$", r"(?m)^\[tool\.vulture"):
         out.append(("vulture", ("py",), ("unused-function", "unused-class", "unused-method", "unused-constant"), "vulture"))
     if configured(r"(^|/)\.?knip\.(jsonc?|[tj]s)$") or says(r"(^|/)package\.json$", r'"knip"\s*:'):
@@ -260,29 +394,16 @@ def _tools(tree) -> list:
     return out
 
 
-def _ruff(tree, files):
-    """ruff's own answer on unused imports, {(file, line, name): what}, or None when it cannot be asked. ruff only reads."""
-    exe = next((p for p in (os.path.join(tree.top, v, "bin", "ruff") for v in (".venv", "venv")) if os.access(p, os.X_OK)),
-               None) or shutil.which("ruff")
-    if not exe or not files:
-        return None
-    left = 60 if tree.until is None else max(0.2, tree.until - time.monotonic())
-    try:
-        p = subprocess.run([exe, "check", "--select", "F401", "--no-fix", "--no-cache", "--force-exclude", "--exit-zero",
-                            "--output-format", "json", "--", *files], cwd=tree.top, capture_output=True, text=True,
-                           timeout=left)
-        rows = json.loads(p.stdout)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None
-    out = {}
-    for r in rows if isinstance(rows, list) else []:
-        m = re.match(r"`([^`]+)`", r.get("message") or "")
-        if m and r.get("filename"):
-            rel = os.path.relpath(os.path.realpath(r["filename"]), os.path.realpath(tree.top)).replace(os.sep, "/")
-            what = m.group(1)
-            name = what.split(" as ")[-1] if " as " in what else what.split(".")[-1]
-            out[(rel, (r.get("location") or {}).get("row"), name)] = what
-    return out
+def _ruff(tree) -> str:
+    """What to say of an unused import when the project configures ruff, or "". devkit never runs ruff: who has it installed
+    must not change the answer. An exception for F401 in its configuration is the project's word that some are wanted."""
+    said = [tree.text(f) or "" for f in tree.files if re.search(r"(^|/)(\.?ruff|pyproject)\.toml$", f)]
+    said = [x for f, x in zip((f for f in tree.files if re.search(r"(^|/)(\.?ruff|pyproject)\.toml$", f)), said)
+            if not f.endswith("pyproject.toml") or re.search(r"(?m)^\[tool\.ruff", x)]
+    if not said:
+        return ""
+    return "the project's ruff configuration has an exception for F401" if any("F401" in x for x in said) else \
+        "`ruff check --select F401`, which the project configures, checks it too"
 
 
 # --------------------------------------------------------------------------- what a change adds
@@ -299,9 +420,10 @@ def _base(top) -> tuple:
 
 def _change(top, base, files=None) -> tuple:
     """({file: the lines the change added, None for a whole new file}, the names on the lines of code it took away)."""
-    args = ["diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, "--"]
+    args = ["diff", "-U0", "--text", "-O/dev/null", "--no-color", "--no-ext-diff", "--no-textconv", "-M50%", "--diff-algorithm=myers",
+            "--inter-hunk-context=0", "--indent-heuristic", "--src-prefix=a/", "--dst-prefix=b/", base, "--"]
     added, removed, cur, old = {}, set(), None, ""
-    for ln in _git(top, "-c", "core.quotepath=off", *args, *(files or [])).split("\n"):
+    for ln in _git(top, *args, *(files or [])).split("\n"):
         if ln.startswith("--- ") and cur is None:
             old = ln[4:].strip()
         elif ln.startswith("+++ ") and cur is None:
@@ -315,7 +437,7 @@ def _change(top, base, files=None) -> tuple:
             added[cur].update(range(int(m.group(1)), int(m.group(1)) + int(m.group(2) or 1)))
         elif ln.startswith("-") and not old.lower().endswith(deadread.DOCS):
             removed.update(deadread.WORD.findall(ln[1:]))
-    new = _git(top, "ls-files", "-z", "--others", "--exclude-standard", *(["--", *files] if files else [])).split("\0")
+    new = _git(top, "ls-files", "-z", "--others", _IGNORED, *(["--", *files] if files else [])).split("\0")
     added.update({f: None for f in new if f})
     return added, removed
 
@@ -324,7 +446,7 @@ def _change(top, base, files=None) -> tuple:
 
 def _finding(kind, rel, line, end, name, sure, why, key, code) -> dict:
     return {"id": _id(kind, rel, *key), "file": rel, "line": line, "end": end, "kind": kind, "name": name,
-            "sure": "sure" if sure else "likely", "why": why, "code": _digest(code)}
+            "sure": "sure" if sure else "likely", "why": why, "code": _digest(code, rel)}
 
 
 def _names_of(tree, rel, reading, pick) -> list:
@@ -333,7 +455,7 @@ def _names_of(tree, rel, reading, pick) -> list:
     for d in reading.defs:
         nth = seen[d.qual]
         seen[d.qual] += 1
-        if pick(d, nth):
+        if d.qual.isascii() and pick(d, nth):
             out.append((d, nth))
     return out
 
@@ -386,36 +508,38 @@ def _judge(tree, rel, lang, d, nth, text, wide) -> dict | None:
     if library:
         sure = False
         why.append("this project is a library, so another one may use it")
+    if sure and d.scope == "repo" and tree.unseen:
+        sure = False
+        why.append(f"{tree.unseen[0]} could not be read, and may use it")
     if sure and exported and (tree.test(rel) or _SHOWN.search(rel)):
         sure = False
         why.append("a type check or a test tool may want it there" if tree.test(rel) else "an example is there to be read")
     if sure and d.scope != "done":
-        doubt = tree.built(d.name) or (tree.loaded(rel) or tree.passed_on(rel) if exported else "")
+        doubt = tree.built(d.name) or (tree.loaded(rel) or tree.passed_on(rel) if exported else "") or (
+            tree.whole(rel) if exported and d.kind != "method" else "") or (
+            tree.respelled(d.name) if d.scope == "repo" else "")
         if doubt:
             sure = False
             why.append(doubt)
     return _finding(kind, rel, d.line, d.end, d.qual, sure, "; ".join(why), (d.qual, nth), body)
 
 
-def _imports(tree, rel, reading, text, asked, new) -> list:
-    """The unused imports of one file; `asked`: what ruff says of the whole change, when the project uses ruff; `new`:
-    does the change bring this one? Only then is it worth looking for a file that takes it from here."""
+def _imports(tree, rel, reading, text, ruff, new) -> list:
+    """The unused imports of one file; `ruff`: what the project's ruff configuration says of them; `new`: does the change
+    bring this one? Only then is it worth looking for a file that takes it from here."""
     out, seen = [], Counter()
     lines = text.split("\n")
-    rows = reading.imports
-    if asked is not None and reading.lang == "py":
-        ours = {(line, name): (sure, why) for name, line, _, sure, why in rows}
-        rows = [(name, line, what, *ours.get((line, name), (True, ""))) for (f, line, name), what in sorted(
-            asked.items(), key=lambda x: (x[0][0], x[0][1] or 0, x[0][2])) if f == rel and line
-                and not rel.endswith("__init__.py")]
-    for name, line, what, sure, why in rows:
+    for name, line, what, sure, why in reading.imports:
         nth = seen[(name, what)]
         seen[(name, what)] += 1
         if reading.lang == "py" and new(line, name) and _handed_on(tree, rel, name):
             continue
-        said = "ruff says nothing in the file uses it" if asked is not None and reading.lang == "py" else \
-            "nothing in the file uses it"
-        out.append(_finding("unused-import", rel, line, line, name, sure, "; ".join(x for x in (said, why) if x),
+        if reading.lang == "py" and sure and tree.module(what.rpartition(".")[2].split(" as ")[0]):
+            sure, why = False, "it is a module of this project, and importing it may be what registers it"
+        also = ruff if reading.lang == "py" else ""
+        sure = sure and "exception" not in also
+        out.append(_finding("unused-import", rel, line, line, name, sure,
+                            "; ".join(x for x in ("nothing in the file uses it", why, also) if x),
                             (name, what, nth), lines[line - 1] if line <= len(lines) else what))
     return out
 
@@ -481,7 +605,7 @@ def _unused_files(tree, files, readings) -> list:
 
 
 def find(top, scope=None, files=None, lines=None, removed=(), until=None, wide=True, keep=()) -> tuple:
-    """(the findings, the files read for them). `files`: where to look (all sources without it); `lines`: {file: added
+    """(the findings, the files read for them, the tree, the project's own tools). `files`: where to look (all sources without it); `lines`: {file: added
     lines or None} limits them to what a change added or left without its last use (`removed` names); `wide` False
     leaves out what is never sure; `keep`: ids to judge wherever they stand (the accepted ones)."""
     tree = Tree(top, until)
@@ -505,10 +629,16 @@ def find(top, scope=None, files=None, lines=None, removed=(), until=None, wide=T
             tree.tick()
             texts[f] = tree.text(f) or ""
             wanted.update(x for m in _DEFINES.findall(texts[f]) for x in m if x)
-        for f in tree.files:
-            r = tree.read(f, wanted, f in texts)
-            if f in texts:
-                readings[f] = r
+        collects = gc.isenabled()
+        gc.disable()  # syntax trees hold no cycles, and looking for some costs a fifth of the time
+        try:
+            for f in tree.files:
+                r = tree.read(f, wanted, f in texts)
+                if f in texts:
+                    readings[f] = r
+        finally:
+            if collects:
+                gc.enable()
         for f in here:
             picked[f] = [x for x in _names_of(tree, f, readings[f], pick(f)) if x[0].name in wanted]
     else:
@@ -516,12 +646,12 @@ def find(top, scope=None, files=None, lines=None, removed=(), until=None, wide=T
             tree.tick()
             texts[f] = tree.text(f) or ""
             readings[f] = deadread.read(f, texts[f], (), tree.test(f))
+            if readings[f].unread:
+                tree.unparsed.append(f)
             picked[f] = _names_of(tree, f, readings[f], pick(f))
         _look_for(tree, here, readings, picked)
     tools = _tools(tree) if any(picked.values()) or any(r.imports for r in readings.values()) else []
-    asked = None
-    if any(t[0] == "ruff" for t in tools):
-        asked = _ruff(tree, [f for f in here if f.endswith(".py")])
+    ruff = _ruff(tree)
     out = []
     for f in here:
         r = readings[f]
@@ -530,7 +660,7 @@ def find(top, scope=None, files=None, lines=None, removed=(), until=None, wide=T
             got = _judge(tree, f, r.lang, d, nth, texts[f], wide)
             if got:
                 out.append(got)
-        rows = _imports(tree, f, r, texts[f], asked, lambda line, name, f=f: new(f, line, line, name)) + \
+        rows = _imports(tree, f, r, texts[f], ruff, lambda line, name, f=f: new(f, line, line, name)) + \
             _unreachable(f, r, texts[f])
         out += [x for x in rows if new(f, x["line"], x["end"], x["name"]) or x["id"] in keep]
     if wide:
@@ -539,12 +669,12 @@ def find(top, scope=None, files=None, lines=None, removed=(), until=None, wide=T
         out += _unused_files(tree, fresh, readings)
     for x in out:
         own = next((t for t in tools if deadread.lang_of(x["file"]) in t[1] and x["kind"] in t[2]
-                    and not (t[0] == "ruff" and asked is not None)), None)
+                    ), None)
         if own and x["sure"] == "sure":
             x["sure"] = "likely"
             x["why"] += f"; {own[0]} covers this here, and its answer decides: {own[3]}"
     out.sort(key=lambda x: (x["file"], x["line"], x["kind"], x["id"]))
-    return out, here, [t[0] for t in tools]
+    return out, here, tree, sorted([t[0] for t in tools] + (["ruff"] if ruff else []))
 
 
 def _look_for(tree, here, readings, picked):
@@ -614,7 +744,7 @@ def copies(top, scope=None, lines=None, until=None) -> list:
             part = tuple(ids[i:i + window])
             if len(set(part)) >= window // 4 and len(where[part]) < 20:
                 where[part].append((f, i))
-    out, done = [], defaultdict(list)
+    out, done, twins = [], defaultdict(list), Counter()
     for f in streams:
         tree.tick()
         if scope and not any(f == p or f.startswith(p.rstrip("/") + "/") or p in ("", ".") for p in scope) or \
@@ -650,10 +780,12 @@ def copies(top, scope=None, lines=None, until=None) -> list:
             if fresh and not any(x <= first <= y or first <= x <= last for x, y in done[f]):
                 done[f].append((first, last))
                 o = streams[g][1]
-                out.append({"id": _id("duplicate", f, g, _digest(" ".join(map(str, _said(number, ids[a:a + n]))))),
+                code = _digest(" ".join(_said(number, ids[a:a + n])))
+                twins[(f, g, code)] += 1
+                out.append({"id": _id("duplicate", f, g, code, twins[(f, g, code)]),
                             "file": f, "line": first, "end": last, "kind": "duplicate", "name": f"{last - first + 1} lines",
                             "sure": "sure", "why": f"the same {n} tokens stand at {g}:{o[b]}-{o[b + n - 1]}",
-                            "code": _digest(" ".join(_said(number, ids[a:a + n])))})
+                            "code": code})
             i = a + n
     out.sort(key=lambda x: (x["file"], x["line"]))
     return out
@@ -669,19 +801,7 @@ def _said(number, ids) -> list:
 # --------------------------------------------------------------------------- what the team accepts
 
 def accepted(top) -> dict:
-    d = core.read_json(os.path.join(str(top), ACCEPTED), {}) or {}
-    rows = d.get("accepted") if isinstance(d, dict) else None
-    return {k: v for k, v in rows.items() if isinstance(v, dict) and str(v.get("why") or "").strip()} \
-        if isinstance(rows, dict) else {}
-
-
-def _write_accepted(top, rows: dict):
-    """One line per finding, in the order of the files, so that two branches rarely touch the same line."""
-    path = Path(str(top), ACCEPTED)
-    order = sorted(rows, key=lambda k: (rows[k].get("file", ""), k))
-    body = ",\n".join(f"  {json.dumps(k)}: {json.dumps(rows[k], ensure_ascii=False, sort_keys=True)}" for k in order)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    core.write_if_changed(path, f'{{"about": {json.dumps(ABOUT)},\n "accepted": {{\n{body}\n }}}}\n')
+    return deadconfig.load(top)["accepted"]
 
 
 def _sort_out(top, found, read, kinds_read) -> tuple:
@@ -705,52 +825,65 @@ def _sort_out(top, found, read, kinds_read) -> tuple:
 
 # --------------------------------------------------------------------------- the gates
 
-def added_by(top, files, base="", seconds=GATE_SECONDS) -> list:
+def added_by(top, files, base="", seconds=GATE_SECONDS, notes=None) -> list:
     """The sure findings that the change since `base` adds in these files, without the accepted ones: what the Stop hook
-    and the crew gates send back. Nothing when the time is up."""
-    until = time.monotonic() + seconds
+    and the crew gates send back. `notes`: a list that gets what was not checked, and why: the time was up, a file is
+    larger than GATE_BYTES, the configuration is broken. An empty answer with a note is no clean one. Without `seconds`
+    neither limit holds."""
+    notes = [] if notes is None else notes
+    until = None if seconds is None else time.monotonic() + seconds
     top = str(top)
     real = os.path.realpath(top)
     rels = {os.path.relpath(os.path.realpath(f), real).replace(os.sep, "/") for f in files}
     rels = sorted(f for f in rels if deadread.lang_of(f) and not f.startswith("../"))
     if not rels:
         return []
-    lines, removed = _change(top, base or _base(top)[0], rels)
-    lines = {f: v for f, v in lines.items() if v is None or v or removed}
-    if not lines:
-        return []
     try:
-        found, read, _ = find(top, files=set(lines), lines=lines, removed=removed, until=until, wide=False)
+        lines, removed = _change(top, base or _base(top)[0], rels)
+        lines = {f: v for f, v in lines.items() if v is None or v or removed}
+        large = sorted(f for f in lines if until is not None and os.path.isfile(os.path.join(top, f))
+                       and os.path.getsize(os.path.join(top, f)) > GATE_BYTES)
+        if large:
+            notes.append(f"not checked: {', '.join(large)}, over {GATE_BYTES // 1000} KB; run dev dead")
+        lines = {f: v for f, v in lines.items() if f not in large}
+        if not lines:
+            return []
+        found, read, _, _ = find(top, files=set(lines), lines=lines, removed=removed, until=until, wide=False)
+        return [x for x in _sort_out(top, found, read, ())[0] if x["sure"] == "sure"]
     except OutOfTime:
-        return []
-    return [x for x in _sort_out(top, found, read, ())[0] if x["sure"] == "sure"]
+        notes.append(f"not checked: ran out of time after {seconds:g} s; run dev dead")
+    except (deadconfig.ConfigError, GitFailed) as e:
+        notes.append(f"not checked: {e}")
+    return []
 
 
 def said(x) -> str:
     return f"{x['file']}:{x['line']} {x['kind']} `{x['name']}`"
 
 
-def message(found: list, limit: int = 8) -> str:
+def message(found: list, notes=(), limit: int = 8) -> str:
     rows = "\n".join(f"- {said(x)} ({x['id']}): {x['why']}" for x in found[:limit])
     more = f"\n- … and {len(found) - limit} more (dev dead)" if len(found) > limit else ""
-    return (f"Your change adds code that nothing uses or that can never run:\n{rows}{more}\nUse it, or delete it. If it "
-            f"must stay, say why: dev dead --accept \"<id>: <why>\", and commit {ACCEPTED}.")
+    return (f"Your change adds code that nothing in the repository uses or that can never run:\n{rows}{more}\nUse it, or look "
+            f"for what outside the repository may use it and then delete it. If it must stay, say why: dev dead --accept "
+            f"\"<id>: <why>\", and commit {ACCEPTED}." + "".join(f"\nDead code {n}." for n in notes))
 
 
-def stop_gate(top, files, since="", seconds=GATE_SECONDS) -> str | None:
+def stop_gate(top, files, since="", seconds=GATE_SECONDS, notes=None) -> str | None:
     """The Stop hook: the files a development turn edited, against the commit its session started from."""
     base = since if since and core.git(str(top), "merge-base", "--is-ancestor", since, "HEAD")[0] == 0 else \
         core.gitout(str(top), "rev-parse", "--verify", "-q", "HEAD")
-    found = added_by(top, files, base, seconds)
-    return message(found) if found else None
+    notes = [] if notes is None else notes
+    found = added_by(top, files, base, seconds, notes)
+    return message(found, notes) if found else None
 
 
 def per_module(top, module: dict, seconds: float = 20) -> dict | None:
     """{module: how many definitions, imports and blocks look dead in it} for `dev flow map`; None when reading the
     repository takes longer than that."""
     try:
-        found, _, _ = find(top, until=time.monotonic() + seconds)
-    except OutOfTime:
+        found = find(top, until=time.monotonic() + seconds)[0]
+    except (OutOfTime, GitFailed, deadconfig.ConfigError):
         return None
     return Counter(module[x["file"]] for x in found if x["file"] in module and x["kind"] != "test-only")
 
@@ -758,21 +891,29 @@ def per_module(top, module: dict, seconds: float = 20) -> dict | None:
 # --------------------------------------------------------------------------- the command
 
 def _check(x) -> str:
-    """How to make sure of a finding before deleting it."""
-    if x["kind"] == "unused-import":
-        return "delete the line, then run the file's tests: an import can also register something"
-    if x["kind"] == "unreachable":
-        return "read the lines above it: if they are right, delete it; if it should run, they are the bug"
-    if x["kind"] == "duplicate":
-        return "make one of the two call the other, or a function both call"
-    if x["kind"] == "unused-file":
-        return f"git log --oneline -- {x['file']}; ask what starts it, then delete it and run the tests"
+    """How to make sure of a finding. devkit deletes nothing, and no finding is a reason to delete by itself."""
     name = x["name"].rpartition(".")[2]
-    return f"git log -S{name} --oneline shows who used it; look for {name} in the repositories that use this one, delete it, " \
-           f"and run the tests"
+    return "Look before you delete it: " + {
+        "unused-import": "importing can also register something; delete the line, then run the file's tests",
+        "unreachable": "read the lines above it; if it should run, they are the bug",
+        "duplicate": "make one of the two call the other, or a function both call",
+        "unused-file": f"git log --oneline -- {x['file']} says who added it; ask what starts it, then run the tests",
+    }.get(x["kind"], f"git log -S{name} --oneline says who used it; search for {name} in the repositories and services that "
+                     f"use this one, then run the tests")
 
 
 def cmd(a) -> int:
+    from . import ui
+    try:
+        return _cmd(a)
+    except deadconfig.ConfigError as e:
+        ui.err(str(e))
+    except GitFailed as e:
+        ui.err(f"nothing was checked: {e}")
+    return 2
+
+
+def _cmd(a) -> int:
     from . import ui
     top = core.gitout(os.getcwd(), "rev-parse", "--show-toplevel")
     if not top:
@@ -796,11 +937,12 @@ def cmd(a) -> int:
     base, label = _base(top)
     lines, removed = _change(top, base)
     whole = a.all or a.baseline or bool(wants) or a.prune
-    keep = set(accepted(top))
+    settings = deadconfig.load(top)
+    keep = set(settings["accepted"])
     if whole:
-        found, read, tools = find(top, scope)
+        found, read, tree, tools = find(top, scope)
     else:
-        found, read, tools = _of_change(top, scope, lines, removed, keep)
+        found, read, tree, tools = _of_change(top, scope, lines, removed, keep)
     kinds = {x["kind"] for x in found} | {e.get("kind") for e in accepted(top).values()} - {"duplicate"}
     if a.duplicates:
         found += copies(top, scope, None if whole else lines)
@@ -817,7 +959,8 @@ def cmd(a) -> int:
         print(json.dumps({"scope": "all" if whole else "change", "base": None if whole else label,
                           "findings": [dict(x, check=_check(x)) for x in left], "accepted": kept,
                           "ended": [{"id": k, "file": e.get("file"), "why": e.get("why"), "what": w} for k, e, w in stale],
-                          "tools": tools}, ensure_ascii=False))
+                          "tools": tools, "left_out": settings["leave_out"], "unparsed": sorted(tree.unparsed),
+                          "unread": tree.unseen}))  # ASCII only: the same bytes in every locale
         return 1 if fails else 0
     print(ui.section("Dead code in " + ("the repository" if whole else f"the change since {label}")))
     file = None
@@ -827,15 +970,19 @@ def cmd(a) -> int:
             print(f"  {ui.bold(file)}")
         mark = ui.FAIL if x["sure"] == "sure" else ui.WARN
         print(f"    {mark} {x['id']} {x['file']}:{x['line']} {x['kind']} `{x['name']}` · {x['sure']}\n      {ui.dim(x['why'])}")
-        if x["sure"] == "sure":
-            print(ui.dim(f"      before you delete it: {_check(x)}"))
+        print(ui.dim(f"      {_check(x)}"))
     if not left:
         print(f"  {ui.OK} none: everything " + ("here" if whole else "the change adds") + " is used and can run")
     for k, e, what in stale:
         print(f"  {ui.WARN} {k} {e.get('file')} was accepted (\"{e.get('why')}\") and no longer counts: {what}. "
               f"dev dead --prune takes it out")
     for t in tools:
-        print(ui.dim(f"  {t} is configured here: its answer goes before devkit's for what it covers"))
+        print(ui.dim(f"  {t} is configured here and checks some of this too; devkit does not run it"))
+    if tree.unparsed:
+        print(f"  {ui.WARN} {len(tree.unparsed)} file(s) in syntax devkit cannot read ({', '.join(sorted(tree.unparsed)[:3])}): nothing "
+              f"is said of their code, and every name in them counts as used")
+    for x in tree.unseen:
+        print(f"  {ui.WARN} {x} could not be read, so nothing it could use is sure")
     sure = sum(x["sure"] == "sure" for x in left)
     print(ui.dim(f"\n  {sure} sure · {len(left) - sure} likely · {len(kept)} accepted with a reason"))
     if fails:
@@ -864,7 +1011,7 @@ def _accept(top, found, read, kinds, wants, a, lines) -> int:
     _, _, stale = _sort_out(top, found, read, kinds)
     for k, _, _ in stale:
         rows.pop(k, None)
-    fresh, n = 0, 0
+    fresh, n, old = 0, 0, set()
     if a.baseline:
         for x in found:
             mine = x["file"] in lines and (lines[x["file"]] is None or x["line"] in lines[x["file"]])
@@ -872,11 +1019,13 @@ def _accept(top, found, read, kinds, wants, a, lines) -> int:
                 fresh += x["id"] not in rows
             elif x["id"] not in rows:
                 wants.append((x["id"], a.why.strip()[:300]))
+                old.add(x["id"])
     for k, why in wants:
         x = by[k]
-        rows[k] = {"file": x["file"], "kind": x["kind"], "name": x["name"], "code": x["code"], "why": why}
+        rows[k] = {"file": x["file"], "kind": x["kind"], "name": x["name"], "code": x["code"], "why": why,
+                   **({"baseline": True} if k in old else {})}
         n += 1
-    _write_accepted(top, rows)
+    deadconfig.save(top, {**deadconfig.load(top), "accepted": rows})
     print(f"{ui.OK} {n} accepted" + (f", {len(stale)} taken out" if stale else "") + f" · {len(rows)} in {ACCEPTED}: commit it")
     if fresh:
         print(f"{ui.WARN} {fresh} of your own change left out: use, delete, or accept each one (dev dead)")

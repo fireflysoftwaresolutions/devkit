@@ -141,8 +141,8 @@ never move or rename repositories yourself (`dev adopt` does that, with the user
   session. If something fails or was skipped, say so plainly with the output.
 - **Build it for real.** No stubs, placeholders, TODOs, fake implementations, or sample data in delivered work. When
   deferring part of the work is in the plan and the developer wants it, track it (`dev task add "…" --why "…"`) and
-  name the task on the line: `TODO(T-…)`. The Stop hook sends untracked ones back, and a commit that would take them
-  gets a warning; `dev stubs` checks a change or the whole repository.
+  name the task on the line: `TODO(T-…)`. The Stop hook sends untracked ones back, and a commit that takes them
+  gets a warning. `dev stubs` finds them; `dev dead` finds code nothing uses.
 - **Follow the codebase.** Match existing patterns, naming, libraries, and structure. Do not introduce a new
   dependency, framework or architectural pattern without the user's agreement.
 - **No plan labels in what you deliver.** Code, comments, tests, docs, commits and PRs say what the code does and

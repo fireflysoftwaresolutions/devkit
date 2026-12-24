@@ -28,6 +28,11 @@ from devkit import progress as pg  # noqa: E402
 from test_progress import TempState  # noqa: E402
 
 
+def pending_events(agent, sid):
+    # what a session without a run is told of its CI results; it leaves the store, as the hook that tells it takes it
+    return "\n\n".join(e.get("text") or "" for e in ciwatch.take_events(agent, sid))
+
+
 FAKE = "ghp" + "_" + "abcdefghij" * 3 + "123456"  # built at runtime: no secret-shaped literal in the repository
 GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
 
@@ -331,7 +336,7 @@ class WatchTests(WatchCase):
                 orphan["state"] = "orphaned"
                 pg._save(orphan)
             ciwatch.deliver("claude", "s1", res)
-            self.assertIn("CI failed on main", ciwatch.pending_events("claude", "s1"))
+            self.assertIn("CI failed on main", pending_events("claude", "s1"))
 
 
 class ReportOnceTests(WatchCase):
@@ -363,12 +368,12 @@ class ReportOnceTests(WatchCase):
     def test_a_run_reported_before_a_restart_is_not_reported_after_it(self):
         with TempState():
             self.watch_and_deliver(sid="s1")
-            self.assertIn("CI passed on main", ciwatch.pending_events("claude", "s1"))
+            self.assertIn("CI passed on main", pending_events("claude", "s1"))
             importlib.reload(ciwatch)  # a new process: nothing the module held in memory survives
             self.point()
             (pg.SESSIONS / "claude-s2.json").write_text(json.dumps({"agent": "claude", "session": "s2"}))
             self.watch_and_deliver(sid="s2")
-            self.assertEqual(ciwatch.pending_events("claude", "s2"), "")
+            self.assertEqual(pending_events("claude", "s2"), "")
 
 
 class ConclusionTests(WatchCase):
@@ -419,8 +424,8 @@ class PendingEventTests(WatchCase):
         res = self.watch([run("success", conclusion="success")])
         with TempState() as st:
             ciwatch.deliver("claude", "s1", res)
-            self.assertIn("CI passed on main", ciwatch.pending_events("claude", "s1"))
-            self.assertEqual(ciwatch.pending_events("claude", "s1"), "")
+            self.assertIn("CI passed on main", pending_events("claude", "s1"))
+            self.assertEqual(pending_events("claude", "s1"), "")
             events = json.loads(st.sess.read_text())["ci_events"]
             self.assertEqual([e.get("delivered") for e in events], [True])
 
@@ -452,7 +457,7 @@ class PendingEventTests(WatchCase):
         with TempState():
             ciwatch.deliver("claude", "s1", failed)
             ciwatch.deliver("claude", "s1", fixed)
-            told = ciwatch.pending_events("claude", "s1")
+            told = pending_events("claude", "s1")
             self.assertIn("CI passed on main @ 2222222", told)
             self.assertNotIn("1111111", told)
 
@@ -465,7 +470,7 @@ class PendingEventTests(WatchCase):
         with TempState():
             ciwatch.deliver("claude", "s1", failed)
             ciwatch.deliver("claude", "s1", older)
-            self.assertIn("CI failed on main @ 2222222", ciwatch.pending_events("claude", "s1"))
+            self.assertIn("CI failed on main @ 2222222", pending_events("claude", "s1"))
 
 
 class WaitCase(WatchCase):
@@ -635,7 +640,6 @@ class RegistryTests(WaitCase):
         ciwatch.register(self.TARGET, by="agent", agent="claude", sid="s1", pid=dead_pid(), timeout_min=28)
         [w] = ciwatch.watches()
         self.assertEqual(w["status"], "expired")
-        self.assertEqual(ciwatch.rearm(w), "dev ci watch --wait --branch feat/x --sha abc1234 --timeout 28")
         out = Flushed()
         ciwatch.cmd_watches(argparse.Namespace(json=False), out=out)
         out.flush()
@@ -667,8 +671,8 @@ class RegistryTests(WaitCase):
             (pg.SESSIONS / "claude-s2.json").write_text(json.dumps({"agent": "claude", "session": "s2"}))
             ciwatch.deliver("claude", "s1", res)
             ciwatch.deliver("claude", "s2", res)  # another session that pushed the same commit still hears it
-            self.assertEqual(ciwatch.pending_events("claude", "s1"), "")
-            self.assertIn("CI passed on main", ciwatch.pending_events("claude", "s2"))
+            self.assertEqual(pending_events("claude", "s1"), "")
+            self.assertIn("CI passed on main", pending_events("claude", "s2"))
 
 
 class StopGateTests(WatchCase):

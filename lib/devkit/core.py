@@ -1598,21 +1598,6 @@ def dev_link() -> Path:
     return HOME / ".local" / "bin" / "dev"
 
 
-def dev_commands() -> list:
-    """Every place a shell can find `dev`: the link and `dev` in each other folder on PATH (real folder paths), except
-    folders in the workspace or a temp folder, where a repository's own bin/dev is code under review."""
-    out, seen = [], set()
-    for d in [str(dev_link().parent)] + os.environ.get("PATH", "").split(os.pathsep):
-        if not d or not os.path.isabs(d):
-            continue
-        rd = real(d)
-        if rd in seen or is_under(rd, DEV) or is_temp(rd):
-            continue
-        seen.add(rd)
-        out.append(Path(rd) / "dev")
-    return out
-
-
 def install_record() -> dict:
     """What `dev install` installed last: version, commit, path of the pinned copy, source checkout ({} if none)."""
     rec = read_json(install_record_file(), {})

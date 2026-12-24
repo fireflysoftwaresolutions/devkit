@@ -32,7 +32,6 @@ ISOLATE = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AU
            "GIT_AUTHOR_EMAIL": "ana@example.com", "GIT_COMMITTER_NAME": "Ana Dev",
            "GIT_COMMITTER_EMAIL": "ana@example.com"}
 YY, MM = time.localtime().tm_year % 100, time.localtime().tm_mon
-REAL_TEMPLATE_DIR = gitx.TEMPLATE_DIR
 
 
 # The JSON fields `gh repo view --json` and `gh pr view --json` accept (gh 2.103): gh refuses any other with
@@ -940,7 +939,8 @@ class LocalCiTests(unittest.TestCase):
             self.assertIn("sudo", got["Root"][0])
             self.assertIn("git config --global", got["Line endings"][0])
             self.assertEqual({n: got[n] for n in kept}, {n: (None, False) for n in kept})
-            self.assertIsNone(gitx.runner_setup("git config --global --get core.autocrlf", s.repo))  # a read
+            read = "git config --global --get core.autocrlf"
+            self.assertEqual(gitx.local_step(read, s.repo), read)  # it changes nothing, so it is no setup
 
     # A Linux runner's desktop setup (fonts into ~/.local/share/fonts, then fc-cache) ran as it is on this Mac: it
     # wrote into the developer's own home folder and failed on the missing fc-cache, so the project never got local

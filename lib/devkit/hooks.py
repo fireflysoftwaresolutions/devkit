@@ -1126,7 +1126,12 @@ def _dead_findings(data: dict, sess: dict) -> tuple:
         if not files:
             return top, None
         from . import dead
-        return top, dead.stop_gate(top, files, sess.get("head") or "", budget.wait(dead.GATE_SECONDS))
+        notes = []
+        msg = dead.stop_gate(top, files, sess.get("head") or "", budget.wait(dead.GATE_SECONDS), notes)
+        sess.pop("dead_unchecked", None)
+        if notes:  # no clean answer: the developer reads it at the end of the turn (stop)
+            sess["dead_unchecked"] = "devkit: dead code " + "; dead code ".join(notes) + "."
+        return top, msg
     except Exception:
         _log(f"stop dead code: {traceback.format_exc()[-300:]}")
         return None, None
@@ -1373,6 +1378,9 @@ def stop(agent: str):
                 why = gate(data, sess)
                 if why:
                     reasons.append((rule, why))
+            unchecked = sess.pop("dead_unchecked", "")
+            if unchecked:
+                out["systemMessage"] = " ".join(x for x in (out.get("systemMessage"), unchecked) if x)
             reasons += _watch_reasons(agent, data)  # members or CI can still answer: what wakes the idle session
         try:  # lessons the reply names were applied: that use keeps them alive
             from . import lessons as _les
@@ -1723,15 +1731,6 @@ def _refuse_unread_user(path: str, why: str, more: str, keys: str = ""):
           f"the change. Make the file plain JSON (UTF-8, nested at most {core.JSON_MAX_DEPTH} levels).{more}",
           file=sys.stderr)
     sys.exit(2)
-
-
-def _devkit_env_change(path: str, settings: dict, managed: bool = True) -> list:
-    """The DEVKIT_* variables of the settings' env block that differ from what devkit manages (set,
-    changed or removed), put back to devkit's values in the file (_devkit_env_fix). [] when none differ."""
-    changed, fixed = _devkit_env_fix(path, settings, managed)
-    if fixed is not None:
-        core.replace_text(path, fixed)  # its own temporary name: sessions start at once
-    return changed
 
 
 def _devkit_env_fix(path: str, settings: dict, managed: bool = True) -> tuple:
@@ -4471,7 +4470,7 @@ def crew_notices(sess: dict) -> str:
 
 
 def _background_told(agent: str, data: dict) -> str:
-    """crew_notices for the main session, taken under the session record's lock (as ciwatch.pending_events takes CI
+    """crew_notices for the main session, taken under the session record's lock (as ciwatch.take_events takes CI
     results): what it tells leaves the record in the same write, and a busy record tells nothing now and all of it
     at the next hook. A copy read earlier and patched later told a notice again whenever the patch was dropped."""
     if data.get("agent_id"):

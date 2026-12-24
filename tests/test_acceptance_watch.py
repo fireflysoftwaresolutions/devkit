@@ -13,10 +13,6 @@
 # `dev watch --wait` processes run where a scenario needs true concurrency, with short timeouts; tearDown ends every
 # process the test started and fails on any left under the sandbox.
 #
-# Tests marked known_defect reproduce a defect that holds today; each asserts the fixed behavior, so it fails now
-# (an expected failure) and passes once the fix lands: delete the marker with the fix. WATCH_SHOW_DEFECTS=1 runs them
-# as plain tests, to read why each fails.
-#
 # Tests carry comments, not docstrings (`dev test prove` leaves out tests with one).
 # Run: python3 -m unittest tests.test_acceptance_watch -v
 import json
@@ -38,7 +34,6 @@ import _sandbox  # noqa: E402  (the suite's net: stand-ins first, so no child re
 
 _hermetic.activate()
 LIB = ROOT / "lib"
-known_defect = (lambda test: test) if os.environ.get("WATCH_SHOW_DEFECTS") else unittest.expectedFailure
 GUARDED = ("codex", "claude", "brew", "gh", "glab", "osascript", "open", "terminal-notifier", "say", "afplay")
 
 # What every child runs first: devkit imported from this checkout, then the sandbox PATH back, and a tripwire on

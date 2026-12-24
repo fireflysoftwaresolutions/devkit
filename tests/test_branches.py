@@ -62,6 +62,9 @@ def git(cwd, *args, env=None):
         raise AssertionError(f"git {' '.join(args)} failed: {err or out}")
     return out
 
+# the environment of a command a crew member's lane runs
+MEMBER = {"DEVKIT_AGENT": "claude", "DEVKIT_SESSION": "claude:s1", "DEVKIT_FROM_AGENT": "a_link"}
+
 
 class Sandbox(unittest.TestCase):
     # A repository `widget` whose origin is a bare repository, with devkit's state in a temp folder.
@@ -573,7 +576,7 @@ class EmbargoHoldsTests(BackupCase):
     def test_a_crew_member_lifts_an_embargo_like_the_developer(self):
         self.branch("fix/hole", HOUR)
         self.embargo("fix/hole")
-        with mock.patch.object(backup, "crew_member", return_value="link"):
+        with mock.patch.dict(os.environ, MEMBER):
             rc, out = self.dev("branch", "embargo", "--lift", "fix/hole")
         self.assertEqual(rc, 0, out)
         self.assertEqual(branches.embargoes(PID), {})
@@ -1054,11 +1057,11 @@ class PolicyTests(BackupCase):
     def test_public_pushes_once_whatever_the_policy_and_a_crew_member_runs_it_like_the_developer(self):
         tip = self.branch("feat/x", HOUR)[-1]
         self.assertEqual(self.backup("policy", "off", "--why", "a client's fork")[0], 0)
-        with mock.patch.object(backup, "crew_member", return_value="link"):
+        with mock.patch.dict(os.environ, MEMBER):
             rc, out = self.backup("--public")
         self.assertEqual((rc, self.on_origin("feat/x")), (0, tip), out)
         self.assertEqual(branches.backup_policy(PID)["policy"], "off")  # once: the policy stays
-        with mock.patch.object(backup, "crew_member", return_value="link"):
+        with mock.patch.dict(os.environ, MEMBER):
             self.assertEqual(self.backup("policy", "on", "--why", "x")[0], 0)
         self.assertEqual(branches.backup_policy(PID)["policy"], "on")
 

@@ -891,8 +891,8 @@ class CrewAndRulesTest(Sandbox):
         from devkit import skillguard
         def skills(rules):
             return {s for r in rules for s in skillguard.required(r, "claude")}
-        self.assertIn("visual-diagnosis", skills(skillguard.rules_for_command("playwright-cli screenshot")))
-        self.assertIn("visual-diagnosis", skills(skillguard.rules_for_command("dev visual capture http://127.0.0.1/")))
+        self.assertIn("visual-diagnosis", skills([r for r, _ in skillguard.rules_for_commands(["playwright-cli screenshot"])]))
+        self.assertIn("visual-diagnosis", skills([r for r, _ in skillguard.rules_for_commands(["dev visual capture http://127.0.0.1/"])]))
         for activity in ("ux", "frontend", "accessibility", "design-system", "mobile"):
             with self.subTest(activity=activity):
                 self.assertIn("visual-diagnosis", skills(skillguard.rules_for_activity(activity)))

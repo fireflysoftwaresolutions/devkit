@@ -200,9 +200,6 @@ class Rect:
     def moved(self, dx, dy):
         return Rect(self.x + dx, self.y + dy, self.w, self.h)
 
-    def tup(self):
-        return (round(self.x, 1), round(self.y, 1), round(self.w, 1), round(self.h, 1))
-
 
 def seg_hits_rect(a, b, r: Rect, inset=2.0) -> bool:
     """Axis-aligned segment a→b crosses the rectangle interior (shrunk by inset)."""

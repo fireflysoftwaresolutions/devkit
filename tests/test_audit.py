@@ -2871,7 +2871,7 @@ class DailyFileTests(AuditCase):
         audit.publish()
         self.assertTrue((self.folder() / f"{self.day(14)}.jsonl").is_file())
         audit.AUDIT = self.elsewhere  # the machine that set it is not this one
-        self.assertIn("fix/unshipped", branches.embargo_trail("acme/app"))
+        self.assertIn("fix/unshipped", branches.embargo_trails()[0]["acme/app"])
 
     def test_verify_finds_a_day_removed_from_the_middle_of_the_daily_files(self):
         self.assertEqual(len(self.publish_three_days()), 3)

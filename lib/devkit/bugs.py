@@ -205,17 +205,6 @@ def _create(path: Path, text: str, mode: int = 0o600) -> bool:
 LOCK_WAIT = 2.0  # seconds a hook or a command waits for another process's write of the same bug file
 
 
-def _append_locked(path: Path, obj) -> bool:
-    """_append_line under the file's lock (core.file_lock), for a log that a trim rewrites under the same lock: a
-    line is never written into a copy the trim is about to replace. False when the lock stays busy for LOCK_WAIT
-    seconds or the write fails."""
-    try:
-        with core.file_lock(path, LOCK_WAIT) as got:
-            return got and _append_line(path, obj)
-    except OSError:
-        return False
-
-
 def _append_line(path: Path, obj) -> bool:
     """Append one JSON line with a single write under O_APPEND, so lines from concurrent writers never interleave."""
     data = (json.dumps(obj, separators=(",", ":"), sort_keys=True) + "\n").encode("utf-8")
@@ -258,23 +247,6 @@ def _tail_records(path: Path, limit: int = _TAIL_BYTES, has: bytes = b"") -> lis
 
 
 # --------------------------------------------------------------------------- this machine and its occurrences
-
-def install_id() -> str:
-    """A random id for this machine's devkit, created once (0600). It never leaves the machine as such."""
-    path = BUGS / "install-id"
-    try:
-        value = path.read_text().strip()
-        if re.fullmatch(r"[0-9a-f]{32}", value):
-            return value
-    except OSError:
-        pass
-    value = _hex(16)
-    if path.exists():  # unreadable or damaged: replace it whole
-        _write_text(path, value + "\n")
-        return value
-    if not _create(path, value + "\n"):  # another process created it first: theirs wins
-        return path.read_text().strip()
-    return value
 
 
 def _write_text(path: Path, text: str, mode: int = 0o600):
@@ -1638,11 +1610,6 @@ def parse_record(body: str):
     return rec
 
 
-def render_payload(payload: dict) -> str:
-    """A client payload as the body of an issue or comment: one escaped JSON block."""
-    return _json_block(payload)
-
-
 def parse_payload(body: str):
     """The payload of an issue or comment body: exactly one JSON block with devkit_bug; else None. The caller
     still validates it."""
@@ -1689,30 +1656,13 @@ def bug_titles() -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _stdlib_module(top: str) -> bool:
-    """Whether `top` is a module of Python's standard library: sys.stdlib_module_names (Python 3.10 and later), else
-    a module built into the interpreter or one that lives in the standard library's folder, outside site-packages."""
-    names = getattr(sys, "stdlib_module_names", None)
-    if names is not None:
-        return top in names
-    if top in sys.builtin_module_names:
-        return True
-    import importlib.util
-    import sysconfig
-    try:
-        origin = str(getattr(importlib.util.find_spec(top), "origin", "") or "")
-    except (ImportError, ValueError):
-        return False
-    return origin.startswith(sysconfig.get_paths()["stdlib"]) and "site-packages" not in origin
-
-
 def stdlib_namespaces() -> list:
     """The standard-library modules devkit's source imports, each by its literal name, never by a computed one:
     readable text may name the exception classes they define (_known_classes). tests/test_bugs_render.py fails when
     devkit's source imports a module this list leaves out. tomllib joins on Python 3.11 and later."""
     import __future__, _thread, argparse, ast, base64, bisect, builtins, calendar, collections  # noqa: E401
     import configparser, contextlib, contextvars, copy, csv, ctypes, dataclasses, datetime, difflib, fcntl, filecmp  # noqa: E401
-    import fnmatch, functools, getpass, glob, gzip, hashlib, hmac, html, importlib, io, itertools, json  # noqa: E401
+    import fnmatch, functools, gc, getpass, glob, gzip, hashlib, hmac, html, importlib, io, itertools, json  # noqa: E401
     import marshal, math, os, pathlib, platform, plistlib, posixpath, pty, py_compile, random, re  # noqa: E401
     import secrets, select, selectors, shlex, shutil, signal, socket, stat, statistics, string, struct  # noqa: E401
     import subprocess, sys  # noqa: E401
@@ -3634,7 +3584,7 @@ TRIM_WAIT = 30.0  # seconds `dev sleep` waits to trim a bug log; then it waits f
 
 def _trim_occurrences(cut: float) -> int:
     """Remove the occurrences older than `cut` (and torn lines). The read and the rewrite hold the log's lock, which
-    every append takes too (_append_locked), so an occurrence recorded meanwhile is never left in the replaced copy;
+    every append takes too, so an occurrence recorded meanwhile is never left in the replaced copy;
     the log is replaced whole. -> how many lines left it (0 when another process kept the lock)."""
     path = BUGS / "occurrences.jsonl"
     with core.file_lock(path, TRIM_WAIT) as got:

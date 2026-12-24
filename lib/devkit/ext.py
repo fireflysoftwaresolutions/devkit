@@ -119,9 +119,6 @@ def retired_ids(t: dict) -> set:
     return {_team_ref(agent, r) for agent in AGENTS for r in ((t.get(agent) or {}).get("retired") or [])}
 
 
-# a local MCP server runs through npx or uvx, and the pin binds the package they run: the first word after the
-# runner's options (uvx: or its --from). Only options that cannot add or swap a package come before it.
-MCP_RUNNERS = core.configschema.MCP_RUNNERS
 CODE_ENV = core.configschema.CODE_ENV
 
 

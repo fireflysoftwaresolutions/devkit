@@ -76,7 +76,7 @@ stays in the state folder. [Work states](work-states.md) describes the records, 
 | **Identity and shell** | Tells who is calling (the main session or a crew member), and reads shell commands to know what they do | `identity` `shellparse` `readonly` `laneroute` |
 | **Crew and progress** | The run and its steps, the crew and who may do what, file scopes, approvals, the checks on a member's report, and the size and stages of a change | `progress` `approvals` `coord` `crew` `raci` `dispatch` `gates` `proofrun` `codexlaunch` `lanescope` `flow` `topics` |
 | **Sessions and turns** | What a session is told at its start, keeps through a compaction, and must show in a reply; messages, waits, and other sessions | `scope` `canary` `language` `skillguard` `welcome` `continuity` `watch` `messaging` `notifications` `peers` `peerscli` |
-| **Tests** | Picks the tests a change can break, proves that tests can fail, and finds unfinished and dead code | `testx` `testaudit` `redrun` `mutants` `stubs` `dead` `deadread` |
+| **Tests** | Picks the tests a change can break, proves that tests can fail, and finds unfinished and dead code | `testx` `testaudit` `redrun` `mutants` `stubs` `dead` `deadconfig` `deadread` |
 | **Delivery and CI** | Branches, commits, pushes, pull requests, releases, the delivery policy, and CI on every host | `gitx` `gitrules` `branches` `backup` `changes` `delivery` `ci` `cistatus` `ciwatch` `pipelines` |
 | **Security and audit** | Scans for secrets and vulnerable code, and records what devkit changed or decided | `security` `audit` |
 | **Lessons and bugs** | Mistakes recorded once and recalled later, their nightly review, and devkit's own failures | `lessons` `lessonevents` `lessonlint` `lessonrules` `sleep` `ai` `bugs` |
