@@ -3064,7 +3064,7 @@ def _hung(runner, text) -> str:
         on = {}
         for ln in lines:
             with contextlib.suppress(ValueError, AttributeError):
-                e = json.loads(ln)
+                e = core.load_json(ln)
                 if e.get("Test") and e.get("Action") in ("run", "pass", "fail", "skip"):
                     on[e["Test"]] = e["Action"]
         return next((t for t, act in reversed(list(on.items())) if act == "run"), "")

@@ -295,7 +295,7 @@ def leftover_volumes() -> list:
     is in it. A volume with a name of its own is never one of them, whatever its labels say."""
     rc, out, _ = core.sh(["docker", "system", "df", "-v", "--format", "{{json .Volumes}}"], timeout=60)
     try:
-        rows = json.loads(out) if rc == 0 else []
+        rows = core.load_json(out) if rc == 0 else []
     except ValueError:
         rows = []
     found = [(str(v.get("Name")), docker_kb(v.get("Size"))) for v in rows if isinstance(v, dict) and
@@ -325,7 +325,7 @@ def _made(names: list) -> dict:
     """{name: when Docker made the volume, "2026-11-07 09:12"} for the names Docker answers for."""
     _, out, _ = core.sh(["docker", "volume", "inspect", *names], timeout=60)
     try:
-        rows = json.loads(out or "[]")
+        rows = core.load_json(out or "[]")
     except ValueError:
         rows = []
     return {str(v.get("Name")): str(v.get("CreatedAt") or "")[:16].replace("T", " ")

@@ -21,6 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 import _sandbox  # noqa: E402  (the environment of a devkit child: the suite's stand-ins first on PATH)
 from devkit import audit, bugs, cli, core, identity, ui, work, progress as pg  # noqa: E402
 from test_language_neutral_hooks import HookCase  # noqa: E402

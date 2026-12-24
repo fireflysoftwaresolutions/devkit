@@ -481,6 +481,9 @@ COMMAND_ARGS = {
     "ext update": "name:name",
     "files": "path:name?",
     "find": "pattern:text? path:name?",
+    "flow": "", "flow change": "said:text+", "flow check": "files:name+", "flow decisions": "file:name", "flow map": "",
+    "flow promise": "what:text+", "flow size": "size:name", "flow topic": "", "flow topic close": "topic:text+",
+    "flow topic reopen": "id:name",
     "free": "items:name*",
     "gc": "items:name*",
     "gh": "args:text...",
@@ -519,7 +522,7 @@ COMMAND_ARGS = {
     "progress": "", "progress add": "spec:text+", "progress assign": "which:select",
     "progress begin": "which:select", "progress block": "text:text+", "progress done": "text:text+",
     "progress confirm": "which:select",
-    "progress history": "", "progress note": "text:text+", "progress reopen": "which:select",
+    "progress history": "", "progress show": "", "progress note": "text:text+", "progress reopen": "which:select",
     "progress skip": "which:select", "progress start": "goal:text+", "progress step": "text:text+",
     "progress time": "",
     "prompt": "action:name?",
@@ -544,6 +547,7 @@ COMMAND_ARGS = {
     "task reopen": "selector:select+", "task show": "selector:select+", "task start": "selector:select+",
     "task unblock": "selector:select+",
     "team": "",
+    "test mutants": "files:name*", "test red": "tests:name*",
     "test": "", "test audit": "paths:name*", "test plan": "", "test prove": "tests:name*", "test run": "paths:name*",
     "time": "",
     "update": "",
@@ -626,8 +630,8 @@ NAME_TEXT = {
 FLAG_OPTIONS = frozenset((
     "--abort --accept-ci --affected --age --all --all-branches --all-jobs --all-projects --allow-behind --amend "
     "--apply --as-pinned --ast --auto --auto-only --cached --case-sensitive --changed --ci-passed --claim --commands "
-    "--comment --comments --continue --count --cross --discard --draft --dry-run --edit --fail-fast --failed --fill "
-    "--final --finish --fixed --for-chat --force --force-in-use --force-with-lease --forced-colors --full-path "
+    "--comment --comments --continue --count --cross --delete --discard --draft --dry-run --edit --fail-fast "
+    "--failed --fill --final --finish --fixed --for-chat --force --force-in-use --force-with-lease --forced-colors --full-path "
     "--github --global --help --history --ignore-case --include-heavy --interactive --isolated-imports --json "
     "--keep-branch --keep-going --later --latest --lift --list --listed --local --mark-passed --markdown --md --members "
     "--merge --mermaid --mine --move --name-only --names --new --no-check --no-copy --no-deps --no-git --no-index "
@@ -635,7 +639,7 @@ FLAG_OPTIONS = frozenset((
     "--outside "
     "--patch --pending --pending-launch --prerelease --preview --public --publish --queue --quiet --ready --rebase "
     "--record --recursive --refresh --regex --regions --remote --remove --replace --request-changes --resume --run "
-    "--safe --scheduled --security --sign --skip --skip-heavy --skip-packages --squash --staged --standby --stat "
+    "--safe --scheduled --security --show --sign --skip --skip-heavy --skip-packages --squash --staged --standby --stat "
     "--stdin --stop --strict --syntax --tab --tasks --team --tracked --untraced --untriaged --unverified --unwip --urgent "
     "--verbose --wait --watch --wip --word --yes -F -R -a -f -h -l -r -s -v -y"
 ).split())
@@ -2886,7 +2890,8 @@ READ_ONLY = {"help", "ls", "go", "status", "open", "overview", "standup", "dashb
              "watch", "watches"}  # a wait only tells what is new, once, and audits each wake itself (watch.wake)
 READ_SUB = {("task", "ls"), ("task", "show"), ("task", "history"), ("task", None), ("plan", "ls"), ("plan", None),
             ("lesson", "ls"), ("lesson", "show"), ("lesson", "scan"), ("lesson", "review"), ("lesson", None),
-            ("progress", None), ("progress", "time"), ("delivery", None), ("initiative", "ls"), ("initiative", "show"),
+            ("progress", None), ("progress", "time"), ("progress", "show"), ("flow", None), ("flow", "check"),
+            ("delivery", None), ("initiative", "ls"), ("initiative", "show"),
             ("wt", "ls"), ("config", "diff"), ("config", "status"), ("config", "show"), ("config", "validate"),
             ("jobs", "ls"), ("jobs", None), ("jobs", "show"), ("jobs", "logs"), ("jobs", "journal"), ("pr", "ls"),
             ("pr", "view"), ("pr", "checks"), ("pr", "diff"), ("run", "ls"), ("run", "view"), ("branch", "ls"),
