@@ -162,6 +162,8 @@ All notable changes to devkit. Versions follow CalVer `YY.MM.PATCH` (PATCH resta
 - `dev ci --run` no longer runs `uv tool install` and `pipx install` steps on your Mac.
 - `dev sec scan` lists each scanner's findings worst first and says how many it leaves out. It cut the list without a
   word, and an error could be among the hidden ones.
+- devkit's own security gate gives the same verdict on a busy machine: it repeats the rules that ran out of Semgrep's
+  fixed time, on their files, and fails only for a function that no scan finished.
 - `dev sec scan docs` scans the folder `docs`. Without `./` it was read as a project's name.
 - The registry's title of a `dev bug report --title` report names the `dev` command the text is about.
 - `dev ci --run` no longer stops with an unhandled `FileNotFoundError` when a step removes its

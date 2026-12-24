@@ -350,6 +350,33 @@ else:
     serial = "--jobs" in sys.argv and sys.argv[sys.argv.index("--jobs") + 1] == "1"
     if case == "fixpoint" or not serial:
         report["time"] = {"fixpoint_timeouts": [{"message": "Fixpoint timeout"}]}
+    elif case.startswith("slow-"):
+        # a scan that ran out of time in one place; a rescan names its files instead of the folder
+        def late(line, rules="1, first: python.test.one"):
+            return {"message": "Fixpoint timeout while performing taint analysis [rules: %s]" % rules, "location": {
+                "path": "tests/test_security_corpus.py", "start": {"line": line, "col": 1, "offset": line}}}
+        rescan = sys.argv[-1] != "."
+        if not rescan:
+            several = "2, first: python.test.one"
+            report["time"] = {"fixpoint_timeouts": [late(1, several) if case.startswith("slow-several") else late(1)]}
+        else:
+            report["paths"]["scanned"] = sys.argv[sys.argv.index("--no-git-ignore") + 1:]
+            if case == "slow-elsewhere":
+                report["time"] = {"fixpoint_timeouts": [late(2)]}
+            elif case == "slow-always":
+                report["time"] = {"fixpoint_timeouts": [late(1)]}
+            elif case == "slow-in-another-rule":
+                report["time"] = {"fixpoint_timeouts": [late(1, "1, first: python.test.two")]}
+            elif case == "slow-several" and "rescan-" not in sys.argv[sys.argv.index("--config") + 1]:
+                report["time"] = {"fixpoint_timeouts": [late(1, "1, first: python.test.two")]}
+            elif case == "slow-then-finding":
+                report["results"].append({"check_id": "security.test", "path": "tests/test_security_corpus.py"})
+            elif case == "slow-then-error":
+                report["errors"].append({"type": "Syntax error", "path": "tests/test_security_corpus.py"})
+            elif case == "slow-then-unread":
+                report["paths"]["scanned"] = []
+            elif case == "slow-then-crash":
+                status = 2
     elif case == "test-skipped":
         report["paths"]["scanned"].remove("tests/test_security_corpus.py")
     elif case == "parse-error":
@@ -398,6 +425,38 @@ sys.exit(status)
                     self.assertTrue(expected["replacements"]["artifacts"])
                 self.assertEqual(manifest["qualified_scan"]["report_sha256"],
                                  self.gate.sha256(output / "qualified.json"))
+
+    # On a busy machine Semgrep ran out of its fixed analysis time in other functions on each run of the same tree (4
+    # places, then 17), so the verdict depended on the load. What one scan finished is analyzed: the gate repeats the
+    # rules that ran out, on their files, and only a function that no scan finished for a rule fails.
+    def test_a_place_that_ran_out_of_time_passes_only_when_a_rescan_finishes_it(self):
+        self.stand_in_scanner()
+        source = self.source_tree()
+        every, one, two = self.gate.RESCANS, ["python.test.one"], ["python.test.two"]
+        expected = {  # the rules of each rescan (None: all), then the errors and the findings left
+            "slow-once": ([one], 0, 0), "slow-elsewhere": ([one], 0, 0), "slow-in-another-rule": ([one], 0, 0),
+            "slow-several": ([None, two], 0, 0), "slow-several-once": ([None], 0, 0),
+            "slow-always": ([one] * every, 1, 0),
+            "slow-then-finding": ([one], 0, 1), "slow-then-error": ([one] * every, 1, 0),
+            "slow-then-unread": ([one] * every, 1, 0), "slow-then-crash": ([one] * every, 1, 0)}
+        for case, (rules, errors, findings) in expected.items():
+            with self.subTest(case=case), mock.patch.dict(os.environ, {
+                "PATH": self.tmp.name + os.pathsep + os.environ["PATH"], "CORPUS_TEST_CASE": case,
+            }), mock.patch.object(self.gate, "ROOT", source), redirect_stdout(io.StringIO()), \
+                    mock.patch.object(self.gate, "fetch_pack", return_value=PACK):
+                output = self.out / case
+                rc = self.gate.main(["--output", str(output)])
+                qualified = json.loads((output / "manifest.json").read_text())["qualified_scan"]
+                self.assertEqual(rc, 1 if errors or findings else 0)
+                self.assertEqual([r["rules"] for r in qualified["rescans"]], rules)
+                self.assertEqual({tuple(r["files"]) for r in qualified["rescans"]},
+                                 {("tests/test_security_corpus.py",)})
+                self.assertEqual((len(qualified["errors"]), len(qualified["findings"])), (errors, findings))
+                last = qualified["rescans"][-1]
+                self.assertEqual(last["report_sha256"], self.gate.sha256(output / f"rescan-{len(rules)}.json"))
+                if rules[-1]:
+                    pack = (output / f"rescan-{len(rules)}.yml").read_text()
+                    self.assertEqual([r for r in one + two if r in pack], rules[-1])
 
     # The manifest named the rules only as the mutable registry pack p/default: no evidence said which rules ran, and
     # no replay could reuse them. The gate keeps the pack it fetched in the evidence with its hash and rule ids, both

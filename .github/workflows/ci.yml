@@ -141,6 +141,7 @@ jobs:
             ${{ env.SECURITY_EVIDENCE }}/raw.log
             ${{ env.SECURITY_EVIDENCE }}/qualified.json
             ${{ env.SECURITY_EVIDENCE }}/qualified.log
+            ${{ env.SECURITY_EVIDENCE }}/rescan-*
           if-no-files-found: error
           retention-days: 14
       - name: Dependencies (osv-scanner)

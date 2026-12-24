@@ -330,9 +330,16 @@ because no file imports their packages.
 
 The manifest records source and artifact SHA-256 values, replacements, source order, scanner image and version,
 the rules, commands, diagnostics, and the qualified verdict. Keep `manifest.json`, `rules.yml`, `raw.json`,
-`raw.log`, `qualified.json`, and `qualified.log`; CI archives them as `qualified-security-evidence` for 14 days.
+`raw.log`, `qualified.json`, `qualified.log`, and any `rescan-<n>` files; CI archives them as
+`qualified-security-evidence` for 14 days.
 
-Qualification fails for missing inventory or replacements, any timeout (including fixpoint), unexpected scanner
+Semgrep gives each function a fixed time for its taint analysis, with no option to change it, so on a busy machine a
+scan stops in other functions each time. The corpus repeats the rules that ran out, on their files, up to 12 times (with
+every rule when the scanner names only the first of several). A function that one scan finished for a rule is analyzed
+for it; one that no scan finished fails the qualification. A finding of any scan counts, and the manifest lists every
+rescan with its files, its rules (`rescan-<n>.yml`), and its report (`rescan-<n>.json`).
+
+Qualification fails for missing inventory or replacements, any timeout that no rescan settles, unexpected scanner
 errors, unreviewed findings, missing scan coverage for executable source/tests or generated artifacts, or source
 addition, deletion, or content drift. Unexplained nonzero scanner exits fail too; raw exit codes 2 or 3 require
 matching mapped syntax diagnostics.

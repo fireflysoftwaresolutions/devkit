@@ -5,7 +5,8 @@
 
 Run with the workflow's digest-pinned Semgrep image. Evidence must live outside
 the checkout. No rules are disabled: the gate evaluates the complete JSON report,
-including parse failures and fixpoint timeouts that need not affect its exit code.
+including parse failures and fixpoint timeouts that need not affect its exit code. A
+function where the analysis ran out of time is scanned again (`settle`).
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from devkit import pipelines, security  # noqa: E402
 RULES_CONFIG = "p/default"  # the registry pack the gate scans with, kept in the evidence as the rules that ran
 RULES_URL = "https://semgrep.dev/c/p/default"  # where the registry serves it (fetch_pack)
 ENGINE_VERSION = "1.182.0"
+RESCANS = 12  # how many scans may repeat what ran out of time (settle)
 ENGINE_IMAGE = "semgrep/semgrep:1.182.0@sha256:4a34048c04fef049f71665047f074cffb00cc3d89482f965a5cd151d589237af"
 NATIVE_SOURCE = "templates/macos/DevKit.m"
 NATIVE_WORKFLOW = ".github/workflows/ci.yml"
@@ -668,6 +670,58 @@ def scan_errors(report: dict, replacements=None) -> list:
     return errors
 
 
+def late_places(report: dict) -> dict:
+    """Where the taint analysis ran out of its fixed time -> {(path, line, column): the rules it ran out in}, None for
+    the rules when the engine names only the first of several. A record that names no place has None as its key:
+    nothing can show that another scan finished it."""
+    places = {}
+    for record in report.get("time", {}).get("fixpoint_timeouts", []):
+        location = record.get("location") or {}
+        start = location.get("start") or {}
+        place = (location.get("path", "").removeprefix("./"), start.get("line"), start.get("col"))
+        place = place if all(place) else None
+        only = re.search(r"\[rules: 1, first: (\S+)\]", record.get("message", ""))
+        rules = places.get(place, frozenset())
+        places[place] = rules | {only.group(1)} if only and rules is not None else None
+    return places
+
+
+def settle(report: dict, rescan) -> dict:
+    """Scan again where the analysis ran out of time, and keep as errors only the places no scan finished.
+
+    Semgrep gives each function a fixed time it offers no way to change, so on a busy machine a scan stops in other
+    functions each time. The rules it runs here read one file at a time, so a function that one scan finished for a
+    rule is analyzed for it, whatever the other scans did. Each round takes the places whose rules are known, with
+    those rules alone (seconds), then the files of the others with every rule. `rescan(files, rules, number)` ->
+    (report, return code); rules None: every rule. A rescan with any other error, or that did not read every file it
+    was given, finishes nothing. Its findings are added to the report's. -> the report to judge."""
+    late, results = late_places(report), list(report.get("results", []))
+    if not late or None in late:
+        return report
+    for number in range(1, RESCANS + 1):
+        group = {place: rules for place, rules in late.items() if rules is not None} or dict(late)
+        files = sorted({path for path, _, _ in group})
+        rules = None if None in group.values() else sorted(frozenset().union(*group.values()))
+        again, returncode = rescan(files, rules, number)
+        results += [r for r in again.get("results", []) if r not in results]
+        read = {p.removeprefix("./") for p in again.get("paths", {}).get("scanned", [])}
+        now = late_places(again)
+        if (returncode in (0, 1) and again.get("version") == ENGINE_VERSION and read >= set(files)
+                and len(scan_errors(again)) == len(again.get("time", {}).get("fixpoint_timeouts", []))
+                and None not in now):
+            for place, before in group.items():
+                after = now.get(place, frozenset())
+                if after is not None:  # None: several rules ran out here again, and only one is named
+                    late[place] = after if before is None else before & after
+                if not late[place] and late[place] is not None:
+                    del late[place]
+        if not late:
+            break
+    left = [record for record in report["time"]["fixpoint_timeouts"]
+            if late_places({"time": {"fixpoint_timeouts": [record]}}).keys() & late.keys()]
+    return dict(report, results=results, time=dict(report["time"], fixpoint_timeouts=left))
+
+
 def finding_disposition(finding: dict, qualified: Path):
     """A reviewed rule/path alone grants nothing: context and exact span must match (security.disposition, the rule
     `dev sec scan` applies to the same dispositions)."""
@@ -734,12 +788,24 @@ def retain_rules(output: Path, replay: Path = None) -> dict:
             "sha256": sha256(target), "rule_ids": ids}
 
 
-def scan(tree: Path, output: Path, name: str) -> tuple:
+def only_rules(output: Path, rules, name: str) -> Path:
+    """The kept pack cut to some rules, as the evidence file `name`. A rule starts at its `- id:` line (retain_rules
+    reads the ids there); what a cut leaves attached to a rule can only add rules to it."""
+    head, *blocks = re.split(r"(?m)^(?=- id: )", (output / "rules.yml").read_text(encoding="utf-8"))
+    kept = [block for block in blocks if re.match(r"- id: *(\S+)", block).group(1) in rules]
+    if len(kept) != len(set(rules)):
+        raise ValueError("a rule that ran out of time is not in the kept rule pack")
+    target = output / name
+    target.write_text(head + "".join(kept), encoding="utf-8")
+    return target
+
+
+def scan(tree: Path, output: Path, name: str, targets=(".",), rules="rules.yml") -> tuple:
     # `dev sec scan` and this gate share one Semgrep command (security.semgrep_command): serial, with no per-rule
     # wall-clock timeout, and package rules left out only where no file imports their packages. Both scans run the
     # rules retain_rules kept in the evidence.
-    command = security.semgrep_command(tree, config=str(output / "rules.yml")) + [
-        "--error", "--max-target-bytes", "0", "--no-git-ignore", "."]
+    command = security.semgrep_command(tree, config=str(output / rules)) + [
+        "--error", "--max-target-bytes", "0", "--no-git-ignore", *targets]
     with (output / f"{name}.json").open("w") as stdout, (output / f"{name}.log").open("w") as stderr:
         result = subprocess.run(command, cwd=tree, stdout=stdout, stderr=stderr, timeout=2700)
     report = json.loads((output / f"{name}.json").read_text(encoding="utf-8"))
@@ -781,12 +847,20 @@ def main(argv=None) -> int:
         manifest["raw_scan"] = dict(raw_run, **raw_verdict)
         write_json(output / "manifest.json", manifest)
         report, run = scan(output / "qualified", output, "qualified")
-        verdict = evaluate(report, run["returncode"], output / "qualified")
+        rescans = []
+
+        def rescan(files, rules, number):
+            pack = only_rules(output, rules, f"rescan-{number}.yml").name if rules else "rules.yml"
+            again, record = scan(output / "qualified", output, f"rescan-{number}", files, pack)
+            rescans.append(dict(record, files=files, rules=rules))
+            return again, record["returncode"]
+
+        verdict = evaluate(settle(report, rescan), run["returncode"], output / "qualified")
         missing = coverage_gaps(manifest, report)
         changed = [name for name, digest in manifest["sources"].items()
                    if not (ROOT / name).is_file() or sha256(ROOT / name) != digest]
         added = sorted(set(source_files(ROOT)) - manifest["sources"].keys())
-        manifest["qualified_scan"] = dict(run, **verdict, unscanned_sources_or_artifacts=missing,
+        manifest["qualified_scan"] = dict(run, **verdict, rescans=rescans, unscanned_sources_or_artifacts=missing,
                                          changed_sources=changed, added_sources=added)
         manifest["passed"] = bool(verdict["passed"] and raw_verdict["passed"] and not missing
                                   and not changed and not added)
