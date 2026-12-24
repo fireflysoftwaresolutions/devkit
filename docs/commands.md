@@ -2083,7 +2083,7 @@ use devkit and still run, and asks once in a terminal: restart them after the up
 
 | The checkout is | `dev update` |
 | --- | --- |
-| At a release tag (how the installer leaves it) | Fetches the tags and checks out the newest release, the highest `vYY.MM.PATCH` compared as numbers (`v26.11.10` is newer than `v26.11.2`); at the newest release already, it says so and stops without `dev install` |
+| At a release tag (how the installer leaves it) | Fetches the tags and checks out the newest release, the highest `vYY.MM.PATCH` compared as numbers (`v26.11.10` is newer than `v26.11.2`); at the newest release already, it says so and runs `dev install` only when the hooks do not run that release (after a rollback, or an install that stopped) |
 | On a branch | `git pull --ff-only`; `dev install` then pins the new commit only after `bin/dev ci --run` passes for it |
 | At a commit that is neither a release nor a branch | Refuses, and says how to check out a release or a branch |
 | Changed: tracked files have local changes | Refuses, and changes nothing; commit or discard the changes first |

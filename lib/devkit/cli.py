@@ -2373,9 +2373,16 @@ def cmd_update(a):
     print(f"{ui.ARROW} updating {tilde(home)}")
     rc, message, install = update_checkout(home)
     print(f"  {ui.OK if rc == 0 else ui.FAIL} {message}")
-    if rc != 0 or not install:
+    if rc != 0:
         return rc
+    if not install:  # the checkout is at the newest release; the hooks may not be, after a rollback or a stopped install
+        from . import setup
+        due = setup.install_due(home)
+        if not due:
+            return 0
+        print(f"  {ui.WARN} {due}: installing it now")
     # pins the release; the developer already chose to go on above, so the install does not ask again
+    sys.stdout.flush()  # into a pipe, what was printed above is still in this process's buffer
     os.execv(sys.executable, [sys.executable, "-I", "-S", str(home / "bin" / "dev"), "install", "--yes"])
 
 

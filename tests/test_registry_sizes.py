@@ -5,6 +5,7 @@
 # a scheduled job killed at its time limit kept nothing, because every size was stored after the last one. Tests carry
 # comments, not docstrings (`dev test prove` leaves out tests with one). Run: python3 -m unittest
 # tests.test_registry_sizes
+import argparse
 import json
 import sys
 import tempfile
@@ -20,7 +21,7 @@ import _hermetic  # noqa: E402
 
 _hermetic.activate()
 
-from devkit import audit, core, registry, work  # noqa: E402
+from devkit import audit, cli, core, gc, registry, work  # noqa: E402
 
 HOUR, DAY = 3600, 86400
 
@@ -85,6 +86,29 @@ class DailySizeTests(SizeCase):
         self.assertEqual([c.args[0] for c in du.call_args_list], [str(self.worktree)])
         [p] = [p for p in reg["projects"] if p["id"] == "acme/api"]
         self.assertEqual((p["size_kb"], p["worktrees"][0]["size_kb"]), (100, 7))
+
+
+class JobSizeTests(SizeCase):
+    # the hourly scheduled sync measures only the sizes older than a day: one measured two hours ago is kept
+    def test_the_scheduled_sync_measures_only_sizes_older_than_a_day(self):
+        self.cached(main=2 * HOUR, worktree=2 * DAY)
+        args = argparse.Namespace(session=None, finish=False, offline=False, scheduled=True, no_push=False,
+                                  quiet=True, renew=None, delay=0, flush_at=0)
+        with mock.patch.object(core, "du_kb", return_value=7) as du:
+            reg = cli._sync_map(args)
+        self.assertEqual([c.args[0] for c in du.call_args_list], [str(self.worktree)])
+        [p] = [p for p in reg["projects"] if p["id"] == "acme/api"]
+        self.assertEqual((p["size_kb"], p["worktrees"][0]["size_kb"]), (100, 7))
+
+    # the nightly gc reuses the sizes the sync measured that day instead of measuring every project again
+    def test_gc_reuses_the_sizes_measured_that_day(self):
+        self.cached(main=2 * HOUR, worktree=5 * HOUR)
+        args = argparse.Namespace(apply=False, verbose=False, yes=False, auto_only=False)
+        with mock.patch.object(core, "du_kb", return_value=7) as du, \
+                mock.patch.object(gc, "plan", return_value={"actions": [], "notes": [], "reclaimable_kb": 0}), \
+                mock.patch("builtins.print"):
+            self.assertEqual(cli._gc_unattended(args), 0)
+        self.assertEqual(du.call_count, 0)
 
 
 if __name__ == "__main__":

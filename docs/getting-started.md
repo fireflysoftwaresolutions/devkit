@@ -608,7 +608,7 @@ the first session of the day and `dev status` then name a pending release (see
 
 The installer leaves devkit at a release tag, so `dev update` follows releases: it fetches the tags and checks out the
 newest release when it is newer, then runs `dev install`, which pins that release; when devkit is at the newest
-release already, it says so and changes nothing. A checkout on a branch, which is how you work on devkit itself, gets
+release already and its install finished, it says so and changes nothing. A checkout on a branch, which is how you work on devkit itself, gets
 `git pull --ff-only` instead, and `dev install` pins the new commit only after `bin/dev ci --run` passes for it.
 `dev update` refuses to start while tracked files have local changes. Running the installer again also moves a release
 checkout to the newest release. Updating reapplies your saved agents, stacks, frameworks, hosts, clouds, optional skill groups,
