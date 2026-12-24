@@ -51,7 +51,8 @@ confirms; it does not find problems for you.
 
    `--resume` runs the failed steps, the steps that never ran, and the passed steps the changes since can affect; a
    test step runs only its failed and affected tests (see
-   [Testing › After a CI step fails](testing.md#after-a-ci-step-fails)).
+   [Testing › After a CI step fails](testing.md#after-a-ci-step-fails)). It says which changed file makes a step run
+   again (see [What a resumed run keeps](#what-a-resumed-run-keeps)).
 
 4. Check that HEAD has evidence:
 
@@ -156,6 +157,28 @@ What devkit does not reproduce:
 `dev ci --commands` and the test gate that `dev delivery` detects leave out the same runner-only setup, so the three
 agree on what runs here: they list a step that installs and runs a scanner as the scan alone. Dependency installs
 such as `npm ci` stay listed.
+
+## What a resumed run keeps
+
+`dev ci --run --resume` keeps a passed step only when devkit can show that no file changed since then reaches it. When
+in doubt, the step runs again, and its line names the file:
+
+```text
+  ✓ test › Client suites  kept: passed on 4c8e363 · no change since reaches its tests
+  test › Integration: the whole step (e2e/pages.py changed: pyproject.toml names e2e, so a test here could read it)
+```
+
+A test suite is kept when all of these hold:
+
+- Its command is one plain test command. devkit reads past `uv run` and its usual options, a `package.json` script that
+  is one test command (`pnpm --dir client run test:unit`), and options that pick fewer tests (`-m integration`). A
+  chain (`&&`), a pipeline, a shell variable, a `make` target, or your own script proves nothing.
+- The import graph of `dev test` finds no test of the suite that a changed file can reach.
+- Each changed file is outside the folders the suite collects its tests from, and neither the command nor another file
+  names the folder that holds it. Documents, workflows, lockfiles, linter settings, and `package.json` scripts do not
+  count as naming it.
+
+Any other passed step is kept when only documents or CI host settings changed.
 
 ## The evidence
 

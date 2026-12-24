@@ -6,3 +6,6 @@
   for a workflow that only a tag or a closed pull request starts.
 - `dev ci --run` no longer skips a job quietly because its `if:` holds a word such as `release` or `github.ref`. A
   condition that can be true on a pull request runs, or blocks the evidence when devkit cannot tell.
+- `dev ci --run --resume` keeps a passed test suite that no changed file can reach also when its command goes through
+  `uv run` options, a package script, or `-m`/`-k`, or when the change is in a folder the suite does not collect. It
+  names the changed file that makes a step run again.

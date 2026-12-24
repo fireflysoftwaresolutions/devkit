@@ -3365,6 +3365,192 @@ def _reads_every_file(cmd: str) -> bool:
     return bool(READS_EVERY_FILE.search(cmd or ""))
 
 
+# Options of a test command that only pick fewer of its tests, each with its value: what a change can reach is judged
+# on the whole suite, which holds them
+_PICKS = {"pytest": {"-k", "-m", "--deselect"}, "jest": {"-t", "--testNamePattern", "--shard"},
+          "vitest": {"-t", "--testNamePattern", "--shard"}}
+_UV_FLAGS = {"--frozen", "--locked", "--no-sync", "--isolated", "--all-extras", "--all-groups", "--all-packages",
+             "--no-dev", "--dev", "--offline", "--exact", "--quiet", "-q"}
+_UV_VALUES = {"--python", "-p", "--extra", "--group", "--only-group", "--no-group", "--with", "--package"}
+
+
+def _suite_of(run: str, cwd: str, top: str):
+    """The test suite one plain command runs, or runs a part of -> testx's runner for the whole suite, or None when the
+    command proves nothing. It reads past `uv run`'s options (`uv run --python 3.11 pytest`), a package script that is
+    one test command (`pnpm --dir client run test:unit`), and options that pick fewer tests (`-m integration`).
+    A pipeline, a chain, a shell variable, any other command or an option devkit does not know is None."""
+    from . import testx
+    if re.search(r"[\n;|&<>`$]", run.strip()):
+        return None
+    try:
+        argv = shlex.split(run)
+    except ValueError:
+        return None
+    while argv and re.fullmatch(r"[A-Za-z_]\w*=.*", argv[0]):
+        argv.pop(0)
+    if argv[:2] == ["uv", "run"]:
+        k = 2
+        while k < len(argv) and argv[k].startswith("-"):
+            name, eq, _ = argv[k].partition("=")
+            if name in _UV_VALUES:
+                k += 1 if eq else 2
+            elif argv[k] in _UV_FLAGS:
+                k += 1
+            else:
+                return None
+        argv = argv[k:]
+    if argv[:1] in (["npm"], ["pnpm"], ["yarn"]):
+        script = _package_script(argv, cwd)
+        if script is None:
+            return None
+        argv, cwd = script
+    if argv[:1] in (["npx"], ["bunx"]) or argv[:2] in (["pnpm", "exec"], ["yarn", "exec"]):
+        argv = argv[2 if argv[1:2] == ["exec"] else 1:]
+    words = [os.path.basename(w) for w in argv]
+    at = 2 if len(words) > 2 and re.fullmatch(r"python[\d.]*", words[0]) and words[1] == "-m" else 0
+    tool = {"py.test": "pytest"}.get(words[at], words[at]) if len(words) > at else ""
+    if tool not in _PICKS:
+        return None
+    kept, k = argv[:at + 1], at + 1
+    while k < len(argv):
+        name, eq, _ = argv[k].partition("=")
+        if name in _PICKS[tool]:
+            k += 1 if eq else 2
+            continue
+        kept.append(argv[k])
+        k += 1
+    if not core.is_under(cwd, top):
+        return None
+    return testx.recognize(" ".join(shlex.quote(w) for w in kept), cwd, top)
+
+
+def _package_script(argv, cwd: str):
+    """What `npm|pnpm|yarn [--prefix|--dir|-C <folder>] [run] <script> [-- arguments]` runs -> (its words, its folder),
+    or None when the script is not one plain command, or npm would run another script before or after it."""
+    rest, options = argv[1:], {"npm": ("--prefix", "-C"), "pnpm": ("--dir", "-C"), "yarn": ("--cwd",)}[argv[0]]
+    while rest and rest[0].partition("=")[0] in options:
+        name, eq, folder = rest[0].partition("=")
+        folder, rest = (folder, rest[1:]) if eq else ((rest[1] if len(rest) > 1 else ""), rest[2:])
+        cwd = os.path.normpath(os.path.join(cwd, folder))
+    if rest[:1] == ["exec"]:
+        return rest[1:], cwd
+    if rest[:1] == ["run"]:
+        rest = rest[1:]
+    elif rest[:1] not in (["test"], ["t"]):
+        return None
+    if not rest or rest[0].startswith("-"):
+        return None
+    name = "test" if rest[0] == "t" else rest[0]
+    data = core.read_json(os.path.join(cwd, "package.json"), {})
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    body = scripts.get(name) if isinstance(scripts, dict) else None
+    if not isinstance(body, str) or f"pre{name}" in scripts or f"post{name}" in scripts or \
+            re.search(r"[\n;|&<>`$]", body):
+        return None
+    try:
+        words = shlex.split(body)
+    except ValueError:
+        return None
+    return words + [w for w in rest[1:] if w != "--"], cwd
+
+
+def _test_places(runner, top: str) -> list:
+    """The folders and files a runner collects its tests from, relative to `top`; [] when it can be anywhere below its
+    root: the paths its command names, else unittest's start folder or pytest's testpaths."""
+    from . import testx
+    root = "" if runner["root"] == "." else runner["root"]
+    places = list(runner.get("scope") or [])
+    if not places and runner.get("start") not in (None, "", "."):
+        places = [os.path.join(root, runner["start"])]
+    if not places and runner["name"] == "pytest":
+        rules = testx._pytest_config(top, root)
+        places = [os.path.join(root, x) for x in (rules[1] or [])] if rules else []
+    places = [os.path.normpath(x).replace("\\", "/") for x in places]
+    return [] if any(x == "." or x.startswith("..") or re.search(r"[*?\[]", x) for x in places) else places
+
+
+# Sections and keys of pyproject.toml that name a folder without letting a test read it: linters, coverage, and the
+# folders pytest stays out of
+_LINT_SECTION = re.compile(r"(?ms)^\[tool\.(?:ruff|mypy|black|pyright|basedpyright|coverage|isort|pylint)\b.*?"
+                           r"(?=^\[|\Z)")
+_STAYS_OUT = re.compile(r"(?ms)^[ \t]*norecursedirs[ \t]*=[ \t]*(?:\[.*?\]|[^\n]*)")
+
+
+def _names_folder(top: str, folder: str) -> str:
+    """The first file outside `folder` (or besides it, when it is a file) that names it, so that a test could read or
+    import what it holds: code, a setting such as a search path, or a link into it. Documents, workflows, lockfiles,
+    package.json's scripts and linter settings do not count. "?" when git cannot say, "" when no file names it."""
+    name = folder.rpartition("/")[2]
+    word = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
+    skip = [f":(exclude,top,glob)**/{x}" for x in ("*.md", "*.lock", "pnpm-lock.yaml", "package-lock.json")]
+    rc, out, _ = core.git(top, "grep", "-lzIF", "--untracked", "-e", name, "--", ":(top)",
+                          f":(exclude,top){folder}", ":(exclude,top).github", *skip)
+    if rc not in (0, 1):
+        return "?"
+    for f in out.split("\0") if rc == 0 else ():
+        try:
+            text = (Path(top) / f).read_text(errors="replace") if f else ""
+        except OSError:
+            return f
+        if f.rpartition("/")[2] == "package.json":
+            data = core.read_json(Path(top) / f, None)
+            text = json.dumps({k: v for k, v in data.items() if k != "scripts"}) if isinstance(data, dict) else text
+        elif f.rpartition("/")[2] == "pyproject.toml":
+            text = _STAYS_OUT.sub("", _LINT_SECTION.sub("", text))
+        if word.search(text):
+            return f
+    rc, out, _ = core.git(top, "ls-files", "-s", "-z")
+    if rc != 0:
+        return "?"
+    links = [x.partition("\t")[2] for x in out.split("\0") if x.startswith("120000 ")]
+    return next((f for f in links if core.is_under(Path(top) / f, Path(top) / folder)), "")
+
+
+def _apart(f: str, places) -> str:
+    """The highest folder that holds `f` and none of `places`, or `f` itself when each of its folders holds one."""
+    from . import testx
+    parts = f.split("/")
+    for k in range(1, len(parts)):
+        d = "/".join(parts[:k])
+        if not any(testx._under(x, d) or testx._under(d, x) for x in places):
+            return d
+    return f
+
+
+def _reaches(top: str, runner, run: str, changed, cache) -> tuple:
+    """The first changed file that can reach the tests of `runner` -> (file, why), or None when none can. devkit's
+    import graph (testx) says which tests each file reaches. A file that reaches none of the suite's is out of its
+    reach only when it is also apart from where the suite collects its tests, and neither the command nor any file
+    elsewhere names the folder that holds it (_names_folder)."""
+    from . import testx
+    key = ("repo", tuple(changed))
+    if key not in cache:
+        cache[key] = testx._Repo(top, extra=changed)
+    repo, root = cache[key], runner["root"]
+    places = _test_places(runner, top) or ([] if root == "." else [root])
+    for f in changed:
+        if ("one", f) not in cache:
+            cache[("one", f)] = testx._one(repo, f)
+        mode, tests, why, folder = cache[("one", f)]
+        if mode == "none" or testx._tool_config(f):
+            continue
+        if any(testx._lang(t) == runner["lang"] and testx._under(t, root) and
+               (not places or any(testx._under(t, x) for x in places)) for t in tests):
+            return f, why
+        if not places or any(testx._under(f, x) for x in places) or (mode == "all" and (folder == "." or any(
+                testx._under(x, folder) or testx._under(folder, x) for x in places))):
+            return f, why
+        away = _apart(f, places)
+        name = away.rpartition("/")[2]
+        if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", run):
+            return f, f"the command names {name}"
+        if ("named", away) not in cache:
+            cache[("named", away)] = _names_folder(top, away)
+        if cache[("named", away)]:
+            return f, f"{cache[('named', away)]} names {away}, so a test here could read it"
+    return None
+
+
 def _resume_plan(c, s, rec, tree, cache):
     """-> ("kept" | "partial" | "full", detail) for one step on `tree`, from its last recorded result. A step whose
     outputs are read later runs whole, or is kept with the outputs it recorded; a step that reads values from earlier
@@ -3401,14 +3587,22 @@ def _resume_decision(c, s, rec, tree, cache):
     host = _resume_host(c, rec["tree"], tree, changed, cache)
     if host and not _reads_every_file(s["run"]):  # a scanner reads the workflow too: a comment can leak a key
         return "kept", host
-    if runner:
-        return "partial", {"runner": runner, "failed": [], "changed": changed}
+    suite = runner or _suite_of(s["run"], s["cwd"], c.top)
+    if suite:
+        hit = _reaches(c.top, suite, s["run"], changed, cache)
+        if not hit:
+            return "kept", "no change since reaches its tests"
+        if not runner:
+            return "full", f"{hit[0]} changed: {hit[1]}"
+        return "partial", {"runner": runner, "failed": [], "changed": changed, "cause": hit[0]}
     key = ("radius", rec["tree"])
     if key not in cache:
         cache[key] = testx.blast_radius(c.top, changed)
     if cache[key]["mode"] == "none" and not _reads_every_file(s["run"]):
         return "kept", "only docs changed since"
-    return "full", f"{len(changed)} file(s) changed since"
+    first = next((f for f, why in cache[key]["reasons"] if why != "docs: no tests"), changed[0])
+    more = f" and {len(changed) - 1} more file(s)" if len(changed) > 1 else ""
+    return "full", f"{first}{more} changed, and its command does not say which files it reads"
 
 
 # The run's own values while run_local_ci replays it: each step writes its outputs to a $GITHUB_OUTPUT file of its
@@ -3909,6 +4103,8 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
         longest = _longest_pass(history.get(key))
         decision, detail = _resume_plan(c, s, rec, tree, cache) if resume and tree else ("full", None)
         res = None
+        if decision == "full" and detail:  # --resume: why a step that may have passed runs again
+            info(f"{label}: the whole step ({detail})")
         if decision == "partial":
             runner = detail["runner"]
             runner["env"] = dict(runner.get("env") or {})
@@ -3931,10 +4127,11 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
         outputs = None
         if res is not None:
             rc, secs, n_tests = (1 if res["failures"] else 0), res["secs"], res["count"]
+            cause = f" · {detail['cause']} changed" if detail.get("cause") else ""
             base = rec.get("base") or {"sha": rec.get("sha"), "tree": rec.get("tree")}
             partials = ((rec.get("partials") or []) + [{"sha": sha, "tree": tree, "tests": res["count"]}])[-5:]
             print(f"  {ui.OK if rc == 0 else ui.FAIL} {label}  "
-                  f"{ui.dim(f're-ran {n_tests} failed or affected test(s) · {_fmt_secs(secs)}')}")
+                  f"{ui.dim(f're-ran {n_tests} failed or affected test(s) · {_fmt_secs(secs)}' + cause)}")
             for fx in res["failures"][:10]:
                 where = f"{fx['file']}:{fx['line']}" if fx["file"] and fx["line"] else fx["file"] or fx["id"]
                 print(f"      {where}  {fx['id']}")

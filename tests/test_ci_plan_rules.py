@@ -1,16 +1,21 @@
 # Copyright (c) 2026 Firefly Software Solutions Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""What `dev ci --run` plans, by GitHub's own rules.
+"""What `dev ci --run` plans and what `--resume` keeps, by GitHub's own rules.
 
 - A value written over several lines (`>-`, `|`, a plain value that goes on) reaches the step as YAML reads it.
 - A job GitHub skips takes the jobs that wait for it with it, and a workflow that only runs on tags or on a closed
   pull request is no check of a change.
+- `--resume` keeps a passed test suite only when its command and the repository's files show that no changed file can
+  reach its tests; otherwise it runs again and the file that caused it is named.
 
 Offline: the gitx Sandbox (real repositories). Run: python3 -m unittest tests.test_ci_plan_rules -v
 """
+import json
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -102,6 +107,79 @@ class WorkflowsThatCheckNoChange(unittest.TestCase):
             with self.subTest(on=on):
                 got = plan(f"name: CI\non:{on}\njobs:\n" + job("lockers"))["lockers"]
                 self.assertEqual((got["skip"] is None, got["blocking"]), (planned, False), got["skip"])
+
+
+SUITE = {
+    "pyproject.toml": "[project]\nname = 'lockers'\nversion = '1'\n\n[tool.ruff]\nexclude = ['e2e']\n",
+    "lockers.py": "def free():\n    return 3\n",
+    "tests/test_lockers.py": "import lockers\n\n\ndef test_free():\n    assert lockers.free() == 3\n",
+    "e2e/test_door.py": "from pages import DOOR\n\n\ndef test_door():\n    assert DOOR\n",
+    "e2e/pages.py": "DOOR = 1\n",
+}
+# The step's command stays devkit's to read; `uv` and `pytest` on PATH are stand-ins that note each run.
+STUB = "#!/bin/sh\necho \"$(basename \"$0\") $*\" >> \"$RUNS_LOG\"\n"
+
+
+class ResumeKeepsWhatAChangeCannotReach(unittest.TestCase):
+    def resume(self, s, change, command="uv run --python 3.11 pytest tests -m 'not slow'", files=None):
+        """Pass the step, commit `change`, resume -> (output, how often the step's command ran)."""
+        for path, text in dict(SUITE, **(files or {})).items():
+            s.write(path, text)
+        s.write(".github/workflows/ci.yml", "name: CI\non: [pull_request]\njobs:\n  test:\n"
+                f"    runs-on: ubuntu-latest\n    steps:\n      - name: Floor\n        run: {command}\n")
+        s.branch("feat/lockers")
+        s.commit("feat: lockers")
+        tools, log = s.root / "tools", s.root / "runs.log"
+        tools.mkdir()
+        for name in ("uv", "pytest", "pnpm"):
+            (tools / name).write_text(STUB)
+            (tools / name).chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "RUNS_LOG": str(log)}):
+            rc, out, err = G.dev("ci", "--run")
+            self.assertEqual(rc, 0, out + err)
+            for path, text in change.items():
+                s.write(path, text)
+            s.commit("test: change")
+            rc, out, err = G.dev("ci", "--run", "--resume")
+            self.assertEqual(rc, 0, out + err)
+        return out + err, len(log.read_text().splitlines())
+
+    def test_a_suite_no_changed_file_reaches_is_kept(self):
+        cases = {"a test elsewhere": {"e2e/test_door.py": SUITE["e2e/test_door.py"] + "    assert DOOR == 1\n"},
+                 "a helper elsewhere": {"e2e/pages.py": "DOOR = 2\n"}}
+        for name, change in cases.items():
+            with self.subTest(name), G.Sandbox() as s:
+                out, runs = self.resume(s, change)
+                self.assertIn("kept", out)
+                self.assertEqual(runs, 1)
+
+    def test_a_package_script_is_kept_when_only_another_folder_changed(self):
+        client = {"client/package.json": json.dumps({"scripts": {"test:unit": "vitest run src"}}),
+                  "client/src/door.test.ts": "import { door } from './door'\n",
+                  "client/src/door.ts": "export const door = 1\n"}
+        with G.Sandbox() as s:
+            out, runs = self.resume(s, {"e2e/pages.py": "DOOR = 2\n"}, "pnpm --dir client run test:unit", client)
+            self.assertIn("kept", out)
+            self.assertEqual(runs, 1)
+
+    def test_a_suite_that_can_reach_the_change_runs_again_and_the_file_is_named(self):
+        reader = {"tests/test_pages.py": "from pathlib import Path\n\nHERE = Path('e2e')\n"}
+        path = {"pyproject.toml": SUITE["pyproject.toml"] + "\n[tool.pytest.ini_options]\npythonpath = ['e2e']\n"}
+        cases = {"the code under test": ({"lockers.py": "def free():\n    return 1 + 2\n"}, "lockers.py", {}, None),
+                 "code that names the folder": ({"e2e/pages.py": "DOOR = 2\n"}, "e2e/pages.py", reader, None),
+                 "a setting that names it": ({"e2e/pages.py": "DOOR = 2\n"}, "pyproject.toml names e2e", path, None),
+                 "the project file": ({"pyproject.toml": SUITE["pyproject.toml"] + "# note\n"}, "pyproject.toml", {},
+                                      None),
+                 "a command that proves nothing": ({"e2e/pages.py": "DOOR = 2\n"}, "e2e/pages.py", {},
+                                                   "uv run pytest tests && uv run pytest tests"),
+                 "a suite that collects everywhere": ({"e2e/pages.py": "DOOR = 2\n"}, "e2e/pages.py", {},
+                                                      "uv run --python 3.11 pytest")}
+        for name, (change, named, files, command) in cases.items():
+            with self.subTest(name), G.Sandbox() as s:
+                out, runs = self.resume(s, change, *([command] if command else []), files=files)
+                self.assertNotIn("kept", out)
+                self.assertRegex(out, rf"Floor: the whole step \(.*{named}")
+                self.assertGreater(runs, 1)
 
 
 if __name__ == "__main__":
