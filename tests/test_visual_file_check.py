@@ -8,10 +8,13 @@
 # tests that draw skip and say which is missing. Tests carry comments, not docstrings: `dev test prove` leaves out
 # tests with a docstring. Run: python3 -m unittest tests.test_visual_file_check
 import http.server
+import os
+import stat
 import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
@@ -320,6 +323,17 @@ class CommandTest(FileCase):
         self.assertEqual(self.dev("check", str(out), "--only", "clipped-text")[0], 0)
         self.assertEqual(list(self.scratch.iterdir()), [])
         self.assertFalse(self.records.exists() or self.local.exists())
+
+    def test_the_folder_the_picture_is_written_to_is_the_users_alone(self):
+        seen = []
+
+        def drive(request, cwd):
+            seen.append(stat.S_IMODE(os.stat(request["store"]).st_mode))
+            raise store.VisualError("seen enough")
+        self.addCleanup(os.umask, os.umask(0))
+        with mock.patch.object(store, "_run_capture", drive), self.assertRaises(store.VisualError):
+            file_check.check(self.file("a.svg", svg(box(40, 40))))
+        self.assertEqual(seen, [0o700])
 
     def test_what_is_not_a_file_to_check_is_refused_with_the_way_that_works(self):
         for name, text, says in (("deck.pdf", "%PDF-1.4", "dev visual screen"), ("note.svg", "<p>none</p>", "no SVG a browser draws"),

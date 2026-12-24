@@ -35,7 +35,6 @@ from .. import core
 from .map import clean_record, mac_name
 
 ID = re.compile(r"^V[ACF]-[0-9a-z]{4,40}$")
-SIGNAL_ID = re.compile(r"^V[AC]-[0-9a-z]{4,40}#\d{1,5}$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
 DIAGRAM = re.compile(r"^[a-z0-9][a-z0-9._-]{0,60}$")
 # a machine id in a history line where devkit writes one: a verification names the Mac that took the picture before by

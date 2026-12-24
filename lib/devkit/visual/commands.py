@@ -800,13 +800,6 @@ def cmd_map_attach(a):
         print("Nothing to attach: every capture is on its screen, or matches none.")
 
 
-def _where(s: dict) -> str:
-    an = s.get("anchor") or {}
-    if an.get("journey"):
-        return f"{an['journey']}" + (f" step {an['step']}" if an.get("step") else "")
-    return an.get("edge") or an.get("node") or ""
-
-
 @_refusing
 def cmd_map_check(a):
     """dev visual map check: the structure signals of the map and the audit's walks, kept on the audit."""

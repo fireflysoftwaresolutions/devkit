@@ -187,9 +187,8 @@ def _of_file(states: list) -> list:
 def check(path, *, viewports=None, theme=None, steps=(), next_=None, only=None, remote=False, cwd=None) -> dict:
     path, cwd = Path(path), Path(cwd or os.getcwd())
     sizes = store._viewports(viewports) if viewports else None
-    folder = tempfile.mkdtemp(prefix="devkit-visual-file-")
+    folder = tempfile.mkdtemp(prefix="devkit-visual-file-")  # mkdtemp makes it 0700
     try:
-        os.chmod(folder, 0o700)
         url, drawing, problems = path.resolve().as_uri(), path.suffix.lower() == ".svg", []
         if drawing:
             root = _svg(path)
