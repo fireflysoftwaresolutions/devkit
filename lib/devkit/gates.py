@@ -74,6 +74,8 @@ PASSED = "crew_passed"
 # always, a ✓ on one step only when `approves` (its proofs also hold for a positive report; `missing` names those
 # that do not).
 HEARD = "crew_heard"
+# The session record's proofs that rest on a command's own record of a wrapped call, {agent id: [proof, …]}.
+RECORDS = "crew_records"
 # The session record's send-backs, {agent id: {who, life}}: the lane life (its start, or its last resume) whose stop
 # the gates sent back. A member is sent back once per life; its next stop of that life is still judged.
 GATED = "crew_gated"
@@ -800,6 +802,11 @@ def _runs_within(proof, command) -> bool:
                for argv in argvs if isinstance(argv, (list, tuple)) for i, w in enumerate(argv))
 
 
+def audit_text(command: str) -> str:
+    from . import audit
+    return audit.redact(_unstamped(command)).replace("`", "'")
+
+
 def _own_receipts(proof, receipt) -> list:
     """The receipts of the `dev` commands that ran inside one shell call, from what each recorded of itself as it ended
     (proofrun): the same shape as a call that ran the command alone, with its own folder, exit code and result. Only
@@ -811,7 +818,8 @@ def _own_receipts(proof, receipt) -> list:
         return []
     return [{"command": " ".join(shlex.quote(w) for w in [str(r.get("exe") or "dev"), *r["argv"]]),
              "cwd": str(r.get("cwd") or ""), "ok": r["rc"] == 0, "exit_code": r["rc"],
-             "output": str(r.get("output") or ""), "context_ok": True, "ts": receipt.get("ts"), "recorded": True}
+             "output": str(r.get("output") or ""), "context_ok": True, "ts": receipt.get("ts"), "recorded": True,
+             "within": " ".join(audit_text(receipt["command"]).split())}
             for r in own]
 
 
@@ -937,15 +945,27 @@ def _receipt_words(receipt, cwd, agent, repo=""):
     return []
 
 
+def _json_result(output):
+    """The JSON object a run printed: the whole output, or what stands between its first line that opens one and its
+    last brace, since a call's result joins both streams and a notice may come before or after it. None for none."""
+    text = str(output or "")
+    opens = re.search(r"(?m)^\{", text)
+    for part in (text, text[opens.start():text.rfind("}") + 1] if opens else ""):
+        try:
+            data = core.load_json(part)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
 def _verification_eligible(receipt, proof):
     """A terminal success must not turn explicitly inconclusive test output into verification."""
     if not receipt["ok"] or receipt.get("piped"):
         return False  # piped: the exit code is the last filter's, and the output only what the filter let through
     output = receipt.get("output") or ""
-    try:
-        data = core.load_json(output)
-    except (TypeError, ValueError):
-        data = None
+    data = _json_result(output)
     if isinstance(data, dict) and proof.startswith("dev test"):
         if proof == "dev test prove" and isinstance(data.get("tests"), list):
             return bool(data["tests"]) and not data.get("skipped") and all(
@@ -1011,12 +1031,7 @@ def _partial(receipt) -> bool:
     if not receipt.get("plain"):
         return False
     output = str(receipt.get("output") or "")
-    try:
-        data = core.load_json(output)
-    except (TypeError, ValueError):
-        data = None
-    return bool(data.get("partial")) if isinstance(data, dict) else \
-        re.search(r"(?m)^\W*partial: ", output) is not None
+    return bool((_json_result(output) or {}).get("partial")) or re.search(r"(?m)^\W*partial: ", output) is not None
 
 
 def _covers(receipt, rel: str) -> bool:
@@ -1045,6 +1060,14 @@ def _named_runs(ran, tests) -> tuple:
     missing = [f for f in tests if not any(_verification_eligible(r, "dev test")
                                            for r in [x for x in named if _covers(x, f)][-1:])]
     return bool(named) and not missing, missing
+
+
+def _by_record(proof, receipts, cwd, agent, repo) -> str:
+    """How a met proof rests on the command's own record of a wrapped call (_own_receipts), for the audit trail and the
+    reviewer: the latest such run. '' when its latest run was a call that ran it alone."""
+    relevant, _ = _attempts(proof, receipts, cwd, agent, repo)
+    last = relevant[-1][0] if relevant else {}
+    return f"devkit's own record of `{last['within'][:160]}`" if last.get("recorded") else ""
 
 
 def _proof_met(proof, receipts, cwd, agent, successful=False, why=None, repo="", tests=()):
@@ -1451,6 +1474,8 @@ def crew_gates(member, transcript_path, cwd, roster=None, agent: str = "", sessi
     if receipts:
         from . import proofrun
         own = _or_none(lambda: proofrun.results(session, lane)) or {}
+        if any(proofrun.NAMED.search(str(c)) for c in commands):
+            own = {}  # a call of this lane names the file the records are in: none of them counts
         for r in receipts:
             r["own"] = own.get(str(r.get("id") or ""))
     scanned = _or_none(lambda: skillguard.scan(agent, transcript_path))
@@ -1504,6 +1529,10 @@ def crew_gates(member, transcript_path, cwd, roster=None, agent: str = "", sessi
                     "unsupported executable/context/project, or unsuccessful verification)",
                     f"run `{proof}{PROOF_ARGS.get(proof, '')}`")
                 found.append(_finding("proofs", proof, evidence, CI_FIX if ci else fix))
+            elif proof and accepted is not None and _proof_owed(x, proof_kinds, inv, top):
+                how = _by_record(proof, receipts, cwd, agent, repo)
+                if how:
+                    accepted.append({"proof": proof, "how": how, "record": True})
     # a member that never edits (tools review or read) wrote nothing through its shell: a file its commands name that
     # changed during its lane is another lane's, and owes it no skill
     edits = (m or {}).get("tools") not in ("review", "read")
@@ -1572,7 +1601,7 @@ def _keep_for_lead(sess: dict, key: str, who: str, tasks: list):
 def _unpass(sess: dict, key: str):
     """This member's pass token and let-through findings go (and each record's key with its last entry), before its
     stop is judged: what an earlier stop left never counts for this one."""
-    for field in (PASSED, HEARD, FINDINGS):
+    for field in (PASSED, HEARD, RECORDS, FINDINGS):
         entries = sess.get(field)
         if isinstance(entries, dict):
             entries.pop(key, None)
@@ -1679,6 +1708,9 @@ def check(name, data: dict, sess: dict, pid: str = "", roster=None, lead_name: s
             audit.record("crew.gate", pid or "", f"{who}: " + "; ".join(
                 f"proofs: {a['proof']} met instead by {a['how']}" for a in accepted), "ok", member=who,
                          rules=["proofs"])
+        records = [a["proof"] for a in accepted if a.get("record")]
+        if records:  # the lane's end puts them on its steps, for whoever reviews that work (progress._keep_records)
+            sess.setdefault(RECORDS, {})[key] = sorted(set(records))
         if not findings:
             if data.get("agent_id") and positive:
                 sess.setdefault(PASSED, {})[key] = time.time()

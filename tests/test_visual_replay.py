@@ -28,6 +28,7 @@ _hermetic.activate()
 sys.path.insert(0, str(ROOT / "lib"))
 
 from devkit.visual import map as vmap  # noqa: E402
+from devkit.visual import report  # noqa: E402
 from devkit.visual import store  # noqa: E402
 import test_visual_store as base  # noqa: E402
 import test_visual_verify as verify  # noqa: E402
@@ -270,6 +271,27 @@ class AcceptOnAnotherCaptureTest(verify.VerifyCase):
         self.assertEqual((doc["verification"]["accepted_by"], doc["history"][-1]["capture"]), ("devuser", still["id"]))
         self.assertNotIn("Verified on the same recipe", self.dev("report", before["audit"], "--md")[1])
 
+    def test_a_capture_of_another_route_accepts_a_fix_only_when_the_reviewer_names_it(self):
+        before, f, _old = self.stuck()
+        self.page.write_text(GONE)
+        store.verify(P, f["id"])
+        (self.page.parent / "about.html").write_text(PAGE.format(title="About", body="<p>Nothing to see</p>"))
+        about = store.capture(P, self.url.replace("invoices.html", "about.html"))[0]
+        for route in (None, "/members.html"):
+            with self.assertRaises(store.VisualError) as e:
+                store.verify(P, f["id"], accept=True, on=about["id"], route=route, why="moved")
+            self.assertIn("/about.html", str(e.exception))
+        self.assertEqual(self.record(f["id"])["status"], "fixed")
+        rc, out, err = self.dev("verify", f["id"], "--accept", "--on", about["id"], "--route", "/about.html", "--why",
+                                "the list moved to About")
+        doc = self.record(f["id"])
+        self.assertEqual((rc, doc["status"]), (0, "verified"), err)
+        self.assertEqual(doc["history"][-1]["why"], f"on {about['id']}, which shows /about.html, not /invoices.html: the list "
+                                                    "moved to About")
+        records, local = store.records_dir(P), store.store_dir(P)
+        shown = report.write(records, local, before["audit"]).read_text()
+        self.assertIn("/about.html, not /invoices.html", shown)
+
     def test_a_capture_where_the_check_still_fires_on_the_element_accepts_nothing(self):
         before, f, _old = self.stuck()
         # the button keeps its name and its place over Amount; only the id and test id the step used are gone
@@ -329,6 +351,38 @@ class StrayCaptureTest(base.RecordsCase):
         self.assertEqual((last["by"], last["why"]), ("devuser", "taken of the wrong page"))
         self.assertIn(c["id"], last["change"])
         self.assertIn("1 untriaged signal", last["change"])
+
+    def test_a_capture_somebody_reviewed_is_not_removed(self):
+        triaged = {"ran": ["devkit"], "skipped": {}, "signals": [{"n": 1, "check": "overlap", "rule": [], "anchor": {},
+                                                                "triage": {"as": "dismissed", "why": "known"}}]}
+        for fields, says in (({"judgment": [{"pass": "hierarchy", "note": "reads well"}]}, "1 judgment"),
+                             ({"passes": {"layout": {"result": "clean", "note": "checked"}}}, "the layout pass"),
+                             ({"checks": triaged}, "1 triaged signal")):
+            c = self.stray(**fields)
+            rc, out, err = self.dev("capture", c["id"], "--remove", "--why", "stray")
+            self.assertEqual((rc, self.record(c["id"])["id"]), (1, c["id"]))
+            self.assertIn(says, err)
+        self.assertFalse(self.record(self.wrong).get("history"))
+
+    def test_a_move_that_stops_halfway_is_finished_by_running_it_again(self):
+        for stop in ("finding", "audit"):
+            c = self.stray()
+            fs = [self.finding(c["id"])["id"] for _ in range(2)]
+            blocked = {"finding": fs[1], "audit": self.right}[stop]
+            real = store._update
+
+            def busy(project, rid, fn):
+                if rid == blocked:
+                    raise store.VisualError(f"Another devkit command is changing {rid}.")
+                return real(project, rid, fn)
+            with self.subTest(stop=stop):
+                with mock.patch.object(store, "_update", busy):
+                    self.assertEqual(self.dev("capture", c["id"], "--move", "--audit", self.right, "--why", "x")[0], 1)
+                self.assertEqual(self.dev("capture", c["id"], "--move", "--audit", self.right, "--why", "x")[0], 0)
+                self.assertEqual({self.record(r)["audit"] for r in (c["id"], *fs)}, {self.right})
+                for audit in (self.wrong, self.right):
+                    said = [h for h in self.record(audit)["history"] if c["id"] in h["change"]]
+                    self.assertEqual(len(said), 1)
 
     def test_a_capture_a_finding_a_walk_or_a_later_capture_rests_on_is_not_removed(self):
         used = [self.stray() for _ in range(5)]

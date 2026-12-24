@@ -51,6 +51,23 @@ class RenderTests(unittest.TestCase):
     def test_valid_spec_has_no_problems(self):
         self.assertEqual(d.check(flow()), [])
 
+    def test_the_line_from_a_start_dot_begins_at_the_dot(self):
+        for pos, at in (({"col": 1, "row": 0}, 0), ({"col": 0, "row": 1}, 1)):
+            svg = d.render({"name": "t", "kind": "state", "title": "T", "desc": "D.", "nodes": [
+                {"id": "s", "initial": True, "col": 0, "row": 0}, {"id": "a", "label": "Open", **pos}],
+                "edges": [{"from": "s", "to": "a"}]})
+            dot = re.search(r'<circle cx="([\d.]+)" cy="([\d.]+)" r="10"', svg)
+            line = re.search(r'<path d="M([\d.]+),([\d.]+) ', svg)
+            self.assertAlmostEqual(float(line.group(at + 1)) - float(dot.group(at + 1)), 10, places=1)
+
+    def test_an_arrowhead_with_no_line_into_it_is_a_problem(self):
+        # the last bend sits on the box's own edge, so the line runs down along it to the arrowhead
+        spec = flow(grid={"col": 300, "row": 160}, edges=[{"from": "a", "to": "c", "from_side": "right", "to_side": "left"}])
+        spec["nodes"] = [spec["nodes"][0], {**spec["nodes"][2], "row": 1}]
+        self.assertEqual(d.check(spec), [])
+        spec["edges"][0]["via"] = [[1.78, 0], [1.78, 1]]
+        self.assertEqual([p.partition(":")[0] for p in d.check(spec) if "no line into its arrowhead" in p], ["edge"])
+
     def test_text_is_escaped(self):
         svg = d.render(flow(nodes=[{"id": "a", "label": "<script>alert(1)</script>", "col": 0, "row": 0}], edges=[]))
         self.assertNotIn("<script>", svg)

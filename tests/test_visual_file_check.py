@@ -7,9 +7,14 @@
 # parcel lockers and invoices, written into a temporary folder. Without node, gitleaks, or the pinned Playwright the
 # tests that draw skip and say which is missing. Tests carry comments, not docstrings: `dev test prove` leaves out
 # tests with a docstring. Run: python3 -m unittest tests.test_visual_file_check
+import http.server
+import os
+import stat
 import sys
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
@@ -55,7 +60,7 @@ class FileCase(base.StoreCase):
     def problems(self, name, text, **kw):
         # {(check, selector)} of the file's problems
         self.last = file_check.check(self.file(name, text), **kw)["problems"]
-        return {(s["check"], s["anchor"]["selector"]) for s in self.last}
+        return {(s["check"], s["anchor"].get("selector")) for s in self.last}
 
 
 @unittest.skipUnless(base.BROWSERS, base.NO_BROWSER or "")
@@ -211,6 +216,94 @@ class PageTest(FileCase):
         self.assertEqual({c for c, _s in self.problems("deck.html", deck, next_="wait 1")}, {"not-shown"})
 
 
+@unittest.skipUnless(base.BROWSERS, base.NO_BROWSER or "")
+class SeenAsItShipsTest(FileCase):
+    def refused(self, text):
+        with self.assertRaises(store.VisualError) as e:
+            file_check.check(self.file("a.svg", text))
+        return str(e.exception)
+
+    def test_an_svg_a_browser_would_not_draw_is_refused(self):
+        clean = svg(box(40, 40))
+        self.assertIn("http://www.w3.org/2000/svg", self.refused(clean.replace(" xmlns='http://www.w3.org/2000/svg'", "")))
+        for broken in (clean.replace("Locker</text>", "Locker</text><g>"), clean.replace("Locker</text>", "Keys & more</text>")):
+            self.assertIn("not well-formed XML", self.refused(broken))
+
+    def test_an_svg_that_needs_another_file_or_a_missing_part_is_a_problem(self):
+        (self.tmp / "here.png").write_bytes(base.png(4, 4))
+        shapes = {"<image href='gone.png' width='90' height='90'/>": "gone.png",
+                  "<image href='here.png' width='90' height='90'/>": "here.png",
+                  "<style>@import url('x.css');</style>": "x.css",
+                  "<rect width='90' height='90' style='fill: url(#nothing)'/>": "#nothing",
+                  "<use href='#lost'/>": "#lost"}
+        for shape, name in shapes.items():
+            with self.subTest(name=name):
+                self.problems("a.svg", svg(box(300, 40), shape))
+                self.assertEqual([(s["check"], s["text"]) for s in self.last], [("missing-part", name)])
+        whole = "<defs><linearGradient id='g'><stop stop-color='#eef'/></linearGradient></defs><rect x='40' y='40' width='90' " \
+                "height='90' fill='url(#g)'/><a href='https://lockers.example/'><text x='300' y='90'>Map</text></a><image " \
+                "href='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5E" \
+                "rkJggg==' x='400' y='40' width='90' height='90'/>"
+        self.assertEqual(self.problems("a.svg", svg(whole)), set())
+
+    def test_an_html_file_asks_no_other_host_and_lists_what_it_did_not_get(self):
+        asked = []
+
+        class Host(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                if self.path == "/hop":  # this Mac sends the browser on to the other host
+                    self.send_response(302)
+                    self.send_header("Location", f"http://0.0.0.0:{self.server.server_port}/hopped")
+                else:
+                    self.send_response(200)
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+        host = http.server.ThreadingHTTPServer(("0.0.0.0", 0), Host)
+        threading.Thread(target=host.serve_forever, daemon=True).start()
+        self.addCleanup(host.server_close)
+        self.addCleanup(host.shutdown)
+        away, here = (f"http://{h}:{host.server_port}" for h in ("0.0.0.0", "127.0.0.1"))
+        page = html("", f"<link rel='stylesheet' href='{away}/css'><img src='{away}/img' alt=''><img src='{here}/hop' alt=''><img "
+                        f"src='gone.png' alt='' width='9'><script>fetch('{away}/fetch?doc=' + document.title); new WebSocket("
+                        f"'{away.replace('http', 'ws')}/socket')</script><p>Lockers</p>")
+        self.problems("a.html", page)
+        said = {(s["check"], s["text"].rpartition("/")[2].partition("?")[0]) for s in self.last if s["check"] != "broken-image"}
+        self.assertEqual([p for p in asked if p != "/hop"], [])
+        self.assertEqual({n for c, n in said if c == "blocked-part"}, {"css", "img", "fetch", "socket", "hopped"})
+        self.assertEqual({n for c, n in said if c == "missing-part"}, {"gone.png"})
+        asked.clear()
+        self.problems("a.html", page, remote=True)
+        self.assertLessEqual({"/css", "/img", "/hopped"}, set(asked))
+        self.assertNotIn("blocked-part", {s["check"] for s in self.last})
+
+    # a deck its script draws: nothing in the page shows that there are more slides
+    DRAWN = html("", "<main id='d'></main><script>let i = 0; const s = ['<h1>One</h1>', '<h1>Two</h1>', '<h1>Three</h1>']; const draw "
+                     "= () => { document.getElementById('d').innerHTML = s[i]; }; draw(); addEventListener('keydown', e => { if "
+                     "(e.key === 'ArrowRight' && i < 2) { i++; draw(); } });</script>")
+
+    def test_a_deck_its_script_draws_is_not_ready_when_one_slide_was_seen(self):
+        for kw in ({}, {"next_": "press ArrowDown"}):
+            with self.subTest(kw=kw):
+                self.assertEqual({c for c, _s in self.problems("deck.html", self.DRAWN, **kw)}, {"not-shown"})
+                self.assertIn("ArrowRight", self.last[0]["measured"])
+        self.assertEqual(self.problems("deck.html", self.DRAWN, next_="press ArrowRight"), set())
+        for sign in ("<p>1 / 12</p>", "<button>Next slide</button>"):
+            self.assertEqual({c for c, _s in self.problems("deck.html", html("", "<h1>One</h1>" + sign))}, {"not-shown"}, sign)
+        rc, said, err = self.dev("check", str(self.file("deck.html", self.DRAWN)))
+        self.assertEqual(rc, 1)
+        self.assertIn("1 state seen", err)
+
+    def test_what_is_not_checked_is_said(self):
+        white = svg("<text x='100' y='100' fill='#fff' font-size='20'>Total due</text>")
+        rc, said, err = self.dev("check", str(self.file("a.svg", white)))
+        self.assertIn("not checked: contrast", said)
+
+
 class CommandTest(FileCase):
     @unittest.skipUnless(base.BROWSERS, base.NO_BROWSER or "")
     def test_the_command_exits_1_on_a_problem_checks_a_folder_and_records_nothing(self):
@@ -231,8 +324,19 @@ class CommandTest(FileCase):
         self.assertEqual(list(self.scratch.iterdir()), [])
         self.assertFalse(self.records.exists() or self.local.exists())
 
+    def test_the_folder_the_picture_is_written_to_is_the_users_alone(self):
+        seen = []
+
+        def drive(request, cwd):
+            seen.append(stat.S_IMODE(os.stat(request["store"]).st_mode))
+            raise store.VisualError("seen enough")
+        self.addCleanup(os.umask, os.umask(0))
+        with mock.patch.object(store, "_run_capture", drive), self.assertRaises(store.VisualError):
+            file_check.check(self.file("a.svg", svg(box(40, 40))))
+        self.assertEqual(seen, [0o700])
+
     def test_what_is_not_a_file_to_check_is_refused_with_the_way_that_works(self):
-        for name, text, says in (("deck.pdf", "%PDF-1.4", "dev visual screen"), ("note.svg", "<p>none</p>", "no <svg>"),
+        for name, text, says in (("deck.pdf", "%PDF-1.4", "dev visual screen"), ("note.svg", "<p>none</p>", "no SVG a browser draws"),
                                  ("empty.svg", "<svg xmlns='http://www.w3.org/2000/svg'><g/></svg>", "viewBox"),
                                  ("dtd.svg", "<!DOCTYPE svg [<!ENTITY a 'b'>]><svg width='9' height='9'/>", "entities")):
             with self.subTest(name=name):

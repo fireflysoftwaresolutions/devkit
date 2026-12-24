@@ -11,17 +11,18 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 for _d in ("lib", "tests"):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / _d))
 import _hermetic  # noqa: E402
 
 _hermetic.activate()
-from devkit import core, gates, proofrun  # noqa: E402
+from devkit import audit, core, gates, proofrun, state, testx  # noqa: E402
 from devkit import progress as pg  # noqa: E402
 from test_crew_gates import KID, GateCase  # noqa: E402
 from test_identity_token import TokenCase  # noqa: E402
-from test_progress import TempState  # noqa: E402
+from test_progress import TempState, launch  # noqa: E402
 
 PASSES = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_size(self):\n        self.assertEqual(1 + 1, 2)\n"
 
@@ -54,6 +55,20 @@ class CommandRecordTests(TokenCase):
         self.assertEqual((rec["rc"], rec["argv"], Path(rec["cwd"]).name), (0, ["test", "run", "tests/test_size.py"],
                                                                            "lockers"))
         self.assertIn("1 test(s) passed", rec["output"])
+
+    def test_a_notice_on_the_error_stream_never_hides_what_the_json_says(self):
+        # a busy record's notice goes to stderr before the JSON result does
+        data, tok, _ = self.hook("dev test --json | tail", aid="a_link")
+        doc = json.dumps({"partial": {"ran": ["tests/test_size.py"]}, "steps": [{"runs": [{"passed": 3}]}]}, indent=1)
+
+        def cmd(a):
+            print("devkit: claude-s1.json is busy (another devkit process is writing it); waiting…", file=sys.stderr)
+            print(doc)
+            return 0
+        with mock.patch.object(testx, "cmd_test", cmd):
+            self.assertEqual(self.dev("test", "--json", token=tok)[0], 0)
+        (rec,) = proofrun.results("s1", "a_link")[data["tool_use_id"]]
+        self.assertTrue(gates._partial({"plain": True, "output": rec["output"]}), rec["output"])
 
     def test_a_failing_run_records_its_failure(self):
         (self.repo / "tests" / "test_size.py").write_text(PASSES.replace("2)", "3)"))
@@ -89,7 +104,7 @@ class GateReadsRecordTests(GateCase):
             proofrun._append("s1", {
                 "tid": f"toolu_{self.tx.n:04d}", "caller": caller, "argv": list(argv), "cwd": str(cwd or self.repo),
                 "exe": str(core.DEVKIT_HOME / "bin" / "dev"), "rc": rc, "ts": 1.0, "ended": 2.0,
-                "output": proofrun.summary(output)})
+                "output": proofrun.summary(output, "", "--json" in argv)})
         return self
 
     def judged(self):
@@ -114,6 +129,9 @@ class GateReadsRecordTests(GateCase):
                          "partial": {"output": "✓ 3 test(s) passed\n⚠ partial: this branch reaches 80 test file(s)\n"},
                          "partial in JSON": {"output": json.dumps({"partial": {"ran": ["a"]}, "steps": [
                              {"runs": [{"passed": 3, "failed": 0}]}]}), "argv": ("test", "--json")},
+                         "partial in color": {"output": "\x1b[33m! partial: this branch reaches 80 test file(s)"
+                                                        "\x1b[0m\n✓ 3 test(s) passed"},
+                         "JSON that cannot be read": {"output": '{"steps": [', "argv": ("test", "--json")},
                          "output too long": {"output": None}}.items():
             with self.subTest(name):
                 self.assertEqual([f["item"] for f in self.call("dev test | tail -3", **kw).judged()], ["dev test"])
@@ -126,6 +144,48 @@ class GateReadsRecordTests(GateCase):
                 self.assertEqual([f["item"] for f in self.call("dev test | tail -3", **kw).judged()], ["dev test"])
         self.call("bash tools/all.sh")  # a script that runs dev test: the call's own text does not name it
         self.assertEqual([f["item"] for f in self.judged()], ["dev test"])
+
+    def test_a_partial_json_run_alone_is_seen_behind_a_notice_line(self):
+        doc = json.dumps({"partial": {"ran": ["a"]}, "steps": [{"runs": [{"passed": 3, "failed": 0}]}]}, indent=1)
+        self.tx.bash("dev test --json", f"devkit: claude-s1.json is busy; waiting…\n{doc}")
+        self.assertEqual([f["item"] for f in self.judged()], ["dev test"])
+
+    def test_no_record_counts_once_a_call_of_the_lane_names_the_results_file(self):
+        store = pg.CALLS / "s1" / proofrun.NAME
+        for command in (f"dev test | tail -3; echo x >> {store}", f"cat {store}", "ls ~/.local/state/devkit/calls/s1/.res*"):
+            with self.subTest(command=command):
+                self.call("dev test | tail -3")
+                self.tx.bash(command)
+                self.assertEqual([f["item"] for f in self.judged()], ["dev test"])
+                self.tx = type(self.tx)(self.tx.path)
+                self.write("calc.py", "def add(a, b):\n    return b + a\n")
+                self.tx.skill("superpowers:test-driven-development").skill("testing").skill("communicating")
+
+    def test_a_proof_met_by_a_record_is_audited_and_shown_to_the_reviewer(self):
+        pg.start("Lockers", plan=["calc=20m", "review=10m after calc", "other=5m"])
+        pg.assign("calc", "Kid", why="test", activity="tooling")
+        launch("a_kid", "devkit:kid", "Kid: calc")
+        pg.step("calc built", which="calc", check="✓ 12 tests pass", from_agent="a_kid")
+        self.call("dev test 2>&1 | tail -40")
+        self.tx.bash('dev progress step "built it" --check "✓ 12 tests pass"')
+        report = ("**[Firefly> DevKit · DevEx engineer (Kid)]** repo · `main` · calc\n- **Done:** calc\n"
+                  "- **Check:** ✓ 12 tests pass\n- **Next:** review")
+        data = {"agent_id": "a_kid", "agent_transcript_path": self.tx.save(), "cwd": str(self.repo), "session_id": "s1",
+                "last_assistant_message": report, "agent_type": "devkit:kid"}
+        f = pg.session_path("claude", "s1")
+        sess = state.read(f)
+        self.assertIsNone(gates.check("Kid", data, sess, "acme/api", roster={"members": [KID]},
+                                      lead_name="DevEx engineer (Kid)"))
+        state.replace(f, sess)
+        detail = audit.records(1, action="crew.gate")[-1]["detail"]
+        self.assertIn("dev test met instead by devkit's own record of", detail)
+        pg.on_subagent("claude", data, False)
+        pg.assign("review", "Seraph", activity="review")
+        launch("a_ser", "devkit:seraph", "Seraph: review")
+        told = pg.messages_context("claude", "s1", "a_ser")
+        self.assertIn("dev test", told)
+        self.assertIn("run it yourself", told)
+        self.assertIn("proof by record: dev test (calc)", pg.render_update(pg.load_run("claude", "s1"), branch="b"))
 
     def test_a_later_failure_is_not_hidden_by_an_earlier_recorded_pass(self):
         self.call("dev test | tail -3").call("dev test | tail -3", rc=1, output="✗ 1 of 12 test(s) failed")

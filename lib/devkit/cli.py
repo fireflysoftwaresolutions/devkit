@@ -1190,6 +1190,7 @@ def _decision_need(d: dict, roster, ref: str = "") -> dict:
     records). The command shows the recommended option, or a placeholder when there is none."""
     m, who = _asker(d.get("from_name"), roster)
     q = (d.get("question") or "").rstrip()
+    q = q if len(q) <= 300 else q[:299].rstrip() + "…"  # dev crew read D<n> has the whole text
     rec = str(d.get("recommend") or "").strip()
     said = f" {m['name'] if m else who} recommends {rec}." if rec else ""
     ref = ref or d.get("id")
@@ -5410,7 +5411,8 @@ def build_parser(only: str = None):
     x.add_argument("which", help="step number or part of its name")
     x.add_argument("--to", nargs="+", required=True, help="the subagent's description or name, e.g. Neo")
     x.add_argument("--scope", help="the files it owns, comma-separated globs; an edit outside them gets advice. "
-                                      "\"+a/**\" adds to the scope the step has, \"-a/**\" takes from it")
+                                      "\"!a/b.py\" leaves a file out; \"+a/**\" adds to the scope the step has, "
+                                      "\"-a/**\" takes from it")
     x.add_argument("--why", help="assign a member the crew's RACI does not make Responsible (recorded)")
     x.add_argument("--activity", help="the step's kind of work, an id from dev crew raci (backend, ux, …): it decides "
                                       "the RACI check and the approver, in any language")

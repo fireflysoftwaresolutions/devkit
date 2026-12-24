@@ -24,9 +24,9 @@
 <path d="M432.0,232.0 L432.0,300.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="432.0,308.0 428.0,300.0 436.0,300.0" fill="#62645B"/>
 <rect x="383.1" y="258.0" width="97.7" height="24.0" rx="11.0" fill="#F3F1EB"/>
 <text x="432.0" y="274.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">exit · duration</text>
-<path d="M576.0,192.0 L692.0,192.0 Q704.0,192.0 704.0,204.0 L704.0,352.0 L704.0,352.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="704.0,352.0 704.0,352.0 704.0,352.0" fill="#62645B"/>
-<rect x="665.7" y="260.0" width="76.5" height="24.0" rx="11.0" fill="#F3F1EB"/>
-<text x="704.0" y="276.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">job record</text>
+<path d="M576.0,192.0 L628.0,192.0 Q640.0,192.0 640.0,204.0 L640.0,340.0 Q640.0,352.0 652.0,352.0 L696.5,352.0" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="704.0,352.0 696.0,356.0 696.0,348.0" fill="#62645B"/>
+<rect x="601.7" y="260.0" width="76.5" height="24.0" rx="11.0" fill="#F3F1EB"/>
+<text x="640.0" y="276.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">job record</text>
 <path d="M800.0,80.0 L800.0,300.5" fill="none" stroke="#62645B" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="800.0,308.0 796.0,300.0 804.0,300.0" fill="#62645B"/>
 <rect x="732.3" y="182.0" width="135.4" height="24.0" rx="11.0" fill="#F3F1EB"/>
 <text x="800.0" y="198.0" font-size="13" font-weight="400" fill="#62645B" text-anchor="middle">changes · decisions</text>

@@ -464,8 +464,11 @@ them).
    `dev progress step --check`; otherwise it shows as unverified, for you to close with evidence or reopen
    (`dev progress reopen <step> --why "…"`). A review or read-only member whose shell command wrote a file it names
    ends unverified too, until you check the diff. Write detection credits a changed file to the caller whose edit or
-   shell command names it (yours included). A file no call names has an unknown writer: you hear of it once, nobody's
-   report changes, and you check it with `git diff`. The review step after it lists the files changed there.
+   shell command names it (yours included). A file no call names is the read-only member's when its command can write
+   and no other agent was at work: no other lane, call of yours, or agent session in that checkout. devkit doesn't see
+   the developer edit by hand: the notice gives the command that clears the file then. Otherwise its writer is unknown:
+   you hear of it once, nobody's report changes, and you check it with `git diff`. The review step after it lists the
+   files changed there.
    Reopening a step flags the finished steps that used it for a recheck: the flag clears when they finish again, or
    with `dev progress confirm <step> --why "…"` once you checked that their work still holds.
 3. **Review steps start on unverified work.** A review step (its kind of work is review, or its member works

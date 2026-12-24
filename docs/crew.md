@@ -247,7 +247,9 @@ close of unverified work while its review runs, with the tech lead's evidence or
 that work ended, so the review's ✓ still approves it, unless the step got work since it ended unverified: then its work
 ends at that close. Its author's own close (its report's ✓ or its own `dev progress step` ✓) always ends its work at
 that close. A review's ✓ neither closes nor approves work that ended after the review began, or that got work since it
-began. A review that joins a reviewer's lane while that lane still runs an earlier review begins once the lane gives
+began. A resumed reviewer whose review another of its member's lanes runs meanwhile can't close that step: the refusal
+names the command that records its verdict, with `--approves` and the reviewed steps. A review that joins a reviewer's
+lane while that lane still runs an earlier review begins once the lane gives
 its verdict on the earlier one (`dev progress step --step <it> --check …`), so work done before that is work the
 review saw; when one report ends both with no verdict before it, the review began when it joined the lane. Each time,
 the tech lead is told to have the new work reviewed. As soon as that work starts again, from done or
@@ -556,7 +558,9 @@ scope check, `dev crew owner`, and the overlap check of `assign` all match it th
   must be in the scope too: `docs/**` does not let a member edit `docs/core.py` when it links to `lib/core.py`.
   A new file is judged by its nearest existing folder, and the advice names where the write would land.
 - A glob that starts with `!` leaves files out: `identity/**,!identity/tokens.py` holds everything under `identity/`
-  but that file, wherever the exclusion stands in the list, and a link to an excluded file is excluded too. One
+  but that file, wherever the exclusion stands in the list, and a link to an excluded file is excluded too. An
+  exclusion that goes through a link is refused with the real folder's name, and `assign` compares two scopes by the
+  folders their links lead to. One
   member can then own a folder while another works on one file of it: `assign` refuses two scopes only when a file could
   be in both, and it counts an exclusion only when the exclusion clearly covers the shared files. A scope of
   exclusions alone is refused. A step's exclusions count for its own globs, so a lane that runs two scoped steps still
@@ -972,6 +976,9 @@ folder, exit code, and the lines that say what it verified, under the call that 
 they judge a proof run alone, so a failure, a partial run, or a run of no tests counts as what it is, whatever the
 shell reported. The record needs the call token, which names the call and the member
 ([Who is calling](#who-is-calling)), and it counts only for a call whose text names the proof, in this repository.
+The record is a plain file of your state, so a member could write one by hand. For that reason no record counts for a
+lane whose calls name that file, each proof a record met is in the audit trail (`dev audit --action crew.gate`), and
+the reviewer of that work is told to run the proof again.
 
 With no record, the gates refuse the call as before: the wrapper killed the command, the command never ran, or its
 call carried no token (a permission mode that checks your rules). Then nothing but the shell's code is left, which
@@ -1024,12 +1031,23 @@ out:
   `cp`, or a script whose text names it. A command that only reads the file, or a test run of it, names nothing.
 - **The read-only member's own command** names it: the write is `certain` when no other call names the file, which
   ends its report unverified, and `possible` when one does.
-- **No call names it:** its writer is unknown, for example a test that writes files, a script, or a program outside
-  the session. Nobody is accused, and no report changes. The tech lead hears of each such file once.
+- **No call names it, the member's command can write, and no other agent was at work:** the write is the read-only
+  member's and `certain`, so its report ends unverified, and the notice says why. No other agent means all of this: no
+  other lane of the run works,
+  ended during the call, or left a command running in the background, and no launch waits for its agent; the tech lead
+  has no call open or in the background that can write, and ran none meanwhile; and no other agent session is live in
+  that checkout. A command that only reads, such as the tech lead's `dev watch --wait`, writes nothing.
+- **No call names it, and the member's command only reads, or another agent was at work:** its writer is unknown. A
+  command such as `git log` or `rg` never puts a file on the member. Nobody is accused, and no report changes.
+  The tech lead hears of each such file once, and the next review lists it. The writer is unknown too when devkit
+  cannot read one of those facts: a transcript that is missing or over 8 MB, a session with no process on record, or
+  Codex, which keeps no record of the commands that run on after their result.
 
 With many lanes in one checkout, ruling out was wrong most of the time: it charged reviewers with other lanes' files.
-The cost is that a read-only member's script that writes a file its command does not name no longer ends the report
-unverified by itself: that file reaches the tech lead, and the next review, as an unknown writer's.
+Now it counts only for a member that works alone. devkit doesn't see a person who edits files in that checkout by hand,
+so the notice gives the command that clears the file when the developer edited it: `dev progress reopen <review> --why
+"…"` and a new launch for a review, or `dev progress step` with that evidence for another step.
+
 The tech lead hears of possible writes of one lane at most once in 15 minutes; a certain write is told every time.
 An open step whose scope holds it keeps it, and the review that follows that step lists it (`scope.write` in the
 audit trail). Keeping the step open while gate findings remain is planned.
@@ -1148,10 +1166,11 @@ How a decision travels:
 
 1. A member reaches a decision point and runs
    `dev crew ask --decision "<question>" --options "A: <one choice> | B: <another>" --recommend A`, with
-   `--approves "<steps>"` when your answer approves finished work. A decision has a question under 300 characters,
-   2 to 4 options, each with its letter, and a recommendation that is one of them. Its options, as devkit offers
-   them (with "(Recommended)"), stay under 300 characters together, so the audit keeps them whole: about 60
-   characters each for four. devkit refuses any other shape and prints the corrected command.
+   `--approves "<steps>"` when your answer approves finished work. A decision has a question of at most 600
+   characters, 2 to 4 options of at most 300 characters each, each with its letter, and a recommendation that is one
+   of them. An option over 80 characters is offered by its start, with the whole text as its description in the
+   question dialog; lists and the audit trail show the start too, and `dev crew read D3` shows the whole decision. Put
+   what tells the options apart first. devkit refuses any other shape and prints the corrected command.
 2. **Auto:** the recommended answer is recorded as automatic at once, and the member continues its assigned work;
    main-only operations still go to the tech lead. An automatic decision never claims you gave the answer, and you
    can replace it later with `dev crew decide`. A decision asked with `--approves` is never automatic: only your
@@ -1253,7 +1272,7 @@ dashboard and the handoff read, and devkit's audit trail (`dev audit`), publishe
 | `crew.message-closed` | a question that still waited for an answer closed because its run ended or was replaced, with the reason (never its text) |
 | `crew.message-answered`, `crew.message-moot` | a question answered by a SendMessage that names it (with the channel), or one nobody waits on any more because its member ended and holds no open step (with the reason) |
 | `watch.wake` | a `dev watch --wait` woke its agent: the kinds of events, how many, and the time from the oldest event to the wake |
-| `scope.write` | a file that changed during a read-only member's shell call: credited to the caller whose tool call names it, flagged for the read-only member when its own command names it, else an unknown writer's |
+| `scope.write` | a file that changed during a read-only member's shell call: credited to the caller whose tool call names it, flagged for the read-only member when its own command names it, or when that command can write and no other agent was at work, else an unknown writer's |
 | `crew.delegate`, `crew.decline` | work handed to another member, or handed back |
 | `raci.override` | a step assigned to a member the RACI does not make Responsible, with the reason |
 | `caller.refused`, `caller.unverified` | a tech lead's command refused because its caller is not the main session, or allowed without verification in a Codex session whose hook never stamped a call token |

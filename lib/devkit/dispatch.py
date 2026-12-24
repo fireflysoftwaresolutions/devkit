@@ -241,6 +241,15 @@ def _repository_globs(entries: list, project: str, cwd: str | None, member: str 
     if excludes:
         kept, rewrites = _repository_globs(holds, project, cwd, member, session, step) if holds else ([], [])
         out, more = _repository_globs(excludes, project, cwd, member, session, step)
+        from . import lanescope
+        top = lanescope.scope_base(project, cwd or os.getcwd())
+        for g in out:
+            real = progress._through_link(g, top)
+            if real:
+                where = f"name the folder or file itself: !{real}" if not real.startswith("/") else \
+                    "that leads outside the repository, where the scope holds nothing: drop the exclusion"
+                raise StepError(f"the exclusion !{g} goes through a link, so the same files stay in the scope under "
+                                f"their own name; {where}")
         return kept + [coord.EXCLUDES + g for g in out], rewrites + [f"!{x.replace(' → ', ' → !')}" for x in more]
     globs, rewrites = progress._scope_globs(entries, project, cwd)
     if not any(g.startswith(("/", "~")) for g in globs):

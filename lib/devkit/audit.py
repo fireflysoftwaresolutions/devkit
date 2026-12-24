@@ -385,16 +385,41 @@ def evidence_label(label, rx=None) -> str:
 
 def _labels(options, rx) -> str:
     """A decision's option labels as its records keep them: redacted as usual, joined by " | ", at most VALUE_CUT
-    characters. Its answers are checked against the same text split again, when written and when read."""
+    characters (fit_labels). Its answers are checked against the same text split again, when written and when read."""
+    return fit_labels(_clean(" | ".join(_options(options)), rx).split(" | "))
+
+
+def _options(options) -> list:
     opts = options.split("|") if isinstance(options, str) else options if isinstance(options, (list, tuple)) else []
-    return _clean(" | ".join(t for t in (str(o).strip() for o in opts) if t), rx)[:VALUE_CUT]
+    return [t for t in (str(o).strip() for o in opts) if t]
 
 
-def _decided(rec: dict) -> dict:
+def fit_labels(labels) -> str:
+    """Labels joined by " | " in at most VALUE_CUT characters: when they are longer, the long ones keep their start, so
+    every option stays in the record with its letter."""
+    labels = [str(x) for x in labels]
+    text, cap = " | ".join(labels), VALUE_CUT
+    while len(text) > VALUE_CUT and cap > 2:
+        cap -= 1
+        text = " | ".join(x if len(x) <= cap else x[:cap - 1].rstrip() + "…" for x in labels)
+    return text[:VALUE_CUT]
+
+
+def _decided(rec: dict, whole=()) -> dict:
     """A decision record's answers (crew.decided's detail, ref.answer, ref.overrides), each the option it names
-    among the labels the record keeps, else its length only."""
+    among the labels the record keeps, else its length only. `whole`: the options before the record cut them, when it
+    is written, so an answer given as a long option's whole text or its short label names it too."""
     ref = rec.get("ref") if isinstance(rec.get("ref"), dict) else {}
     labels = [p for p in str(ref.get("options") or "").split(" | ") if p]
+    if len(whole) == len(labels):
+        from .progress import option_of
+        named = dict(zip(whole, labels))
+
+        def kept(answer):
+            return named.get(option_of({"options": list(whole)}, answer), answer)
+        if rec.get("action") == "crew.decided" and isinstance(rec.get("detail"), str):
+            rec["detail"] = kept(rec["detail"])
+        ref.update({k: kept(ref[k]) for k in _ANSWERS if isinstance(ref.get(k), str) and ref[k]})
     if rec.get("action") == "crew.decided" and isinstance(rec.get("detail"), str) and rec["detail"]:
         rec["detail"] = _option(rec["detail"], labels)
     for k in _ANSWERS:
@@ -2229,8 +2254,8 @@ SCHEMA = {
     "evidence": (dict, False), "ref": (dict, False), "prev": (str, True), "hash": (str, True),
 }
 _CUT = {"target": 300, "detail": 600, "why": 300, "run": 80}
-# characters a record keeps of each ref and evidence value: a decision's options and labels too, so a value this long
-# may have been cut, and progress refuses a decision whose labels would not fit
+# characters a record keeps of each ref and evidence value: a decision's options and labels too, whose long ones keep
+# their start (fit_labels), so a value this long may have been cut
 VALUE_CUT = 300
 _B32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford's base 32: ids sort by time
 
@@ -2618,7 +2643,7 @@ def build(action: str, target="", detail="", outcome="ok", extra: dict = None, c
         labels = _labels(options, rx)
         if labels:
             rec.setdefault("ref", {})["options"] = labels
-        _decided(rec)
+        _decided(rec, _options(options))
     if code is not None:
         rec.setdefault("evidence", {}).setdefault("exit", code)
     if raw:

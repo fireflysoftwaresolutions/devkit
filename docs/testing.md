@@ -448,8 +448,8 @@ rest of the branch.
 
 **Time limit.** Each run may take 10 minutes (`--timeout <minutes>`), and the run without your change at most ten times
 the longest run with it, or one minute when that is more. At the limit, devkit stops the runner and every process it
-started. A test that hangs with your change fails the command. A test that hangs without it "cannot be proven", as is
-each test that had no result by then. pytest, unittest, Go, and Maven say which test (Maven: which class) was running;
+started. A test that hangs with your change fails the command. A test that hangs without it is listed under "cannot be
+proven," as is each test that had no result by then. pytest, unittest, Go, and Maven say which test (Maven: which class) was running;
 for the other runners devkit names the files of the run.
 
 **Tests that start a process.** When, without your change, the process ends because it cannot import a module that the

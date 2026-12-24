@@ -35,7 +35,6 @@ from .. import core
 from .map import clean_record, mac_name
 
 ID = re.compile(r"^V[ACF]-[0-9a-z]{4,40}$")
-SIGNAL_ID = re.compile(r"^V[AC]-[0-9a-z]{4,40}#\d{1,5}$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
 DIAGRAM = re.compile(r"^[a-z0-9][a-z0-9._-]{0,60}$")
 # a machine id in a history line where devkit writes one: a verification names the Mac that took the picture before by
@@ -653,8 +652,10 @@ def _finding_state(r: Report, f: dict) -> Markup | None:
         of = f" of {f['duplicate_of']}" if f.get("duplicate_of") else ""
         return _el("p", {"class": "state"}, f"Closed as {STATUS_LABEL[st]}{of}: {h.get('why') or 'no reason given'}")
     if st == "verified" and v.get("review") == "another recipe":
+        moved = v.get("moved")
+        shows = f", which shows {moved[1]}, not {moved[0]}:" if moved else ", a capture of another recipe:"
         return _el("p", {"class": "state ok"}, f"Accepted by {r.person(v.get('accepted_by'))} on ",
-                   _anchor(v["capture"]), ", a capture of another recipe: the finding's own can no longer run.")
+                   _anchor(v["capture"]), shows + " the finding's own recipe can no longer run.")
     if st == "verified":
         return _el("p", {"class": "state ok"}, "Verified on the same recipe.")
     return None

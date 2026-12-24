@@ -243,7 +243,8 @@ devkit keeps these out of every record it writes:
   when it was one of the decision's options; an answer from the question tool also kept `match` and `asked` (in
   `evidence`) and `label` (in `ref`). devkit writes no new evidence records.
 - **Decision questions.** A member's question for the developer (`crew.decision`) keeps the decision id, the member
-  who asked, the option labels (redacted as usual), the labels the dialog offers for them (`labels`, the
+  who asked, the option labels (redacted as usual; when they take over 300 characters together, the start of each
+  long one), the labels the dialog offers for them (`labels`, the
   recommended one marked), the session, and the length of the question, which often quotes the developer.
 - **Free-text answers.** The developer's answer (`crew.decided`, and the `dev crew decide` command that records it)
   keeps the decision id, who answered, and the answer only when it names one of the decision's options, by its

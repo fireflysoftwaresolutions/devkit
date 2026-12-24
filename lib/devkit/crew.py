@@ -859,8 +859,10 @@ def _decision(d: dict) -> dict:
 
 def _option(d: dict, answer: str) -> str:
     """"A" -> "A: rewrite the parser" when the options spell it out."""
+    from . import progress
     a = (answer or "").strip()
-    return next((o for o in d.get("options") or [] if a and o.lower().startswith(a.lower()) and len(o) > len(a)), a)
+    return progress.option_of(d, a) or \
+        next((o for o in d.get("options") or [] if a and o.lower().startswith(a.lower()) and len(o) > len(a)), a)
 
 
 # --------------------------------------------------------------------------- text
@@ -1880,6 +1882,9 @@ def _ask(run, ids, as_json=False) -> int:
         for q in c["questions"]:
             print(f"  {q['question']}")
             print(f"    header {q['header']} · " + " | ".join(o["label"] for o in q["options"]))
+            for o in q["options"]:
+                if o["description"]:
+                    print(f"      description: {o['description']}")
     for d in [progress._decision(run, x) for x in p["typed"]]:
         print(f"  {progress.ask_text(d)} (no options: ask it in your final message)")
     print(ui.dim("  the tool input as JSON: dev crew decisions --ask --json"))
@@ -1908,7 +1913,8 @@ def _decisions(a) -> int:
                      progress.decision_state(run, d), answer or "-", by or "-"])
     print(ui.table(rows, ["ID", "FROM", "QUESTION", "STATE", "ANSWER", "BY"], max_widths={2: 56, 4: 36}))
     mode = progress.mode_shown(run)[0]
-    print(ui.dim(f"  mode {mode} · override an automatic decision: dev crew decide <id> \"<other answer>\""))
+    print(ui.dim(f"  mode {mode} · override an automatic decision: dev crew decide <id> \"<other answer>\" · a whole "
+                 "one: dev crew read <id>"))
     return 0
 
 
@@ -2447,7 +2453,7 @@ def register(add):
     x = sp.add_parser("ask", help="a question to the tech lead (default) or a crew member; --decision: one for the "
                                   "developer")
     x.add_argument("text", nargs="*", help="the question or request, up to 65,536 bytes; with --decision, a question "
-                                           "of at most 300 characters")
+                                           "of at most 600 characters")
     from . import messaging
     messaging.input_options(x)
     x.add_argument("--to", help="the tech lead (default), a crew name or a lane label")
@@ -2456,8 +2462,8 @@ def register(add):
                    help="a decision point: in auto mode the recommendation is taken and recorded; otherwise it waits "
                         "for the developer")
     x.add_argument("--options", help="2 to 4 options, each with its letter, separated by |: \"A: rewrite the parser "
-                                     "| B: patch it\". Keep them short: together they fit one audit record, and a "
-                                     "refusal gives the characters left for each")
+                                     "| B: patch it\". At most 300 characters each; lists show the first 80, so put "
+                                     "what tells them apart first")
     x.add_argument("--why", help="with --decision: what the developer needs to know to choose, at most 600 characters")
     x.add_argument("--recommend", help="the letter of the option you recommend, e.g. A (the developer sees it first)")
     x.add_argument("--class", dest="kind", choices=["take", "tell", "show", "mine"],

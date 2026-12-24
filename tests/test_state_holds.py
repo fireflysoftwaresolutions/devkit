@@ -109,7 +109,7 @@ class MessageStoreTests(HoldCase):
 
 
 class CapacityTests(unittest.TestCase):
-    def test_a_record_past_the_limit_is_refused_however_marshal_measures_it(self):
+    def test_a_record_past_the_limit_is_refused(self):
         with mock.patch.object(messaging, "STORE_MAX", 6000):
             messaging.check_capacity({"messages": [{"text": "\x01" * 900}]})  # 5,400 characters of JSON escapes
             for doc in ({"messages": [{"text": "\x01" * 1100}]}, {"messages": [None] * 1300},
