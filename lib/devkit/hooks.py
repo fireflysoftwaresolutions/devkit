@@ -5162,6 +5162,7 @@ def run(event: str, agent: str) -> int:
     if seconds is not None:  # its deadline: lock waits end by it, and bookkeeping gives way to it (budget)
         budget.start(seconds)
     marked = _bug_marks_start(event)
+    term = _on_term_installed(event, started) if marked else None
     saved = {}  # the identity variables as they were: none changed until _own_identity runs
     from . import audit, watch
     try:
@@ -5190,7 +5191,36 @@ def run(event: str, agent: str) -> int:
         if marked:
             _bug_marks_end(event, agent, time.monotonic() - started, ran.skipped if ran else (),
                            ran.dropped if ran else ())
+        _on_term_restored(term)
     return 0
+
+
+def _on_term_installed(event: str, started: float):
+    """The agent stops a hook past its time limit with SIGTERM: for this run, the start mark then keeps how long it ran
+    and devkit's frames where it was (bugs.hook_killed), for the timeout report a later run makes (bugs.stale_hooks),
+    and the run ends as the signal would have ended it, with no cleanup. -> the handler it replaced, for
+    _on_term_restored; None where none can be installed (not the main thread)."""
+    import signal
+    import threading
+
+    def on_term(signum, frame):
+        try:
+            from . import bugs
+            bugs.hook_killed(event, time.monotonic() - started, frame)
+        finally:
+            os._exit(128 + signum)
+    if threading.current_thread() is not threading.main_thread():
+        return None
+    try:
+        return (signal.signal(signal.SIGTERM, on_term),)
+    except (ValueError, OSError):
+        return None
+
+
+def _on_term_restored(term):
+    import signal
+    if term is not None:
+        signal.signal(signal.SIGTERM, term[0] if term[0] is not None else signal.SIG_DFL)
 
 
 HOOK_MARGIN = 2.0  # seconds a hook's budget keeps below its time limit: the interpreter's start, imports and output

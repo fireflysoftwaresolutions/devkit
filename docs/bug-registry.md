@@ -694,7 +694,7 @@ ledgers, and the crash files every night; the other files keep themselves small.
 | `crashes/<timestamp>-<fingerprint>.txt` | The full traceback of a crash; never sent | 30 days |
 | `bugs/occurrences.jsonl` | Every recorded failure, with its one-time code | 90 days |
 | `bugs/ledger/<session>.jsonl` | The session ledger; never sent | 7 days |
-| `bugs/hooks-running/` | One start mark per hook run, removed when the run ends. The mark names the session once the hook has read it from its payload, so a mark older than its event's time limit is a run the agent stopped, recorded once as a `hook` failure of that session | Until its run ends, or a later hook run records it |
+| `bugs/hooks-running/` | One start mark per hook run, removed when the run ends. The mark names the session once the hook has read it from its payload, so a mark older than its event's time limit is a run the agent stopped, recorded once as a `hook` failure of that session. A run stopped with SIGTERM also leaves how long it ran and which devkit functions it was in, so the report says where the time went | Until its run ends, or a later hook run records it |
 | `bugs/swallowed.json` | Fingerprints of swallowed errors, so distinct failures remain distinct | Bounded local deduplication state |
 | `bugs/release-functions.json` | The function names of each devkit file at the latest release tag, read once per tag, which decide the frames a source checkout sends as `<local>` | Until the next release tag |
 | `bugs/cache.json` | The local copy of the registry | Until the next sync |
