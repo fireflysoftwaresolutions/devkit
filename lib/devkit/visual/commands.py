@@ -538,7 +538,7 @@ def _share(value) -> str:
 def cmd_verify(a):
     """dev visual verify: the recipe again after a fix, compared with the capture before (R34, R35)."""
     pid = _project(a)
-    outcomes = store.verify(pid, a.record, accept=a.accept, why=a.why, on=a.on, remote=a.remote)
+    outcomes = store.verify(pid, a.record, accept=a.accept, why=a.why, on=a.on, route=a.route, remote=a.remote)
     if not outcomes:
         print(f"No finding of {a.record} is fixed or verified, so there is nothing to verify. Mark a fix with dev "
               "visual finding set VF-… --status fixed --why \"…\".")
@@ -1051,7 +1051,8 @@ def register(add):
     p.add_argument("--do", action="append", metavar="STEP", help="for a file: a step before the check, as capture's")
     p.add_argument("--next", metavar="STEP", help="for a deck that shows one slide at a time: the step that shows the "
                                                   "next one (\"press ArrowRight\"); every slide is checked")
-    p.add_argument("--remote", action="store_true", help="run again a recipe whose host is not this Mac")
+    p.add_argument("--remote", action="store_true", help="run again a recipe whose host is not this Mac; for a "
+                                                           "file: let it load what it asks of other hosts")
 
     s = cmd(sub, "signal", None, "The signals of the automated checks: list and triage them")
     s.set_defaults(fn=lambda a: (s.print_help(), 0)[1])
@@ -1150,6 +1151,8 @@ def register(add):
     p = cmd(sub, "verify", cmd_verify, "The recipe again after a fix, compared with the capture before")
     p.add_argument("record", help="VF-… or VA-… (every fixed or verified finding of the audit)")
     p.add_argument("--accept", action="store_true", help="accept a judgment finding's fix (with --why)")
+    p.add_argument("--route", help="with --on: the route the fix moved the finding's screen to, when the capture shows "
+                                   "another one; the history and the report show it")
     p.add_argument("--on", metavar="VC", help="with --accept: a capture taken after the fix, for a finding whose own "
                                               "recipe can no longer run")
     p.add_argument("--why", help="why the fix is accepted")

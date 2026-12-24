@@ -653,8 +653,10 @@ def _finding_state(r: Report, f: dict) -> Markup | None:
         of = f" of {f['duplicate_of']}" if f.get("duplicate_of") else ""
         return _el("p", {"class": "state"}, f"Closed as {STATUS_LABEL[st]}{of}: {h.get('why') or 'no reason given'}")
     if st == "verified" and v.get("review") == "another recipe":
+        moved = v.get("moved")
+        shows = f", which shows {moved[1]}, not {moved[0]}:" if moved else ", a capture of another recipe:"
         return _el("p", {"class": "state ok"}, f"Accepted by {r.person(v.get('accepted_by'))} on ",
-                   _anchor(v["capture"]), ", a capture of another recipe: the finding's own can no longer run.")
+                   _anchor(v["capture"]), shows + " the finding's own recipe can no longer run.")
     if st == "verified":
         return _el("p", {"class": "state ok"}, "Verified on the same recipe.")
     return None

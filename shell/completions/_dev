@@ -3637,6 +3637,7 @@ _dev__visual__verify() {
     '(- *)'{-h,--help}'[show this help message and exit]' \
     '(--project -p)'{-p+,--project=}'[the project, owner/repo]:project: _dev_live projects -' \
     '--accept[accept a judgment finding'\''s fix]' \
+    '--route=[with --on: the route the fix moved the finding'\''s screen to, when the…]:route: ' \
     '--on=[with --accept]:vc: ' \
     '--why=[why the fix is accepted]:why: ' \
     '--remote[capture again a recipe whose host is not this Mac]' \
