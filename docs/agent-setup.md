@@ -127,6 +127,7 @@ A repository's own AGENTS.md or CLAUDE.md adds to them; an explicit request from
 | `env` | see below | Environment for every session, including `BASH_DEFAULT_TIMEOUT_MS=300000`: a foreground command gets 5 minutes instead of 2, so a test suite or a build is not cut off (longer jobs run in the background) |
 | `hooks` | see [Hooks](#hooks) | devkit's hook handlers (any other handlers are kept) |
 | `enabledPlugins` | the plugins in `config/claude/plugins.json` set to `true` | Plugins enabled everywhere |
+| `skillListingBudgetFraction` | `0.015`, only when you have no value of your own | Claude sees when to use more of its skills, for about 15,000 more characters in every session (see [Skills and plugins](skills-and-plugins.md#what-the-skill-list-costs)). `dev config lock` leaves it out, so your value always wins |
 | `fastModePerSessionOptIn` | `true` | Fast mode is chosen per session (see [Models and tokens](models-and-tokens.md#claude-code-fast-mode)) |
 | `statusLine` | `dev hook statusline --agent claude`, only when you have no status line of your own | Shows `project · branch · model · ctx 42% · 5h 12% · 7d 36%` and records Claude's usage windows |
 

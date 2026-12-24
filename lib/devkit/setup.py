@@ -1962,6 +1962,32 @@ def read_claude_settings() -> dict:
     return cur or {}
 
 
+SKILL_BUDGET, SKILL_BUDGET_ENV = "skillListingBudgetFraction", "SLASH_COMMAND_TOOL_CHAR_BUDGET"
+
+
+def claude_defaults(settings: dict) -> dict:
+    """The settings of config/claude/defaults.json the person has no value of their own for, so devkit's applies. A
+    fixed character budget in the settings' env is their choice of the skill list's size too."""
+    env = settings.get("env") if isinstance(settings.get("env"), dict) else {}
+    return {k: v for k, v in load_conf("claude/defaults.json")["settings"].items()
+            if k not in settings and not (k == SKILL_BUDGET and env.get(SKILL_BUDGET_ENV))}
+
+
+def skill_budget_check(settings: dict) -> tuple:
+    """`dev doctor`'s row for the room Claude Code's skill list has, and whose value it is."""
+    ours = load_conf("claude/defaults.json")["settings"][SKILL_BUDGET]
+    fix = "dev install --only claude"
+    if SKILL_BUDGET in claude_defaults(settings):
+        return "Claude", "skill list budget", False, f"{SKILL_BUDGET} is not set: Claude Code hides the " \
+                                                     f"descriptions of many skills", fix
+    if SKILL_BUDGET not in settings:
+        return "Claude", "skill list budget", True, f"{settings['env'][SKILL_BUDGET_ENV]} characters " \
+                                                    f"({SKILL_BUDGET_ENV}), your own value", fix
+    mine = settings[SKILL_BUDGET]
+    return "Claude", "skill list budget", True, f"{ours:.1%} of the context (devkit's default; set " \
+        f"{SKILL_BUDGET} to change it)" if mine == ours else f"{mine}, your own value", fix
+
+
 def write_claude_settings(include_hooks=True):
     """Merge devkit's managed keys into ~/.claude/settings.json (other keys untouched). -> whether it changed. A copy
     older than the pinned release writes nothing (core.older_copy_skip). Neither does a file read_claude_settings
@@ -1974,6 +2000,7 @@ def write_claude_settings(include_hooks=True):
     frag = load_conf("claude/settings.json")
     plugins = load_conf("claude/plugins.json")
     new = core.deep_merge(cur, {k: v for k, v in frag.items() if k != "hooks"})
+    new.update(claude_defaults(new))
     new.pop("includeCoAuthoredBy", None)  # deprecated since Claude Code 2.0.62; `attribution` replaces it
     if new.get("disableAllHooks", False) is not False:
         new.pop("disableAllHooks")  # it turns devkit's hooks off too (policy.diff_claude): only false is left
@@ -4269,6 +4296,7 @@ def doctor() -> int:
         check("Claude", "devkit hooks", {"SessionStart", "SessionEnd", "PreToolUse", "Stop", "UserPromptSubmit",
                                          "PostToolUse"} <= events, ", ".join(sorted(events)),
               "dev install --only claude")
+        check(*skill_budget_check(s if isinstance(s, dict) else {}))
         _, listed, _ = sh(["claude", "plugin", "list"], timeout=60) if core.have("claude") else (1, "", "")
         check(*claude_plugin_check(listed))
         _, mcp_out, _ = sh(["claude", "mcp", "list"], timeout=90) if core.have("claude") else (1, "", "")

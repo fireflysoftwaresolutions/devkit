@@ -84,9 +84,19 @@ the 30,000 characters that both models checked (Opus 5.6 and Haiku 5.5) allowed:
 | devkit's own among them | 18 of 36 | 2 of 23 |
 
 The list stays full at its limit, so shorter descriptions make room for others; they do not make the session cheaper.
-To see your own list, run `/context` for its size and `/skill-doctor` for the skills you never use. To show more
-descriptions, raise `skillListingBudgetFraction` in `~/.claude/settings.json`: in the same measurement `0.015` left 28
-skills without one and `0.02` left 2, for 15,000 and 30,000 more characters in every session. devkit does not set it.
+devkit also gives the list more room: `dev install` sets `skillListingBudgetFraction` to `0.015` in
+`~/.claude/settings.json` when you have no value of your own. In the same measurement every devkit skill then showed
+its description and 28 of the 136 skills had none. **It costs about 15,000 more characters in every session.**
+
+| You want | Set in `~/.claude/settings.json` |
+| --- | --- |
+| Claude Code's own limit, and the shorter session | `"skillListingBudgetFraction": 0.01` |
+| Nearly every description (2 of 136 without one), for 15,000 characters more again | `"skillListingBudgetFraction": 0.02` |
+
+Your value always wins, and so does a fixed size in `SLASH_COMMAND_TOOL_CHAR_BUDGET` under `env`. Removing the key
+brings devkit's value back at the next `dev install` or `dev config repair`. `dev doctor` shows the value in use in the
+row `skill list budget`, and `dev config diff` names it when it is missing. To see your own list, run `/context` for
+its size and `/skill-doctor` for the skills you never use.
 
 Codex has a list of its own: names and locations within 2% of the context window, and from Codex CLI 0.176 no
 descriptions unless you turn them on (see
@@ -535,24 +545,31 @@ never raw arguments, stdout, or stderr. devkit records vendor versions, commits,
 Whatever changes outside devkit anyway shows as drift: at the session start, in `dev status`, `dev doctor`, and
 `dev ext ls`, with one `ext.drift` record in the audit trail per change.
 
+The session start tells each change in full once on this Mac. Later sessions only count it, with the command that lists
+it: "8 extensions still differ from what you accepted, as an earlier session said: `dev ext ls` lists them." Telling a
+change accepts nothing: it stays drift until you accept it. Another version, other files at the same version, or
+another extension is a new change, told in full again. A required extension that is off is told in full every time.
+
 | Drift | What it means | What to do |
 | --- | --- | --- |
 | `changed` | A vendor plugin's version, commit, or files differ from the lock, or an agent's folder for a devkit skill is not devkit's copy | Review it with `dev ext outdated <name>`; accept it with `dev install`, or `dev ext update <name> --apply` |
-| `kept-current` | A Codex plugin from OpenAI's remote catalog that Codex updated itself, such as impeccable 4.3.1 → 4.13.8. `vendor plugins match the lock` warns ("kept current by Codex; review before accepting") instead of failing. On Codex older than 0.174, which installs remote plugins without a signature check, the warning says so and names `brew upgrade --cask codex` | Review it, then accept it with `dev ext update <name> --apply` |
+| `kept-current` | A plugin its agent updated itself: one from OpenAI's remote catalog in Codex, such as impeccable 4.3.1 → 4.13.8, or one from Anthropic's official marketplace in Claude Code. `vendor plugins match the lock` warns ("kept current by Codex; review before accepting") instead of failing. On Codex older than 0.174, which installs remote plugins without a signature check, the warning says so and names `brew upgrade --cask codex` | Review it, then accept it with `dev ext update <name> --apply` |
 | `pin` | A skill or MCP server is installed at another commit or version than its pin | `dev install --only skills,claude,codex` |
 | `enabled` | A plugin is on or off in the agent's settings against devkit's | `dev config repair` |
 | `required-off` | devkit or a security plugin is not installed, or is off in the agent or in a project's `.claude/settings.json` or `.claude/settings.local.json` (the row names the file) | `dev install` puts a missing one back; `dev config lock` keeps required plugins on whatever a project says |
 | `not-in-catalog` | A plugin, MCP server, or skill folder is installed outside devkit's catalog, or a project enables a plugin devkit does not manage | `dev ext add` it, or remove it |
 | `retired` | An entry devkit dropped is still installed | `dev install` removes it |
 
-Most `changed` rows are updates the agents make themselves:
+Most of these rows are updates the agents make themselves:
 
 - **Claude Code** updates plugins from Anthropic's official marketplace by default, up to ten minutes after the first
   message of a session (see
   [When auto-update runs](https://code.claude.com/docs/en/plugins/loading#when-auto-update-runs)). devkit cannot pin
-  them. It records what you accepted and shows each later version until you accept it. A running session keeps the
-  version it started with until `/reload-plugins` or a restart.
-- **The Codex app** updates its bundled and runtime plugins with the app.
+  them. It records what you accepted and shows each later version until you accept it. The row is a `kept-current`
+  warning only when Claude Code's own copy of the marketplace has the same files, or names the same commit for a plugin
+  with a repository of its own. Otherwise, or with auto-update off, it is `changed` and `dev doctor` fails. A running
+  session keeps the version it started with until `/reload-plugins` or a restart.
+- **The Codex app** updates its bundled and runtime plugins with the app. Those rows are `changed`.
 - **devkit's own plugin** never updates itself: Claude Code reads it from the pinned copy, and only `dev install` and
   `dev update` change which copy that is.
 

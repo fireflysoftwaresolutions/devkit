@@ -566,6 +566,7 @@ These files apply to everyone who installs devkit. Change them in a branch of th
 | --- | --- |
 | `agents/AGENTS.md` | The global instructions for both agents |
 | `config/claude/settings.json` | The settings merged into `~/.claude/settings.json`: permission mode, attribution, `env`, hooks, `fastModePerSessionOptIn` |
+| `config/claude/defaults.json` | The settings written there only while you have no value of your own: `skillListingBudgetFraction` |
 | `config/claude/plugins.json` | Claude Code marketplaces, plugins (`plugins`, `disabled`) and user-scope MCP servers |
 | `config/codex/config.json` | Codex settings written through Codex's config API (`settings` replaced, `upsert` merged), the `profiles`, the agent roles (`agents`), and `model_fallbacks`: for each model devkit prefers, the models to write instead, in order, when an account does not list it |
 | `config/codex/hooks.json` | Codex hooks |
