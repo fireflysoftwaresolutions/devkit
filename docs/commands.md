@@ -1331,16 +1331,17 @@ do, and exits 1 having written nothing; a usage error exits 2.
 | `dev visual map attach` | Attaches captures and findings to their nodes; `--choose VC-…=<node>` settles a capture that matches more than one node |
 | `dev visual map check` | The structure signals (orphans, dead ends, journeys over budget, lost context, …), kept on the audit |
 | `dev visual map draw` | The map and journey diagrams, each passing `dev diagram check`; SVGs in the local store |
-| `dev visual capture` | Captures into the session's audit (or `--audit`): every viewport and theme of its matrix; `--again VC-…` takes the same recipe again |
+| `dev visual capture` | Captures into the session's audit (or `--audit`): every viewport and theme of its matrix; `--again VC-…` takes the same recipe again; `--remove` takes a stray capture out of its audit, and `--move` puts one, with its findings, into the audit `--audit` names |
+| `dev visual check <file>` | Draws an SVG or a local HTML page or deck, or each of a folder, at the size it is used at, and exits 1 on text that is cut off, boxes that almost line up or almost match, lines that stop short of their box, and slides that were not shown; keeps no record |
 | `dev visual check` | Runs the checks again on a capture's recipe, or on each capture of an audit (`--only` some of them): a signal found again keeps its number and triage, and a new one takes the capture's next number |
 | `dev visual signal ls` · `dev visual signal dismiss` | The checks' signals, and a dismissal with its reason and the model that judged it; `--check` dismisses every untriaged signal of one check (and `--rule`) in the audit at once |
 | `dev visual pass` | Records a pass `--clean` with what was checked, `--na` with the reason, or `--covered-by` a finding on the same recipe at another width or theme |
 | `dev visual describe` · `dev visual marks` · `dev visual judge` | The description as text with element ids; the tiles and the set-of-marks copy; a judgment with marks |
 | `dev visual finding add` | One problem pinned to an element (`--element`, `--mark`, `--selector`), a `--region`, a signal (`--from`), or a map element, with its rule, severity, fix, and modern-web-guidance id (`--guide`) |
 | `dev visual finding ls` · `dev visual finding show` | The findings that match the filters; one finding with its anchor and history |
-| `dev visual finding set` · `dev visual finding close` | Fixing or fixed, a new severity, or a root; closed as `wontfix`, `duplicate`, or `not-a-problem` with the reason |
+| `dev visual finding set` · `dev visual finding close` | Fixing or fixed, `open` to send a fixed or verified finding back, a new severity, or a root; closed as `wontfix`, `duplicate`, or `not-a-problem` with the reason |
 | `dev visual finding task` | A work item that links to the finding (`visual:VF-…`), and the finding to it |
-| `dev visual verify` · `dev visual compare` | The recipe again after a fix, compared with the picture before; two captures compared |
+| `dev visual verify` · `dev visual compare` | The recipe again after a fix, compared with the picture before (`--accept --on VC-…` for a fix whose recipe can no longer run); two captures compared |
 | `dev visual report` | The audit's HTML report in the local store (`--open` opens it), or `--md` for a pull request |
 | `dev visual share` | Copies the pictures a finding or audit uses into the handoff repository as WebP: 400 KB each, 8 MB an audit |
 | `dev visual ls` | The project's audits: their open findings by severity, and the signals not triaged yet |
@@ -1385,7 +1386,9 @@ dev visual map check [--audit VA-…]
 dev visual map draw [--journey J:<slug>] [--section "<prefix>"]
 
 dev visual capture (<url|file> | --again VC-…) [capture options]
+dev visual capture VC-… (--remove | --move --audit VA-…) --why "…"
 dev visual check <VC-…|VA-…> [--only <check,…>] [--remote]
+dev visual check <file.svg|file.html|folder> [--viewport WxH …] [--theme light|dark] [--do "<step>" …] [--next "<step>"] [--only <check,…>]
 dev visual signal ls [VC-…|VA-…] [--untriaged]
 dev visual signal dismiss (<VC-…#n|VA-…#n> | --check <check> [--rule <rule>] [--audit VA-…]) --why "<reason>"
                  [--model <id>|human]
@@ -1402,7 +1405,7 @@ dev visual finding show VF-… [--json]
 dev visual finding set VF-… (--status fixing|fixed|open --why "…" [--commit <sha>] | --severity P1 --why "…" | --root VF-…)
 dev visual finding close VF-… --as wontfix|duplicate|not-a-problem --why "…" [--of VF-…] [--decision D<n>]
 dev visual finding task VF-…
-dev visual verify <VF-…|VA-…> [--accept --why "…"] [--remote]
+dev visual verify <VF-…|VA-…> [--accept [--on VC-…] --why "…"] [--remote]
 dev visual compare <VC-before> <VC-after>
 dev visual report [VA-…] [--md] [--open]
 dev visual share <VF-…|VA-…>

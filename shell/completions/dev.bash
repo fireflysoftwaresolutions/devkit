@@ -492,8 +492,8 @@ _dev_spec() {
     'visual map attach') o='-h --help -p --project --choose' v='-p=l:projects:-:: --project=l:projects:-:: --choose=n' ;;
     'visual map check') o='-h --help -p --project --audit' v='-p=l:projects:-:: --project=l:projects:-:: --audit=n' ;;
     'visual map draw') o='-h --help -p --project --journey --section' v='-p=l:projects:-:: --project=l:projects:-:: --journey=n --section=n' ;;
-    'visual capture') o='-h --help -p --project --again --state --node --viewport --theme --dpr --do --storage-state --data --clock --locale --timezone --forced-colors --contrast --vision --pages --mask --css --remote --no-check --audit' v='-p=l:projects:-:: --project=l:projects:-:: --again=n --state=n --node=n --viewport=n --theme=c:light,dark --dpr=c:1,2 --do=n --storage-state=n --data=n --clock=n --locale=n --timezone=n --contrast=c:more,no-preference --vision=c:deuteranopia,protanopia,tritanopia,achromatopsia,blurred --pages=n --mask=n --css=n --audit=n' p='n' ;;
-    'visual check') o='-h --help -p --project --only --remote' v='-p=l:projects:-:: --project=l:projects:-:: --only=n' p='n' ;;
+    'visual capture') o='-h --help -p --project --again --remove --move --why --state --node --viewport --theme --dpr --do --storage-state --data --clock --locale --timezone --forced-colors --contrast --vision --pages --mask --css --remote --no-check --audit' v='-p=l:projects:-:: --project=l:projects:-:: --again=n --why=n --state=n --node=n --viewport=n --theme=c:light,dark --dpr=c:1,2 --do=n --storage-state=n --data=n --clock=n --locale=n --timezone=n --contrast=c:more,no-preference --vision=c:deuteranopia,protanopia,tritanopia,achromatopsia,blurred --pages=n --mask=n --css=n --audit=n' p='n' ;;
+    'visual check') o='-h --help -p --project --only --viewport --theme --do --next --remote' v='-p=l:projects:-:: --project=l:projects:-:: --only=n --viewport=n --theme=c:light,dark --do=n --next=n' p='n' ;;
     'visual signal') c='ls dismiss' o='-h --help -p --project' v='-p=l:projects:-:: --project=l:projects:-::' ;;
     'visual signal ls') o='-h --help -p --project --untriaged' v='-p=l:projects:-:: --project=l:projects:-::' p='n' ;;
     'visual signal dismiss') o='-h --help -p --project --check --rule --audit --why --model' v='-p=l:projects:-:: --project=l:projects:-:: --check=n --rule=n --audit=n --why=n --model=n' p='n' ;;
@@ -508,7 +508,7 @@ _dev_spec() {
     'visual finding set') o='-h --help -p --project --status --why --commit --severity --root' v='-p=l:projects:-:: --project=l:projects:-:: --status=n --why=n --commit=n --severity=n --root=n' p='n' ;;
     'visual finding close') o='-h --help -p --project --as --why --of --decision' v='-p=l:projects:-:: --project=l:projects:-:: --as=n --why=n --of=n --decision=n' p='n' ;;
     'visual finding task') o='-h --help -p --project' v='-p=l:projects:-:: --project=l:projects:-::' p='n' ;;
-    'visual verify') o='-h --help -p --project --accept --why --remote' v='-p=l:projects:-:: --project=l:projects:-:: --why=n' p='n' ;;
+    'visual verify') o='-h --help -p --project --accept --on --why --remote' v='-p=l:projects:-:: --project=l:projects:-:: --on=n --why=n' p='n' ;;
     'visual compare') o='-h --help -p --project' v='-p=l:projects:-:: --project=l:projects:-::' p='n n' ;;
     'visual report') o='-h --help -p --project --md --open' v='-p=l:projects:-:: --project=l:projects:-::' p='n' ;;
     'visual share') o='-h --help -p --project' v='-p=l:projects:-:: --project=l:projects:-::' p='n' ;;

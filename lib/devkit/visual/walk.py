@@ -290,6 +290,8 @@ def cmd(a) -> int:
         _document_pages(m, _journey(m, jid))  # refused before an audit opens, whatever --base says
     base = getattr(a, "base", None)
     _base(m, base)  # refused before an audit opens: the walk needs the app's address
+    if a.storage_state:  # the crawler runs in a folder of its own, so it gets the file's full path
+        a.storage_state = store.sign_in_file(a.storage_state)[0]
     if not path:
         _start_url(m, _journey(m, jid), base)
     aid, _ = commands._ensure_audit(pid, a, "journey", task, journeys=[jid])

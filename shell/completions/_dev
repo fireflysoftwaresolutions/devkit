@@ -2861,7 +2861,7 @@ _dev__visual() {
         'product:The whole product'
         'map:The product map'
         'capture:Capture a URL, a PDF, or a picture into the audit, or a recipe again'
-        'check:Run the checks again on a capture'\''s recipe, or on each of an audit'\''s'
+        'check:Check an SVG or HTML file before you hand it over, or run the checks…'
         'signal:The signals of the automated checks'
         'pass:Record a pass clean, n/a, or covered by a finding on a capture or an…'
         'describe:The description as text, with element ids'
@@ -3394,6 +3394,9 @@ _dev__visual__capture() {
     '(- *)'{-h,--help}'[show this help message and exit]' \
     '(--project -p)'{-p+,--project=}'[the project, owner/repo]:project: _dev_live projects -' \
     '--again=[the same recipe as this capture, now, on the working tree]:vc: ' \
+    '--remove[take a stray capture out of its audit]' \
+    '--move[put a capture and its findings into the audit --audit names]' \
+    '--why=[with --remove or --move]:why: ' \
     '--state=[the state the capture shows]:state: ' \
     '--node=[the map node it shows, when its route matches none or several]:node: ' \
     '*--viewport=[one or more viewports in CSS px]:wxh: ' \
@@ -3422,6 +3425,10 @@ _dev__visual__check() {
     '(- *)'{-h,--help}'[show this help message and exit]' \
     '(--project -p)'{-p+,--project=}'[the project, owner/repo]:project: _dev_live projects -' \
     '--only=[the checks to run, comma-separated]:only: ' \
+    '*--viewport=[for a file: the sizes it is used at]:wxh: ' \
+    '--theme=[for a file: light]:theme:(light dark)' \
+    '*--do=[for a file: a step before the check, as capture'\''s]:step: ' \
+    '--next=[for a deck that shows one slide at a time]:step: ' \
     '--remote[run again a recipe whose host is not this Mac]' \
     ':record: '
 }
@@ -3628,6 +3635,7 @@ _dev__visual__verify() {
     '(- *)'{-h,--help}'[show this help message and exit]' \
     '(--project -p)'{-p+,--project=}'[the project, owner/repo]:project: _dev_live projects -' \
     '--accept[accept a judgment finding'\''s fix]' \
+    '--on=[with --accept]:vc: ' \
     '--why=[why the fix is accepted]:why: ' \
     '--remote[capture again a recipe whose host is not this Mac]' \
     ':record: '

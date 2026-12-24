@@ -640,6 +640,10 @@ def _finding_state(r: Report, f: dict) -> Markup | None:
             return _el("p", {"class": "state"}, f"Fixed by {who}. Not verified yet: ", _cmd(f"dev visual verify {f['id']}"))
         if v.get("check") == "none":
             return _el("p", {"class": "state"}, f"Fixed by {who}. Waiting for a reviewer to accept it.")
+    if st == "reopened" and not v and last("reopened"):  # sent back, or reopened after it was closed
+        h = last("reopened")
+        return _el("p", {"class": "state alert"}, f"Reopened by {r.person(h.get('by'))} on {_when(h.get('at'))}: "
+                                                  f"{h.get('why') or 'no reason given'}")
     if st == "reopened" and v.get("check") == "fail":
         h = last("reopened")
         why = f": {r.macs_named(h['why'])}" if h.get("why") else ""
@@ -648,6 +652,9 @@ def _finding_state(r: Report, f: dict) -> Markup | None:
         h = last(st)
         of = f" of {f['duplicate_of']}" if f.get("duplicate_of") else ""
         return _el("p", {"class": "state"}, f"Closed as {STATUS_LABEL[st]}{of}: {h.get('why') or 'no reason given'}")
+    if st == "verified" and v.get("review") == "another recipe":
+        return _el("p", {"class": "state ok"}, f"Accepted by {r.person(v.get('accepted_by'))} on ",
+                   _anchor(v["capture"]), ", a capture of another recipe: the finding's own can no longer run.")
     if st == "verified":
         return _el("p", {"class": "state ok"}, "Verified on the same recipe.")
     return None
@@ -657,7 +664,7 @@ def _compare(r: Report, f: dict) -> Markup | None:
     v = f.get("verification") or {}
     reg = _region(f)
     before, after = r.captures.get(f.get("capture")), r.captures.get(v.get("capture"))
-    if not (reg and before and after):
+    if not (reg and before and after) or v.get("review") == "another recipe":  # another screen has no such box
         return None
     if not (_picture_ok(r, (before.get("image") or {}).get("sha256"))
             and _picture_ok(r, (after.get("image") or {}).get("sha256"))):
