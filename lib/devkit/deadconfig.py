@@ -71,7 +71,8 @@ def load(top, files=None) -> dict:
     def bad(line, why):
         raise ConfigError(f"{FILE}:{line}: {why}")
     try:
-        d = json.loads(text, object_pairs_hook=_pairs)
+        core.load_json(text)  # refuses what is nested too deep to read
+        d = json.loads(text, object_pairs_hook=_pairs)  # and this finds a key given twice
     except _Twice as e:
         bad(_line(text, str(e), 2), f"{e} is there twice; keep one")
     except ValueError as e:

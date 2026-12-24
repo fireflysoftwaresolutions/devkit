@@ -5965,10 +5965,13 @@ def main(argv=None) -> int:
     from . import audit
     track = audit.audited(argv)
     from .progress import CodexSessionError
-    from . import proofrun
     start = time.time()
     rc = 1
-    run = proofrun.recording(argv).__enter__()  # a proof's own result, for a call whose exit code is not its own
+    run = contextlib.nullcontext()
+    if os.environ.get("DEVKIT_CALL"):  # a proof's own result, for a call whose exit code is not its own
+        from . import proofrun
+        run = proofrun.recording(argv)
+    run.__enter__()
     try:
         rc = a.fn(a) or 0
         sys.stdout.flush()  # a reader that closed the pipe shows here, where it is handled, not in the flush at exit

@@ -958,6 +958,7 @@ REVIEWED = {
     ("audit", "_roster_ids"): (1, SHIPPED),
     ("backup", "scan"): (1, TOOL),
     ("bugs", "GhClient._json"): (1, TOOL),
+    ("deadconfig", "load"): (1, "core.load_json read the same text just before; this reading finds a key given twice"),
     ("bugs", "GhClient._lines"): (1, TOOL),
     ("bugs", "UrlClient._get"): (1, TOOL),
     ("bugs", "_bounded_json"): (1, OWN),
