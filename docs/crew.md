@@ -554,6 +554,12 @@ scope check, `dev crew owner`, and the overlap check of `assign` all match it th
 - The edit check (the Write and Edit tools) also judges the file a write lands on: with links resolved, that file
   must be in the scope too: `docs/**` does not let a member edit `docs/core.py` when it links to `lib/core.py`.
   A new file is judged by its nearest existing folder, and the advice names where the write would land.
+- A glob that starts with `!` leaves files out: `identity/**,!identity/tokens.py` holds everything under `identity/`
+  but that file, wherever the exclusion stands in the list, and a link to an excluded file is excluded too. So one
+  member can own a folder while another works on one file of it: `assign` refuses two scopes only when a file could
+  be in both, and it counts an exclusion only when the exclusion clearly covers the shared files. A scope of
+  exclusions alone is refused. A step's exclusions count for its own globs, so a lane that runs two scoped steps still
+  holds, for everyone else, each file one of them names.
 - A scope whose entries all start with `+` or `-` changes the one the step has: `--scope "+docs/api.md,-lib/old/**"`
   adds a glob and takes one out, written as the step holds it, and the checkout stays. A mix of signed and plain
   entries is refused, and so is a change that leaves no scope.

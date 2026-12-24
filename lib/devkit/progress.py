@@ -2534,11 +2534,13 @@ def assign(which, label: str, cwd: str | None = None, now: float | None = None, 
             unknown = [g for g in gone if g not in had]
             if unknown:
                 raise StepError(f"“{s['name']}” has no {', '.join(unknown)} in its scope ({', '.join(had) or 'none'}): "
-                                f"take a glob out as it is written there")
+                                f"take a glob out as it is written there, or leave a file out of one with an "
+                                f"exclusion: --scope \"+!{coord.bare(unknown[0])}\"")
             globs = list(dict.fromkeys([g for g in had if g not in gone] + globs))
-            if not globs:
+            if not coord.split_scope(globs)[0]:
                 raise StepError(f"that leaves “{s['name']}” with no scope, so its lane could write any file: give the "
                                 f"scope it should have")
+        _refuse_exclusions_alone(globs)
         _tell_rewrites(run, s["name"], rewrites, now, checkout)
         _raci_assign(run, s, label, why, now, activity=activity, files=globs or None)
         _refuse_own_review(run, s, label)
@@ -2561,9 +2563,10 @@ def assign(which, label: str, cwd: str | None = None, now: float | None = None, 
             top = checkout or _scope_top(run, cwd)
             _tell_own_overlap(run, s, label, globs, checkout, top, now)
             for aid, lane in live:
-                held = coord.scope(run, aid)  # the files of the steps it runs, never a stored copy
                 if not _label_matches(label, lane) and _same_checkout(checkout, _lane_checkout(run, aid)):
-                    clash = list(dict.fromkeys(g for g in globs for h in held if _globs_overlap(g, h, top)))
+                    # the scopes of the steps it runs, never a stored copy
+                    clash = list(dict.fromkeys(g for x in coord.held(run, aid)
+                                               for g, _ in _scopes_overlap(globs, x.get("scope"), top)))
                     if clash:
                         raise StepError(_scope_clash(run, aid, lane, clash, globs, checkout, top))
             s["scope"] = globs
@@ -2597,6 +2600,18 @@ def _scope_change(scope: str) -> tuple:
     return tuple(dispatch._scope_entries(",".join(x[1:] for x in signed if x[0] == sign)) for sign in "+-")
 
 
+def _refuse_exclusions_alone(globs: list):
+    """A scope of exclusions only holds no file, and reads as if it held all the others."""
+    if globs and not coord.split_scope(globs)[0]:
+        raise StepError(f"--scope {', '.join(globs)} only leaves files out: name the files the step owns too, such as "
+                        f"--scope \"lib/**,{globs[0]}\"")
+
+
+def _scopes_overlap(a, b, top: str = "") -> list:
+    """coord.scopes_overlap by the rules of checkout `top` (_globs_overlap)."""
+    return coord.scopes_overlap(a, b, lambda x, y: _globs_overlap(x, y, top))
+
+
 def _tell_own_overlap(run: dict, s: dict, label: str, globs: list, checkout: str, top: str, now: float):
     """Tell the tech lead when the scope `globs` that step `s` gets overlaps the scope of another step of the same
     member (`label`) that a lane runs now, or that is done while a review of it is at work: one lane may run both, and
@@ -2614,8 +2629,7 @@ def _tell_own_overlap(run: dict, s: dict, label: str, globs: list, checkout: str
     me = member(label)
     mine = [x for x in run.get("plan") or [] if x is not s and x.get("label") and member(x["label"]) == me
             and _same_checkout(checkout, x.get("checkout") or "") and unsettled(x)]
-    both = [x["name"] for x in mine if any(_globs_overlap(g, h, top) for g in globs for h in x.get("scope") or []
-                                           if isinstance(h, str) and h)]
+    both = [x["name"] for x in mine if _scopes_overlap(globs, x.get("scope"), top)]
     if both:
         from . import crew
         _post(run, "devkit", "main", f"the scope of “{s['name']}” overlaps the scope of {_quoted_and(both)}, which "
@@ -2706,9 +2720,8 @@ def _scope_clash(run: dict, aid: str, lane: dict, clash: list, globs: list, chec
                     f"this member works in another worktree, give its paths there (--scope "
                     f"\"{_in_worktree(globs)}\"); else give each member different files, or wait until "
                     "they finish.")
-    step = next((x for x in coord.held(run, aid) if any(_globs_overlap(g, h, top) for g in clash
-                                                        for h in x.get("scope") or [])), None)
-    bind = ",".join(g if g.startswith(("/", "~")) else f"<their worktree>/{g}" for g in (step or {}).get("scope") or [])
+    step = next((x for x in coord.held(run, aid) if _scopes_overlap(globs, x.get("scope"), top)), None)
+    bind = _in_worktree((step or {}).get("scope") or [], "<their worktree>")
     if checkout:
         where = f"{who}'s scope names no checkout, so it holds {', '.join(held)} in every checkout, " \
                 f"{core.tilde(checkout)} too"
@@ -2725,10 +2738,12 @@ def _scope_clash(run: dict, aid: str, lane: dict, clash: list, globs: list, chec
            f"different worktrees, bind each scope to its own: {fix}."
 
 
-def _in_worktree(globs: list) -> str:
+def _in_worktree(globs: list, where: str = "<worktree>") -> str:
     """Each repository-relative glob as a path in the member's worktree, for an assign it can run: "<worktree>/a,
     <worktree>/b" (one placeholder for the first glob only left the others counting in every checkout)."""
-    return ",".join(f"<worktree>/{g}" for g in globs)
+    def put(g):
+        return g if g.startswith(("/", "~")) else f"{where}/{g}"
+    return ",".join("!" + put(coord.bare(g)) if g.startswith(coord.EXCLUDES) else put(g) for g in globs)
 
 
 def _tell_unqueued(run: dict, s: dict, lanes: list, label: str, now: float):
@@ -3235,9 +3250,18 @@ def _scope_checkout(globs: list, project: str, cwd: str | None) -> str:
     an absolute or ~ path inside it (`<worktree>/lib/**`); '' otherwise (a repository-relative glob, globs of two
     checkouts, or none). A repository-relative scope matches in every checkout, so it overlaps another member's in
     any of them; one that names its checkout overlaps only a scope of the same checkout or of none (_same_checkout):
-    the same files of two worktrees are merge work, not two members writing one file."""
+    the same files of two worktrees are merge work, not two members writing one file. Its exclusions follow: one given
+    as a path of another checkout is refused, since it would leave out nothing the scope holds."""
+    globs, excludes = coord.split_scope(globs)
     if not globs or not all(str(g).startswith(("/", "~")) for g in globs):
         return ""
+    if any(g.startswith(("/", "~")) for g in excludes):
+        home, theirs = (_scope_checkout(x, project, cwd) for x in (
+            globs, [g for g in excludes if g.startswith(("/", "~"))]))
+        if home and theirs != home:
+            raise StepError(f"the scope counts in {core.tilde(home)}, and an exclusion names files outside it: give it "
+                            f"relative to the repository, or in that checkout")
+        return home
     from . import lanescope
     tops = _checkouts(lanescope.scope_base(project, cwd or os.getcwd()))
     held = set()
@@ -3358,8 +3382,9 @@ def _globs_overlap(a: str, b: str, top: str = "") -> bool:
 
 
 def _in_globs(rel_path: str, globs) -> bool:
-    """A repo-relative path is held by one of a scope's globs ("lib/parser/**", "docs/", "README.md"): scope_match."""
-    return any(scope_match(rel_path, g) for g in globs or [] if isinstance(g, str))
+    """A repo-relative path is held by a scope: one of its globs ("lib/parser/**", "docs/", "README.md") matches it,
+    and none of its exclusions ("!lib/parser/generated/**") does (coord.scope_has, scope_match)."""
+    return coord.scope_has(globs, lambda g: scope_match(rel_path, g))
 
 
 def running_agents(run) -> list:
@@ -9275,7 +9300,7 @@ def _worked_on_since(run: dict, st: dict, since: float, sid: str) -> str:
             return True
         if who == "main" or scope:
             return False
-        return not held(path, [g for x in others(who) for g in x.get("scope") or []], rel)
+        return not any(held(path, x["scope"], rel) for x in others(who) if x.get("scope"))
 
     for k, a in lanes.items():
         lane = agents.get(k) or {}
@@ -9353,8 +9378,8 @@ def _edit_in_scope(path: str, globs: list, tops: list) -> bool:
         ap = core.real(p)
         top = next((t for t in tops if core.is_under(ap, t)), "")
         rel = os.path.relpath(ap, top) if top else ""
-    return any(scope_match(p, g) if g.startswith(("/", "~")) else bool(rel) and scope_match(rel, g)
-               for g in globs if isinstance(g, str) and g)
+    return coord.scope_has(globs, lambda g: scope_match(p, g) if g.startswith(("/", "~")) else
+                           bool(rel) and scope_match(rel, g))
 
 
 def _review_check(lane: dict, st: dict) -> str:

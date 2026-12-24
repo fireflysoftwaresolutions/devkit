@@ -35,19 +35,20 @@ def scope_holds(path, cwd, globs, base=None) -> bool:
     """True when `path` is in one of `globs`, by the crew scope rules: a glob relative to the lane's repository
     (`base`, from scope_base; without it the repository of `cwd`) such as `lib/**`, `docs/` or a file never reaches
     outside it, also through a link (`shared/**` where shared leads elsewhere: the write lands where it leads); an
-    absolute or ~ glob names a folder anywhere, such as the project's plans in the handoff repository."""
+    absolute or ~ glob names a folder anywhere, such as the project's plans in the handoff repository. A path a `!`
+    glob matches is not in the scope, whether by its own name or by the file a link leads to."""
+    from . import coord
     ap = os.path.normpath(os.path.join(str(cwd), str(path)))
     top = _scope_top(cwd, base)
-    rel = scope_rel(ap, cwd, top)
-    inside = not rel.startswith("..") and not os.path.relpath(real(ap), real(top)).startswith("..")
-    for g in globs or []:
+    rel, lands = scope_rel(ap, cwd, top), os.path.relpath(real(ap), real(top))
+    inside = not rel.startswith("..") and not lands.startswith("..")
+
+    def hit(g, *names):
         if g.startswith(("/", "~")):
             ga = os.path.expanduser(g)
-            if _glob_hit(ap, ga) or _glob_hit(real(ap), ga) or _glob_hit(real(ap), _real_glob(ga)):
-                return True
-        elif inside and _glob_hit(rel, g):
-            return True
-    return False
+            return _glob_hit(ap, ga) or _glob_hit(real(ap), ga) or _glob_hit(real(ap), _real_glob(ga))
+        return inside and any(_glob_hit(n, g) for n in names or (rel,))
+    return coord.scope_has(globs, hit, lambda g: hit(g, rel, lands))
 
 
 def _scope_top(cwd, base=None) -> str:
@@ -145,6 +146,7 @@ def scope_owner_across(path, runs=None, me_session="", checkout_of=None):
     """The crew member of a live run that owns `path` -> (who, globs) or None: a running lane, in a run of another
     session (any session when `me_session` is ''), working in the checkout that holds `path` (worktrees of one
     repository hold separate files), whose own scope or the scope of an open step it owns holds the path."""
+    from . import coord
     if runs is None:
         from . import progress
         runs = progress.active_runs()
@@ -161,14 +163,14 @@ def scope_owner_across(path, runs=None, me_session="", checkout_of=None):
         for k, ln in (run.get("agents") or {}).items():
             if not isinstance(ln, dict) or ln.get("state") != "running":
                 continue
-            globs = set(ln.get("scope") or [])
-            for st in run.get("plan") or []:
-                if isinstance(st, dict) and st.get("owner") == k and st.get("state") not in ("done", "skipped"):
-                    globs.update(st.get("scope") or [])
-            hit = any(_glob_hit(ap, os.path.expanduser(g)) if g.startswith(("/", "~")) else _glob_hit(rel, g)
-                      for g in globs if isinstance(g, str) and g)
-            if hit:
-                return (ln.get("persona") or ln.get("label") or "a crew member", sorted(globs))
+            # one scope at a time: a step's exclusions count for its own globs only
+            scopes = [ln.get("scope") or []] + [
+                st.get("scope") or [] for st in run.get("plan") or []
+                if isinstance(st, dict) and st.get("owner") == k and st.get("state") not in ("done", "skipped")]
+            if any(coord.scope_has(globs, lambda g: _glob_hit(ap, os.path.expanduser(g)) if g.startswith(("/", "~"))
+                                   else _glob_hit(rel, g)) for globs in scopes):
+                return (ln.get("persona") or ln.get("label") or "a crew member",
+                        sorted({g for globs in scopes for g in globs if isinstance(g, str) and g}))
     return None
 
 

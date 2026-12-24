@@ -183,7 +183,10 @@ def _scope_entries(scope: str) -> list:
         raise StepError(f"{SCOPE_HELP}; this one holds a secret, so devkit saved nothing")
     entries = [x.strip() for x in scope.split(",") if x.strip()]
     for x in entries:
-        if ":" in x or ".." in x.split("/") or any(unicodedata.category(c) in _INVISIBLE or _lookalike(c)
+        if not coord.bare(x).strip() or coord.bare(x).startswith((coord.EXCLUDES, " ")):
+            raise StepError(f"{SCOPE_HELP}; an exclusion is ! and the path or glob it leaves out, such as "
+                            f"!lib/generated/**, so devkit saved nothing")
+        if ":" in x or ".." in coord.bare(x).split("/") or any(unicodedata.category(c) in _INVISIBLE or _lookalike(c)
                                                    for c in x):
             raise StepError(f"{SCOPE_HELP}; one entry is a URL, a remote, a path outside the repository or text "
                             f"with a control, invisible or look-alike character, so devkit saved nothing")
@@ -233,7 +236,13 @@ def _repository_globs(entries: list, project: str, cwd: str | None, member: str 
     project's plans folder or in a scratch folder of `member` (the id of the member the step goes to) for step `step`
     (its name) in the scratchpad of `session` ((agent, session id)) by its real path (_outside_folders) -> (globs,
     rewrites). Raises StepError, quoting none of the text, for an entry that names any other files outside every
-    checkout of the repository; delegate and dev progress assign refuse a scope by this one rule."""
+    checkout of the repository; delegate and dev progress assign refuse a scope by this one rule. An exclusion
+    (`!path`) is judged and kept as its path is, with its `!`, after the globs the scope holds."""
+    holds, excludes = coord.split_scope(entries)
+    if excludes:
+        kept, rewrites = _repository_globs(holds, project, cwd, member, session, step) if holds else ([], [])
+        out, more = _repository_globs(excludes, project, cwd, member, session, step)
+        return kept + [coord.EXCLUDES + g for g in out], rewrites + [f"!{x.replace(' → ', ' → !')}" for x in more]
     globs, rewrites = progress._scope_globs(entries, project, cwd)
     if not any(g.startswith(("/", "~")) for g in globs):
         return globs, rewrites
@@ -301,6 +310,7 @@ def delegate(task: str, to: str = "auto", files=None, scope: str = "", after: st
             # real path in this project's plans folder or the member's own scratch folders for this step
             globs, rewrites = _repository_globs(entries, run.get("project") or "", cwd, member=m["id"],
                                                 session=(agent, sid), step=name)
+            progress._refuse_exclusions_alone(globs)
             s["scope"] = globs
             progress._tell_rewrites(run, name, rewrites, now)
         if after:
