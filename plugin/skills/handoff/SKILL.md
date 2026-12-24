@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Update the project's handoff note in ~/Development/.handoff so the next session (human, Claude or Codex) can continue without rediscovery. Use before finishing substantial work, when the user says handoff, hand over, pause, wrap up, stop here, save progress, or asks where things stand, and when starting work that should resume a previous session.
+description: Update the project's handoff note so the next session or person continues without rediscovery. Use before finishing substantial work, when the user says handoff, pause, wrap up or stop here, or asks where things stand, and when resuming a previous session.
 ---
 
 # Handoff note

@@ -30,7 +30,8 @@ Both apps bundle their own copy of the agent, and both copies read the same conf
 - **The ChatGPT app's Codex** runs its bundled Codex on `~/.codex`: the same hooks (trusted), plugins, skills and
   profiles.
 - **Claude Desktop's chat and Cowork** do not run Claude Code. devkit reaches them through its own extension, which
-  shows in **Settings → Extensions** with the devkit name and icon.
+  shows in **Settings → Extensions** with the devkit name and icon (in some versions of the app, **Settings →
+  Desktop app → Manage** next to **Extensions**).
 
 `dev doctor` checks this for the selected agents with evidence: the bundled versions, the plugins the ChatGPT app's Codex sees, the
 extension's version and state, and the sessions recorded from each surface.
@@ -44,7 +45,9 @@ The extension is an MCP server packed as an MCPB bundle, `devkit-<version>.mcpb`
 `dev install --only desktop` writes it from the pinned copy into `~/.local/share/devkit/desktop/`;
 `dev desktop pack` in a checkout writes it to `dist/desktop/`. It
 holds a small launcher, not devkit itself: the launcher finds your devkit checkout and runs `dev mcp`, so updating
-devkit updates the tools without reinstalling the extension. The launcher looks for the checkout in the extension's
+devkit updates the tools without reinstalling the extension. After an update, `dev install` opens the installer again
+only when the launcher, the icon, or the manifest changed. Otherwise the extension keeps its older version number and
+counts as current. The launcher looks for the checkout in the extension's
 **devkit folder** setting, then the `~/.local/bin/dev` link that setup creates, then
 `~/Development/fireflysoftwaresolutions/devkit`. Without a checkout, its only tool explains how to install devkit.
 

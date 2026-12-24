@@ -1,6 +1,6 @@
 ---
 name: communicating
-description: How to write to people—the developer and their teammates—plainly and on time. Templates for kickoff plans with estimates, progress updates during long runs and subagents, status answers ("how is it going?"), decision requests, explanations, final and failure reports, pull request descriptions, merge messages, review comments and messages that hand work to a teammate; plus `dev progress` (live progress, ETA, team updates) and `dev task delegate`. Use at the start of non-trivial work, every few minutes of silent work, when background work starts or ends, when you need a decision, when you open or merge a PR, when work moves to someone else, and at the end.
+description: "Templates for writing to the developer and teammates: kickoff plans, progress updates, decisions, final reports, PR descriptions, review comments, handovers. Use at the start and end of non-trivial work, during long or background work, when you need a decision, and when you open or merge a PR."
 ---
 
 # Communicating with the developer

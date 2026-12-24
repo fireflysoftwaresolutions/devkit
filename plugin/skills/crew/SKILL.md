@@ -1,6 +1,6 @@
 ---
 name: crew
-description: How the main session leads devkit's crew of specialist agents (professional roles, each with a Matrix name)—who to send for each kind of work, when to run them in parallel and when in sequence, how to brief them, and how devkit coordinates them on Claude Code, Claude Desktop, Codex and the ChatGPT app (plan steps with dependencies and a declared kind of work, the RACI, the crew's slots counted per session, one lane per agent with its own time, file scopes and scratch folders with advice when a member writes outside them, messages between members, and the checks every member's report must pass). Use when work needs more than one kind of expertise, before launching any subagent, when planning parallel work, when a crew member asks for a decision, and when a member stopped or a decision no longer applies.
+description: "Lead devkit's crew of specialist agents: who does each kind of work, in parallel or in sequence, how to brief them, and what their reports must pass. Use before launching any subagent, when work needs several kinds of expertise, and when a crew member asks for a decision or stops."
 ---
 
 # Leading the crew

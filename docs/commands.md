@@ -1836,7 +1836,7 @@ extension](agent-setup.md#the-devkit-extension)).
 
 | Command | Effect |
 | --- | --- |
-| `dev desktop status [--json]` | The installed version, whether it is enabled, since when, the **devkit folder** setting, and whether its launcher finds your devkit checkout. It reads both shapes of Claude Desktop's install record: the older one keeps the version, and the one Claude Desktop 19 writes keeps only the bundle's hash, so the version comes from the extension's unpacked `manifest.json`. The installed build is current when its hash equals the SHA-256 of this version's bundle, `devkit-<version>.mcpb`, and by the version alone when either is missing. The same version from another build reads `26.12.0, a different build than ~/.local/share/devkit/desktop/devkit-26.12.0.mcpb`: run `dev install --only desktop`. `--json` adds `installed_hash` (the installed bundle's SHA-256), `build_matches` (`true` or `false`, `null` with nothing to compare), and `version_text` (the text `dev doctor` and `dev install` show for it) |
+| `dev desktop status [--json]` | The installed version, whether it is enabled, since when, the **devkit folder** setting, and whether its launcher finds your devkit checkout. It reads both shapes of Claude Desktop's install record: the older one keeps the version, and the one Claude Desktop 19 writes keeps only the bundle's hash, so the version comes from the extension's unpacked `manifest.json`. The installed build is current when its hash equals the SHA-256 of this version's bundle, `devkit-<version>.mcpb`, and by the version alone when either is missing. An older one whose launcher, icon, and manifest are this version's, but for the version number, is current too and reads `26.11.28 (same parts as 26.12.0: nothing to install)`. The same version from another build reads `26.12.0, a different build than ~/.local/share/devkit/desktop/devkit-26.12.0.mcpb`: run `dev install --only desktop`. `--json` adds `installed_hash` (the installed bundle's SHA-256), `build_matches` (`true` or `false`, `null` with nothing to compare), and `version_text` (the text `dev doctor` and `dev install` show for it) |
 | `dev desktop pack [--no-validate]` | Builds the bundle `devkit-<version>.mcpb` (in `dist/desktop/` of a checkout; from the pinned copy, which is read-only, in `~/.local/share/devkit/desktop/`) and validates it with the `mcpb` CLI; `--no-validate` skips that check (no `npx` download). `dev install --only desktop` packs it and opens it in Claude Desktop |
 
 ### `dev mcp`
@@ -1892,8 +1892,8 @@ impeccable       skill   pbakaus/impeccable       sha f62fb698              link
 | Column | Meaning |
 | --- | --- |
 | `PIN` | What fixes the code: `sha` (a commit), `version` (an exact npm or PyPI version), `local` (devkit's own), and two that devkit cannot pin, marked `⚠`: `observed` (a vendor marketplace plugin: the version and commit that got installed) and `url` (a remote MCP server) |
-| `STATE` | `installed` (plugin), `linked` (skill), `added` (MCP server), or `missing` |
-| `LAYER` | `team` (devkit's configuration), `user` (your overlay), `project` (a repository's `.claude/settings.json`), or `retired` (removed from devkit's defaults and still installed: `dev install` removes it) |
+| `STATE` | `installed` (plugin), `linked` (skill), `added` (MCP server), `synced` (a plugin from your claude.ai account), or `missing` |
+| `LAYER` | `team` (devkit's configuration), `user` (your overlay), `project` (a repository's `.claude/settings.json`), `account` (a plugin that is on for your claude.ai account, listed without drift), `agent` (it ships with the Codex app), `outside` (installed outside devkit), or `retired` (removed from devkit's defaults and still installed: `dev install` removes it) |
 
 A row that drifted is yellow, with the reason under it. `--all` adds the skill groups this Mac does not install, `-v`
 adds the one-line reason each entry is there, and `--json` prints every field. Ids are

@@ -544,6 +544,65 @@ def _args_version(args) -> str:
     return ""
 
 
+def synced_plugins(h: Homes) -> dict:
+    """The plugins Claude Code synced from the signed-in claude.ai account, by catalog id (`<name>@synced`): they load
+    in every terminal session beside the installed ones, with their hooks and servers, and have no install record.
+    Claude Code keeps one folder per account; its manifest.json lists what is on, each by its folder (`<name>`, or
+    `<name>~g<generation>` after an update), and the plugin's own manifest has the name and version Claude Code
+    shows. That record is not documented, so anything unexpected in it lists nothing."""
+    account = (_read_json(h.claude_json) or {}).get("oauthAccount")
+    ids = [account.get(k) for k in ("organizationUuid", "accountUuid")] if isinstance(account, dict) else []
+    if not ids or not all(isinstance(i, str) and SYNCED_PART.match(i) for i in ids):
+        return {}
+    base = h.claude / "plugins" / "synced" / "_".join(ids)
+    doc = _read_json(base / "manifest.json")
+    entries = doc.get("plugins") if isinstance(doc, dict) else None
+    settings = _read_json(h.claude / "settings.json")
+    on = settings.get("enabledPlugins") if isinstance(settings, dict) else None
+    on = on if isinstance(on, dict) else {}
+    out = {}
+    for e in entries if isinstance(entries, list) else []:
+        folder = e.get("name") if isinstance(e, dict) else None
+        if not isinstance(folder, str) or not SYNCED_PART.match(folder):
+            continue
+        updated = base / f"{folder}~g{e.get('generation')}"
+        path = updated if updated.is_dir() else base / folder
+        meta = _read_json(path / ".claude-plugin" / "plugin.json")
+        name = meta.get("name") if isinstance(meta, dict) else None
+        if isinstance(name, str) and SYNCED_PART.match(name):
+            out[plugin_id("claude", f"{name}@synced")] = {
+                "installed": True, "synced": True, "version": str(meta.get("version") or ""), "sha": "",
+                "path": str(path), "enabled": on.get(f"{name}@synced")}
+    return out
+
+
+def _skill_names_in(folder: str) -> set:
+    try:
+        return {p.parent.name for p in Path(folder).glob("skills/*/SKILL.md")} if folder else set()
+    except OSError:
+        return set()
+
+
+def twin_plugins(observed: dict) -> list:
+    """[(copy, original, shared skills)]: two Claude Code plugins that are on and share two skills or more, at least
+    half of the smaller one's. Each skill then loads twice, under two names. A synced plugin is the copy, since the
+    account still gives it to chat and Cowork when it is off here."""
+    on = {}
+    for rid, o in observed.items():
+        if rid.startswith("plugin:claude:") and o.get("installed") and o.get("enabled") is not False:
+            names = _skill_names_in(o.get("path") or "")
+            if names:
+                on[rid.split(":", 2)[2]] = names
+    out = []
+    ids = sorted(on, key=lambda i: (not i.endswith("@synced"), i))
+    for n, a in enumerate(ids):
+        for b in ids[n + 1:]:
+            shared = len(on[a] & on[b])
+            if shared >= 2 and 2 * shared >= min(len(on[a]), len(on[b])):
+                out.append((a, b, shared))
+    return out
+
+
 def observe(h: Homes = None) -> dict:
     """What is installed now, by catalog id: {"installed", "version", "sha", "enabled", "ref", "path"}; a skill folder
     devkit did not put in an agent's skills folder has "unmanaged", and a managed skill whose folder is not devkit's
@@ -564,6 +623,7 @@ def observe(h: Homes = None) -> dict:
             out[plugin_id("claude", pid)] = {"installed": True, "version": version,
                                              "sha": str(e.get("gitCommitSha") or ""), "path": path,
                                              "enabled": enabled.get(pid) if pid in enabled else None}
+    out.update(synced_plugins(h))
     for name, spec in ((_read_json(h.claude_json) or {}).get("mcpServers") or {}).items():
         spec = spec if isinstance(spec, dict) else {}
         out[f"mcp:claude:{name}"] = {"installed": True, "version": _args_version(spec.get("args")),
@@ -707,6 +767,7 @@ def _row(e: Ext, layer: str = None) -> dict:
 # each the first time. The record holds a version and file digest, or a server's raw text, so a later change is drift.
 # A server written in a form the reader does not read is never the app's. Claude Code ships none.
 BUNDLED, RUNTIME = "openai-bundled", "openai-primary-runtime"
+SYNCED_PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")  # an account id or a plugin name: one folder name
 CONFIG_ROW = "mcp:codex:(config.toml)"  # what no server owns in config.toml's mcp_servers region
 # programs that run whatever code their arguments, input or environment name: never the app's own server
 APP_INTERPRETERS = re.compile(r"^(?:node(?:js)?[\d.]*|bun|deno|python[\d.]*w?|ruby|perl[\d.]*|php|lua|osascript|env|"
@@ -874,6 +935,12 @@ def status(cat: list, observed: dict, lock: dict = None, project: dict = None, r
         kind, agent, name = rid.split(":", 2)
         if kind not in OUTSIDE_DETAIL or (kind == "skill" and not o.get("unmanaged")):
             continue  # a managed skill of a group this Mac does not install: the skills step's business
+        if o.get("synced"):  # turned on for the person's own claude.ai account: shown, never asked about
+            rows.append(_extra_row(rid, "account", "synced from your claude.ai account; turn it off there, or here "
+                                                   f"with claude plugin disable {name}", "synced", o,
+                                   o.get("enabled") is not False, []))
+            listed.add(rid)
+            continue
         app, lk = (o.get("app") if agent == "codex" else ""), lock.get(rid)
         if app == "account":  # Codex's own answer: installed by default for the account, at this very version
             rows.append(_extra_row(rid, "agent", "installed by default for the ChatGPT account", STATE_WORD[kind], o,
@@ -1462,6 +1529,13 @@ def doctor_checks(cwd: str = None) -> list:
                                                            "update <name> --apply"))
             continue
         out.append((g, name, not items, "; ".join(x for x in (names(items), names(kept)) if x) or "none", fix))
+    if (core.CFG.get("agents") or {}).get("claude", True):
+        from .setup import DOCTOR_WARN
+        twins = twin_plugins(observe())
+        out.append((g, "plugin skills load once", DOCTOR_WARN if twins else True,
+                    "; ".join(f"{a} repeats {n} skills of {b}" for a, b, n in twins[:4]) or "no plugin repeats another",
+                    "; ".join(f"claude plugin disable {a}" + (" (chat and Cowork keep it)" if a.endswith("@synced")
+                                                              else "") for a, _, _ in twins[:4])))
     return out
 
 

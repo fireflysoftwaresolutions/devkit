@@ -1,6 +1,6 @@
 ---
 name: using-devkit
-description: The operating manual for working inside a devkit workspace—the session protocol (start, during, finish), which `dev` command and which skill to use for each job, projects versus initiatives and who may write what in the handoff repository, and the [Firefly> DevKit] status block. Use at the start of any development session, whenever you are unsure which devkit tool or skill fits a task, and before you finish a turn that changed code, tasks or plans.
+description: "The manual of the devkit workspace: the session protocol, which `dev` command and which skill fit each job, who writes what in the handoff repository, and the status block. Use at the start of any development session, when unsure which tool fits, and before ending a turn that changed code, tasks or plans."
 ---
 
 # Using devkit

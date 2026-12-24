@@ -1,6 +1,6 @@
 ---
 name: diagrams
-description: Draw architecture, flow, sequence, state, C4, ER and timeline diagrams as branded, accessible SVG (dark and light) from a small JSON spec, validated for overlaps, crossings, label collisions, contrast and type size. Use whenever a README, doc, ADR, PR description or design needs a diagram, when asked to draw or redraw one, or to replace Mermaid/ASCII diagrams with real ones.
+description: Draw architecture, flow, sequence, state, C4, ER and timeline diagrams as accessible SVG, dark and light, from a small JSON spec that is checked for overlaps and contrast. Use whenever a README, doc, ADR, PR or design needs a diagram, or to replace a Mermaid or ASCII one.
 ---
 
 # Diagrams

@@ -1,6 +1,6 @@
 ---
 name: functional-analysis
-description: "Turn a request into a functional analysis that design, build, and tests share. Use when a request is a new feature, changes behavior users see, or is unclear, before design or code; when writing requirements, use cases or user stories, business rules, edge cases, or acceptance criteria (Given/When/Then); when an acceptance criterion needs a test that proves it; and when reviewing whether a feature's criteria are all tested. It is the analysis the Business analyst (The Oracle) produces."
+description: "Turn a request into the functional analysis that design, build and tests share: use cases, business rules, edge cases, acceptance criteria (Given/When/Then). Use when a request is a new feature, changes what users see or is unclear, before design or code, and to check that each criterion has a test."
 ---
 
 # Functional analysis

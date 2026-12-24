@@ -1,6 +1,6 @@
 ---
 name: visual-diagnosis
-description: "Use when you look at, review, audit, critique, or compare a screen, page, component, screenshot, slide, deck, PDF, or rendered document; when a visual bug is reported (overlap, cut-off text, a page wider than the phone, low contrast, layout shift, a flow that breaks between screens); when you are about to take a screenshot to judge a UI (`playwright-cli screenshot`, Chrome DevTools, `chrome --screenshot`); and before you call a visual fix done."
+description: "Review a screen, page, component, slide, PDF or rendered document with traced evidence. Use when you look at, critique or compare one, when a visual bug is reported (overlap, cut-off text, low contrast, layout shift), before you take a screenshot to judge a UI, and before you call a visual fix done."
 ---
 
 # Visual diagnosis

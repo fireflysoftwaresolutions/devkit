@@ -1,6 +1,6 @@
 ---
 name: delivery
-description: Local-first GitOps delivery—integrate related branches or PRs on one local integration/release branch, run exactly what CI runs locally, push once and get a single CI run, fix CI failures by reproducing them locally, then release and verify. Use whenever you are about to push, open or merge PRs, combine branches, cut a release, or when CI is failing.
+description: Integrate branches locally, run what CI runs, push once, get one CI run, then release and verify. Use whenever you are about to push, open or merge a PR, combine branches or cut a release, and when CI is failing.
 ---
 
 # Delivery: one integration, one push, one CI run

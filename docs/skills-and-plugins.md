@@ -57,10 +57,40 @@ MCP servers, and scheduled tasks), so `dev install` builds Codex's own copy of t
 `~/.local/share/devkit/codex-marketplace/`, where each command is a skill of the same name and content; Codex and the
 ChatGPT app list them with the other skills.
 
+In Claude Code the commands are yours to type: each sets `disable-model-invocation: true`, so Claude does not run one
+by itself and they take no room in the [skill list](#what-the-skill-list-costs). The skills carry the same knowledge
+for the agent. `/devkit:handoff` is a skill, so Claude can also load it.
+
 The plugin also brings the crew: 25 specialist agents (`devkit:neo`, `devkit:trinity`, `devkit:seraph`, …),
 generated from `config/crew.json`, among them the Lookup scout (Sparks), the read-only lookup agent on a small model (`scout` still
 works as an alias; see [Models and tokens › The Lookup scout (Sparks)](models-and-tokens.md#the-lookup-scout-sparks)). Codex gets the
 same roles in `~/.codex/agents/`. See [The crew](crew.md).
+
+### What the skill list costs
+
+Every Claude Code session carries a list of the skills it can load: each name, with its description. Claude Code keeps
+that list within 1% of the model's context window. When the list is longer, it keeps every name and drops whole
+descriptions, starting with the skills you use least, so Claude no longer sees when to use them (see
+[Skill descriptions are cut short](https://code.claude.com/docs/en/skills#skill-descriptions-are-cut-short)). That
+is why some skills show without a description. A required skill still loads by its name.
+
+The list was measured on December 24, 2026, with Claude Code 2.1.358, a copy of one developer's skills and plugins, and
+the 30,000 characters that both models checked (Opus 5.6 and Haiku 5.5) allowed:
+
+| | Before | Now |
+| --- | --- | --- |
+| devkit's own skills and commands, in full | 13,783 characters | 6,923 characters |
+| Skills without a description, of all in the list | 93 of 149 | 70 of 136 |
+| devkit's own among them | 18 of 36 | 2 of 23 |
+
+The list stays full at its limit, so shorter descriptions make room for others; they do not make the session cheaper.
+To see your own list, run `/context` for its size and `/skill-doctor` for the skills you never use. To show more
+descriptions, raise `skillListingBudgetFraction` in `~/.claude/settings.json`: in the same measurement `0.015` left 28
+skills without one and `0.02` left 2, for 15,000 and 30,000 more characters in every session. devkit does not set it.
+
+Codex has a list of its own: names and locations within 2% of the context window, and from Codex CLI 0.176 no
+descriptions unless you turn them on (see
+[Codex skills](https://developers.openai.com/codex/skills)).
 
 ## Required skills
 
@@ -515,6 +545,32 @@ Whatever changes outside devkit anyway shows as drift: at the session start, in 
 | `not-in-catalog` | A plugin, MCP server, or skill folder is installed outside devkit's catalog, or a project enables a plugin devkit does not manage | `dev ext add` it, or remove it |
 | `retired` | An entry devkit dropped is still installed | `dev install` removes it |
 
+Most `changed` rows are updates the agents make themselves:
+
+- **Claude Code** updates plugins from Anthropic's official marketplace by default, up to ten minutes after the first
+  message of a session (see
+  [When auto-update runs](https://code.claude.com/docs/en/plugins/loading#when-auto-update-runs)). devkit cannot pin
+  them. It records what you accepted and shows each later version until you accept it. A running session keeps the
+  version it started with until `/reload-plugins` or a restart.
+- **The Codex app** updates its bundled and runtime plugins with the app.
+- **devkit's own plugin** never updates itself: Claude Code reads it from the pinned copy, and only `dev install` and
+  `dev update` change which copy that is.
+
+To keep the official marketplace from updating by itself, turn off its auto-update in `/plugin` › **Marketplaces**.
+Security plugins then wait for you to update them too.
+
+### Plugins from your claude.ai account
+
+Claude Code 2.1.273 and later also loads the plugins that are on for your claude.ai account, in every terminal session,
+as `<name>@synced` (see
+[Plugins synced from claude.ai](https://code.claude.com/docs/en/plugins/loading#synced-plugins)). `dev ext ls` lists
+them with the layer `account`. They are your choice, made on claude.ai, so they are no drift and devkit asks nothing
+about them. Their hooks and MCP servers run like any other plugin's, so check what is on.
+
+When such a plugin repeats one you installed, each of its skills loads twice, under two names. `dev doctor` warns in
+the row `plugin skills load once` and prints the fix, `claude plugin disable <name>@synced`. That turns off the copy in
+Claude Code on this Mac only: chat and Cowork read the account and keep it.
+
 What ships with the Codex app itself is listed with the layer `agent`, without drift, only when something vouches
 for it, because agents can write Codex's plugin cache and `config.toml`:
 
@@ -660,6 +716,8 @@ it on every Mac.
 4. Run `dev install --only skills`, then `dev doctor`.
 5. Record the change in `CHANGELOG.md` and in `NOTICE`.
 
-A devkit skill is a folder with a `SKILL.md` (frontmatter `name` and `description`) in `plugin/skills/`.
+A devkit skill is a folder with a `SKILL.md` (frontmatter `name` and `description`) in `plugin/skills/`. Write the
+description in at most 330 characters: what the skill does first, then `Use when …`, without `<` or `>`, which Claude
+Code shows as `&lt;` and `&gt;`. A test holds each description, and the whole list, to its limit.
 
 See also [Agent setup](agent-setup.md), [Configuration](configuration.md), and [Models and tokens](models-and-tokens.md).

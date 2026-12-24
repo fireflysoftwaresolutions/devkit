@@ -1,5 +1,6 @@
 ---
 description: The crew - who is working, what is ready to launch, and who should take a task
+disable-model-invocation: true
 ---
 
 Run `dev crew` and summarize who is working (lanes, minutes), the open messages and decisions, and the mode.
