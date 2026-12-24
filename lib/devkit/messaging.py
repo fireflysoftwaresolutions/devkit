@@ -11,7 +11,6 @@ import base64
 import copy
 import hashlib
 import json
-import marshal
 import os
 import re
 import stat
@@ -106,14 +105,7 @@ def validate_body(text, *, redact=False):
 
 
 def check_capacity(record):
-    """Refuse a record whose JSON would pass STORE_MAX. marshal measures a record in a fraction of the time, and no
-    JSON text is more than six times as long (a control character, one byte there, is \\u0000 here), so only a record
-    that comes near the limit is encoded to be measured."""
-    try:
-        if len(marshal.dumps(record, 2)) * 6 <= STORE_MAX:  # version 2 writes each value whole, never a reference
-            return
-    except ValueError:
-        pass  # a value marshal does not take: the encoder judges it
+    """Refuse a record whose JSON would pass STORE_MAX."""
     if len(encoded(record)) > STORE_MAX:
         raise MessageError("capacity", "message store exceeds 16 MiB; existing content was retained")
 
