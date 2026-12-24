@@ -21,6 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from devkit import canary, continuity, core, ext, prompt  # noqa: E402
 from devkit import progress as pg  # noqa: E402
+# imported before any test moves the handoff: a module that builds its paths while a test's handoff is in place would
+# keep that temporary folder for the rest of the run
+from devkit import lessons, plans, registry, work  # noqa: E402,F401
 
 
 def boundary(root, real_caller=False) -> list:
