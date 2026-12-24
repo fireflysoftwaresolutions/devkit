@@ -5,7 +5,6 @@
 # git lists such a folder as one name that ends with "/", never its files.
 # Tests carry comments, not docstrings (`dev test prove` leaves out tests with one).
 # Run: python3 -m unittest tests.test_flow_defects_prove
-import argparse
 import contextlib
 import io
 import os
@@ -23,7 +22,7 @@ import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit 
 
 from unittest import mock  # noqa: E402
 
-from devkit import testx  # noqa: E402
+from devkit import cli, testx  # noqa: E402
 
 PROBE = "import unittest\n\n\nclass ProbeTests(unittest.TestCase):\n    def test_sum(self):\n" \
         "        self.assertEqual(sum([1, 2]), 3)\n"
@@ -61,8 +60,7 @@ class NotesRepositoryTests(unittest.TestCase):
 
     def prove(self):
         out, here = io.StringIO(), os.getcwd()
-        a = argparse.Namespace(test_cmd="prove", project=None, listed=False, runner=None, since="HEAD", tests=[],
-                               runs=1, isolated_imports=False, json=False, verbose=False)
+        a = cli.build_parser().parse_args(["test", "prove", "--since", "HEAD"])
         os.chdir(self.top)
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
