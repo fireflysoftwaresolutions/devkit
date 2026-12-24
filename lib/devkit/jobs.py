@@ -132,6 +132,31 @@ def loaded(name: str) -> bool:
     return core.sh(["launchctl", "print", f"{_target()}/{LABEL.format(name)}"], timeout=10)[0] == 0
 
 
+LOAD_TRIES = 5  # how often a job is loaded before devkit says that it is not
+RETRY_WAIT = 0.5  # seconds between two tries, and between two looks at a job that is leaving
+LEAVE_LOOKS = 10  # looks at a job that is leaving before it is loaded all the same
+
+
+def _load(name: str, path: Path) -> str:
+    """Unload the job when it is loaded, and load it from `path` -> "" once launchd has it, else why it is not loaded.
+    launchd unloads in the background and refuses a load while the job is still leaving ("Bootstrap failed: 5"), so
+    this waits for the job to be gone, and tries a refused load again."""
+    core.sh(["launchctl", "bootout", f"{_target()}/{LABEL.format(name)}"], timeout=10)
+    for _ in range(LEAVE_LOOKS):
+        if not loaded(name):
+            break
+        time.sleep(RETRY_WAIT)
+    why = ""
+    for n in range(LOAD_TRIES):
+        if n:
+            time.sleep(RETRY_WAIT)
+        rc, out, err = core.sh(["launchctl", "bootstrap", _target(), str(path)], timeout=15)
+        if rc == 0:
+            return ""
+        why = (err or out or f"exit code {rc}").strip()[:120]
+    return f"not loaded, so it does not run: {why} ({LOAD_TRIES} tries). Run dev jobs install"
+
+
 def install(quiet: bool = False) -> list:
     """Write and (re)load the plists of enabled jobs, unload disabled ones, retire the legacy sync agent."""
     import plistlib  # here, not when the module loads: plistlib needs pyexpat, which some Pythons cannot load, and
@@ -158,9 +183,8 @@ def install(quiet: bool = False) -> list:
         if changed:  # replaced whole: launchd never reads a half-written plist
             core.replace_text(path, data.decode("utf-8"))
         if changed or not loaded(name):
-            core.sh(["launchctl", "bootout", f"{_target()}/{LABEL.format(name)}"], timeout=10)
-            rc, _, err = core.sh(["launchctl", "bootstrap", _target(), str(path)], timeout=15)
-            out.append(("loaded" if rc == 0 else "failed", name, err[:120] if rc else schedule_text(j)))
+            why = _load(name, path)
+            out.append(("failed", name, why) if why else ("loaded", name, schedule_text(j)))
         else:
             out.append(("ok", name, schedule_text(j)))
     audit.record("jobs.install", ",".join(said(n) for _, n, _ in out),
