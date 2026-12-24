@@ -164,6 +164,45 @@ class SecondLaneTests(BindingCase):
         self.assertEqual(self.held("codes"), ("a_codes", "done"))
 
 
+class DuplicateLaunchTests(BindingCase):
+    def advice(self, description):
+        from devkit import hooks
+        return " ".join(hooks._launch_naming("claude", {"session_id": "s1", "tool_name": "Agent", "tool_input": {
+            "subagent_type": "devkit:tank", "description": description}})[1])
+
+    def test_a_launch_for_a_step_a_working_lane_runs_is_named_before_it_starts(self):
+        self.plan("doors", "codes")
+        self.give("doors")
+        launch("a_doors", "devkit:tank", "Tank: doors")
+        self.assertIn("“doors” already runs", self.advice("Tank: doors again"))
+        self.give("codes", at=2)
+        self.assertNotIn("already runs", self.advice("Tank: codes"))
+        self.end("a_doors", "doors", None, check="⚠ half done")
+        self.assertNotIn("already runs", self.advice("Tank: doors"))
+
+
+class StaleReviewTests(BindingCase):
+    def test_the_tech_lead_hears_of_a_review_that_a_later_one_made_needless(self):
+        from test_progress import gates_passed
+        pg.start("Lockers", plan=["doors=20m", "first look=9m after doors", "full review=9m after doors",
+                                  "threats=9m after doors"], now=self.m(0))
+        self.give("doors")
+        launch("a_doors", "devkit:tank", "Tank: doors", at=self.m(1))
+        self.done("doors", "a_doors", 5)
+        for step, who in (("first look", "Seraph"), ("full review", "Seraph"), ("threats", "Keymaker")):
+            pg.assign(step, who, why="test", activity="review", now=self.m(6))
+        run = self.run_()  # the first look waits for a lane of its own
+        next(s for s in run["plan"] if s["name"] == "first look")["yielded"] = ["a_ser"]
+        pg._save(run)
+        launch("a_ser", "devkit:seraph", "Seraph: full review", at=self.m(7))
+        gates_passed("a_ser", at=self.m(9))
+        self.end("a_ser", "full review", self.m(10), member="seraph")
+        self.assertEqual(self.held("full review")[1], "done")
+        self.assertIn('dev progress skip "first look"', self.told())
+        self.assertNotIn('dev progress skip "threats"', self.told())
+        self.assertEqual(self.held("first look")[1], "pending")
+
+
 class EvidenceTests(BindingCase):
     def setUp(self):
         super().setUp()

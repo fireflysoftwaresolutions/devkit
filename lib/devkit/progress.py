@@ -8758,6 +8758,27 @@ def _end_lane_steps(run: dict, lane: dict, aid: str, report: str, now: float, ag
         _log_change(run, st, old, "pending", "devkit", f"{why}: it waits for its member's next lane", now)
 
 
+def _tell_reviewed_already(run: dict, st: dict, now: float):
+    """Review `st` ended done: a review of the same member that still waits, when that member has approved every step
+    it follows since they finished, has nothing left to read, yet each new launch of the member would be offered it.
+    The tech lead is told once, with the command that skips it; devkit never skips it, since the plan may ask for a
+    second look on purpose."""
+    from . import approvals
+    if not approvals.is_review(st):
+        return
+    who, steps, given = member_of_step(run, st), _by_name(run.get("plan") or []), approvals.verdicts(run)
+    for r in run.get("plan") or []:
+        after = [steps[n] for n in r.get("after") or [] if n in steps]
+        if r.get("state") != "pending" or r.get("reviewed_told") or not after or not approvals.is_review(r) or \
+                not who or member_id(r.get("label")) != who or \
+                not all(x.get("state") == "done" and approvals._approved(given, x, who) for x in after):
+            continue
+        r["reviewed_told"] = round(now)
+        _post(run, "devkit", "main", f"“{r['name']}” still waits, and the review “{st['name']}” already approved "
+              f"{_quoted_and([x['name'] for x in after])}: skip it if you need no second look (dev progress skip "
+              f"\"{r['name']}\" --why \"reviewed in {st['name']}\")", now, from_name="devkit")
+
+
 def _closer(run: dict, st: dict) -> str:
     """Who last closed done step `st`: a lane's id (its own, an approval's or a review's), or "main" for the tech
     lead, as the close kept it (`closed_by`, _finish_step); for a step closed before steps kept it, the run's history,
@@ -8846,6 +8867,7 @@ def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now
         closed, unseen = _verified_by_review(run, st, check, now, agent, sid, aid, against)
         approvals.from_review(run, st, check, now, doer_of=lambda s_: member_of_step(run, s_), closed=closed,
                               unseen=[*unseen, *against])
+        _tell_reviewed_already(run, st, now)
     except approvals.ApprovalError as e:  # a review that may approve nothing: its step still ends
         _audit("crew.approval-refused", st.get("name") or "", str(e)[:300], "refused", project=run.get("project") or "")
 

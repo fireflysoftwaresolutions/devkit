@@ -380,7 +380,8 @@ that launch alone, so two members launched together never swap lanes:
   and holds it for the launch the brief starts: a lane of that member that already works does not take it. A launch
   that names, in every word, a step that only joined another lane of its member from the queue, with nothing
   recorded on it there, takes it from that lane, which is told; it also takes a step the tech lead began himself
-  (`dev progress begin`) before launching the member for it. A lane that recorded work on the step keeps it.
+  (`dev progress begin`) before launching the member for it. A lane that recorded work on the step keeps it, and
+  the hook tells the tech lead before a launch that names a step another working lane of the member runs.
 - **The steps given to it.** A pending step keeps its assignment on the step itself, so a lane that ends, stops, or
   resumes never drops it. `dev progress assign` with a launch description (`--to "<launch description>"`) binds the
   step to that lane, the working one when a member was launched twice with the same words; with a role
@@ -946,6 +947,9 @@ The tech lead hears of possible writes of one lane at most once in 15 minutes; a
 An open step whose scope holds it keeps it, and the review that follows that step lists it (`scope.write` in the
 audit trail). Keeping the step open while gate findings remain is planned.
 
+When a review ends done, one notice names each review of the same member that still waits although that member has
+approved every step it follows, with the `dev progress skip` line; devkit never skips one itself.
+
 **Review steps start on unverified work.** A step whose dependencies ended unverified waits, except a review step
 (its kind of work is review, or its member works review-only): it starts, and its Check ✓ ends done the steps it
 follows that its member approves, once the crew gates pass the member's report. A review recorded with ✗ (changes
@@ -1141,6 +1145,7 @@ dashboard and the handoff read, and devkit's audit trail (`dev audit`), publishe
 | `crew.bind-dropped` | a member's binding to its lane and step found the session record busy past the hook's time budget; the session's next hook makes it |
 | `crew.bind`, `crew.resume`, `crew.launch-failed`, `crew.unbound` | a lane binds to its launch, a member resumes, a launch fails, or a lane runs restricted because its launch record was lost |
 | `crew.limit`, `crew.reserve` | the effective slot limit changes, or a launch takes the slot kept for your request |
+| `crew.stuck` | a member's command has no process behind it any more, or has not started |
 | `crew.claim`, `crew.queued` | a free lane takes a step given to it or to its member, or a resumed member waits for a slot (records written before 26.11.27 can also hold `crew.scope-handed`, a lane that lost its scope to the lane that took its files) |
 | `session.adopt` | a session's open run moves to the new id Claude Code gave the conversation |
 | `crew.message` | a question or answer between members |

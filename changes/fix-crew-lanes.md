@@ -25,6 +25,8 @@
 - `dev progress step` and `note` print only the running steps and lanes of a plan with more than 40 steps, and the
   Agents line marks a lane that ended.
 - The tech lead hears when a member's command has not started (it may wait for a permission) or has no process left.
+- The tech lead is told before a launch for a step another lane already runs, and when a review still waits for work
+  the same member approved in a later one.
 - `dev progress begin` starts a working member's step in that member's lane, so the member can close it.
 - A member can read a long crew message from a command that carries only its call token, such as a loop or a pipe.
 - A message a member's lane ended without reading reaches the lane that takes its step next, and its sender is told.

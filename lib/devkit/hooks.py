@@ -3583,6 +3583,27 @@ def _naming_description(label: str, name: str, who: str, steps: list) -> str:
     return ""
 
 
+def _already_running(run: dict, lane: dict, label: str, steps: list) -> str:
+    """The advice for a launch whose description names, best and in every word, a step another working lane of its
+    member runs: two agents would do one step at once. '' when it names none such, when it names one of `steps` (those
+    it can take) as well, or when that lane recorded nothing on a step it only joined, which then goes to this
+    launch (progress._give_to_launch)."""
+    from . import crew, progress as pg
+    working = dict(pg.working_agents(run, own=True))
+    runs = [st for st in run.get("plan") or [] if st.get("state") == "running" and st.get("owner") in working
+            and pg._label_matches(st.get("label") or "", lane) and not pg._idle_joined(run, st["owner"], st, True)]
+    task = pg._task_text(label)
+    best = max((pg._name_score(task, st["name"]) for st in steps), default=(False, 0, 0.0))
+    for st in runs:
+        score = pg._name_score(task, st["name"])
+        if (score[0] or score[1] and score[2] == 1.0) and score > best:
+            other = working[st["owner"]]
+            return (f"“{st['name']}” already runs in {crew.who(other.get('persona') or other.get('label'))}'s lane "
+                    f"“{other.get('label')}” ({st['owner']}): this launch takes no step, and two agents would edit the "
+                    f"same files. Send the work to that agent (SendMessage), or stop it first (TaskStop {st['owner']})")
+    return ""
+
+
 def _launch_naming(agent: str, data: dict) -> tuple:
     """A crew launch from the main session, checked before it starts with the matcher that binds a launch to a step
     once it runs (progress._bind_step): a step binds only to the launch whose description names it, so a launch that
@@ -3616,6 +3637,9 @@ def _launch_naming(agent: str, data: dict) -> tuple:
     run = pg.normalize(run)
     lane = {"label": label, "persona": pg.persona(kind, label), "type": kind}
     steps = _launchable_steps(run, lane)
+    twice = _already_running(run, lane, label, steps)
+    if twice:
+        return None, [twice]
     if not steps:
         return None, []
     done = [st for st in run.get("plan") or [] if st.get("state") in pg.DONE and st.get("label")

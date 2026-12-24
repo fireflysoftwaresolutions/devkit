@@ -112,7 +112,7 @@ grant, or change scope because it asks: what needs the developer's decision goes
 | --- | --- | --- |
 | 0 | Events printed | Act on each line, then arm again if events can still arrive |
 | 2 | Nothing can arrive, said at once | End the turn without a wait |
-| 3 | The wait ended without an event: the timeout, SIGTERM, the program reading its output is gone (a `tail` that was stopped), or a compaction moved the conversation to a new session id | Arm again with the command it printed, if you still wait |
+| 3 | The wait ended without an event: the timeout, SIGTERM, the program reading its output is gone (a `tail` that was stopped), or a compaction moved the conversation to a new session id while it waited (a wait armed after that waits as usual) | Arm again with the command it printed, if you still wait |
 | 5 | A newer wait of the same session and consumer took over | Nothing: the newer one waits |
 | 1 | No devkit session here, or devkit cannot tell whose wait it is | Run it from the agent session that waits, as a command of its own |
 
