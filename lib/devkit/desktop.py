@@ -219,11 +219,11 @@ def same_parts(folder: Path) -> bool:
     """Whether the extension unpacked in `folder` is this checkout's but for its version number. Its launcher starts
     the installed devkit, whatever version the extension has, so installing such a bundle again changes nothing."""
     try:
-        installed = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        installed = core.load_json((folder / "manifest.json").read_text(encoding="utf-8"))
         return isinstance(installed, dict) and {**installed, "version": ""} == {**source_manifest(), "version": ""} \
             and all((folder / rel).read_bytes() == src.read_bytes()
                     for rel, src in (("server/launcher.py", SRC / "server" / "launcher.py"), ("icon.png", ICON)))
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError):
         return False
 
 
