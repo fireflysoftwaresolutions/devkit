@@ -394,6 +394,8 @@ def _sorted(run, now: float | None = None):
             waiting.append((s, f"decision {s['waiting']}"))
         elif deps:
             waiting.append((s, "after " + ", ".join(deps)))
+        elif (coord.intent(s) or {}).get("hold"):  # its brief is written: the new launch takes it, no working lane
+            launch.append(s)
         elif any(progress._label_matches(s["label"], v) for _, v in busy):
             waiting.append((s, progress.lane_wait(run, s, busy)))  # the advice progress follows
         else:

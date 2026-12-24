@@ -20,6 +20,10 @@ progress.py, so every path that gives, takes, blocks or closes a step reads the 
   the steps bound to it, then its member's, each oldest first (`claimable`). A step a lane yielded (`yielded`: it
   joined that lane by the queue, and the lane closed a step of its brief instead) never goes back to it by its
   member's queue.
+- A step given to a member, and not to one lane, joins a working lane by itself only when that is the member's one
+  lane (`joins_by_role`): with two, only the lane whose launch or record names it takes it, since the others know
+  nothing of it. A step a brief was just written for waits for that launch (`hold`), and a lane whose launch named
+  no single step (`unnamed`) waits for the tech lead to say which it does.
 - `check` returns the invariants a run record breaks, by id (I-owner, I-one-step, I-scope, I-separate, I-intent,
   I-claim, I-history, I-independent), so a test can check every action.
 
@@ -178,7 +182,8 @@ def deps_open(run: dict, s: dict, review=None) -> list:
 # --------------------------------------------------------------------------- intents
 
 def intent(step: dict) -> dict | None:
-    """Who the tech lead gave pending step `step` to -> {"member", "lane", "rev", "ts", "by", "front"}, or None.
+    """Who the tech lead gave pending step `step` to -> {"member", "lane", "rev", "ts", "by", "front", "hold"}, or
+    None. `hold`: when a brief was written for it, so a new launch takes it; 0 without one.
     From `step["intent"]`; else from a queue entry of a run written before intents (`waits_lane`: one lane, or the
     exact form, bind to that lane; several lanes become the member's); else, for a pending step assigned by role
     that waits for a launch, the member, from the time it was assigned."""
@@ -188,18 +193,35 @@ def intent(step: dict) -> dict | None:
     if isinstance(it, dict):
         return {"member": it.get("member") or member_of(step.get("label")), "lane": it.get("lane") or None,
                 "rev": it.get("rev") or 0, "ts": it.get("ts") or 0, "by": it.get("by") or "main",
-                "front": bool(it.get("front"))}
+                "front": bool(it.get("front")), "hold": it.get("hold") or 0}
     w = step.get("waits_lane")
     member = member_of(step.get("label"))
     if isinstance(w, dict) and (w.get("lane") or w.get("lanes")):
         lanes = [str(x) for x in (w.get("lanes") or [w.get("lane")]) if x]
         return {"member": member, "lane": lanes[0] if len(lanes) == 1 and not w.get("lanes") else None,
                 "rev": w.get("revision") or step.get("assignment_revision") or 0, "ts": w.get("ts") or 0,
-                "by": "main", "front": False}
+                "by": "main", "front": False, "hold": 0}
     if step.get("state") == "pending" and member and (step.get("owner") or "main") == "main":
         return {"member": member, "lane": None, "rev": step.get("assignment_revision") or 0,
-                "ts": step.get("assigned_at") or step.get("added") or 0, "by": "main", "front": False}
+                "ts": step.get("assigned_at") or step.get("added") or 0, "by": "main", "front": False, "hold": 0}
     return None
+
+
+def joins_by_role(run: dict, aid: str, step: dict) -> bool:
+    """May lane `aid` take pending step `step`, given to its member by role, without anything that names it? Only as
+    the member's one working lane (with two, neither knows it is meant), never a step it yielded, nor as a follow-up
+    of finished work or a launch that named no single step (`follow_up`, `unnamed`), nor a step held for a launch
+    (`hold`: a brief was written for it) by a lane that was there before."""
+    agents = (run or {}).get("agents") or {}
+    lane, it = agents.get(aid) or {}, intent(step)
+    if not it or it["lane"] or not label_matches(it["member"], lane) or aid in (step.get("yielded") or []) \
+            or lane.get("follow_up") or lane.get("unnamed"):
+        return False
+    if it["hold"] and (lane.get("started") or 0) <= it["hold"]:
+        return False
+    return not any(k != aid and isinstance(v, dict) and v.get("state") == "running"
+                   and (v.get("parent") or "main") == "main" and label_matches(it["member"], v)
+                   for k, v in agents.items())
 
 
 def set_intent(run: dict, step: dict, member: str, lane: str | None, now: float, front: bool = False) -> dict:
@@ -229,9 +251,9 @@ def queued_lanes(step: dict) -> list:
 def claimable(run: dict, aid: str, launch_named=None, member_wide: bool = True, review=None,
               who=None) -> dict | None:
     """The step lane `aid` takes now, or None: of the pending steps whose dependencies are done and whose intent
-    names this lane, or its member with no lane (unless `member_wide` is False: a resume whose member has a new
-    launch on its way leaves those to that launch; nor a lane launched as a follow-up of a finished step,
-    `follow_up`), and that the lane is free for (busy), never a review of its member's own work (independent), the
+    names this lane, or its member with no lane when its launch names the step or it is the member's one lane
+    (joins_by_role; not when `member_wide` is False: a resume whose member has a new launch on its way leaves those to
+    that launch), and that the lane is free for (busy), never a review of its member's own work (independent), the
     step its launch names
     (`launch_named`: a step or its name), then a front intent, then a lane-bound one, then a member-wide one, each
     oldest first, then in plan order. `who`: the member a persona or label names (independent)."""
@@ -240,7 +262,6 @@ def claimable(run: dict, aid: str, launch_named=None, member_wide: bool = True, 
         return None
     agents = run.get("agents") or {}
     named = launch_named.get("name") if isinstance(launch_named, dict) else launch_named
-    member_wide = member_wide and not lane.get("follow_up")  # a follow-up of finished work takes no member's step
     found = []
     for i, s in enumerate(run.get("plan") or []):
         if s.get("state") != "pending":
@@ -254,7 +275,9 @@ def claimable(run: dict, aid: str, launch_named=None, member_wide: bool = True, 
             if it["lane"] != aid and not (named and s.get("name") == named and other.get("state") != "running"
                                           and label_matches(it["member"], lane)):
                 continue
-        elif not member_wide or not label_matches(it["member"], lane) or aid in (s.get("yielded") or []):
+        elif not member_wide or not (joins_by_role(run, aid, s) or (
+                named and s.get("name") == named and label_matches(it["member"], lane) and not lane.get("follow_up")
+                and aid not in (s.get("yielded") or []))):
             continue
         if deps_open(run, s, review) or busy(run, aid, s, review):
             continue

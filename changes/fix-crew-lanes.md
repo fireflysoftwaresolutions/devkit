@@ -9,3 +9,14 @@
 - On a branch too wide for plain `dev test`, `dev test run <test files>` meets the crew gate, and the gate says so.
 - A `Waived proof: dev ci --run — <why>` line reaches the gate when it is bold or numbered, and when the tech lead
   sends it to the member in a message.
+- A step given to a crew member who works in two or more lanes joins none of them by itself: it waits for a launch
+  that names it, or for the lane whose member closes it by name.
+- A launch whose description names two steps equally, or none while several wait, takes no step, and the tech lead gets
+  the line that says which it does. Before, it took the oldest one.
+- `dev crew brief --step` holds its step for the launch it starts, and a launch takes the step it names from a lane that
+  the step had only joined from the queue.
+- A member's `dev progress step` without `--step` no longer closes a step that joined its lane after its earlier work.
+- `dev progress begin` starts a working member's step in that member's lane, so the member can close it.
+- A member can read a long crew message from a command that carries only its call token, such as a loop or a pipe.
+- The tech lead's `dev watch --wait` in the background knows its caller while many crew lanes keep the session's record
+  busy.

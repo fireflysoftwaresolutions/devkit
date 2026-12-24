@@ -511,7 +511,7 @@ ENFORCEMENT = (
      "verdict, and the tech lead hears what it still misses",
      "SubagentStop: the crew gates judge every stop, sending a member back once per lane life",
      "devkit.gates.let_through", "enforced"),
-    ("E-claim", "A free lane takes the oldest step waiting for its member, the step its launch names first",
+    ("E-claim", "A free lane takes the step its launch names, else, as its member's one lane, the oldest waiting",
      "every point a lane can become free: a close, a lane's end, a resume, a launch, an assignment, a block",
      "devkit.coord.claim", "enforced"),
     ("E-blocked-frees", "A blocked step frees its lane for its member's next step; the answer brings the blocked step "
@@ -977,7 +977,8 @@ def _brief_step(step):
 
 
 def _assign_for_brief(m: dict, step, scope: str = "", activity=None) -> str:
-    """`dev crew brief --step` for a step nobody was given: it is assigned to the briefed member now, with assign's
+    """`dev crew brief --step` for a step nobody was given: it is assigned to the briefed member now, held for the
+    launch this brief starts (a lane of theirs that works already does not take it), with assign's
     own checks (the RACI, the scope's paths and overlaps: progress.assign), so the launch the brief starts holds it
     and its scope. A step given to a member already keeps its assignment (the brief prints the command that
     reassigns it), and a brief without a run, or for a step the run does not have, assigns nothing. -> '' when the
@@ -987,7 +988,7 @@ def _assign_for_brief(m: dict, step, scope: str = "", activity=None) -> str:
     if s is None or s.get("label") or s.get("state") in progress.DONE:
         return ""
     try:
-        progress.assign(s["name"], m["name"], scope=scope or "", activity=activity or "")
+        progress.assign(s["name"], m["name"], scope=scope or "", activity=activity or "", hold=True)
     except ValueError as e:
         return (f"“{s['name']}” is nobody's step yet, and devkit could not give it to {who(m)}: "
                 f"{str(e).rstrip('. ')}. A launch without it would hold no step, so devkit printed no brief: assign "

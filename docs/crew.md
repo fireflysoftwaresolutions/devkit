@@ -364,8 +364,9 @@ that launch alone, so two members launched together never swap lanes:
   the step or the lane runs no other step. Before a Claude Code launch starts, the pre-tool hook checks its
   description the same way: when it names none of the member's steps and one waits for its launch, the hook puts that
   step's name in the description and tells the tech lead; when two or more wait or it names two or more equally,
-  the tech lead gets the exact description that takes each, and a launch that still names two equally takes the
-  oldest step waiting for the member. Once a lane has closed a step it took as named, its launch names a waiting step
+  the tech lead gets the exact description that takes each. A launch that still names two equally, or none while
+  several wait, takes none of them, and one notice gives the `dev progress assign` line that says which it does: a
+  guess would put the lane's work on another step. Once a lane has closed a step it took as named, its launch names a waiting step
   only when it names every word of it: after `api` closes, a launch described as `Tank: build the api` does not
   name `api-orders`, which joins the lane from the member's queue instead, and the member closes it with `--step`.
   One launch named for two steps still names the second once the first closes. A follow-up launch that names one of
@@ -373,11 +374,17 @@ that launch alone, so two members launched together never swap lanes:
   the steps that waited at its launch. While it is the member's only lane and runs no step, it takes a step given to
   its member by role after it started. Codex launches pick their step by `task_name` and are not changed; a
   `task_name` that names a done step takes none.
+- **A brief holds its step.** `dev crew brief <member> "…" --step <step>` for a step nobody has gives it to the member
+  and holds it for the launch the brief starts: a lane of that member that already works does not take it. A launch
+  that names, in every word, a step that only joined another lane of its member from the queue, with nothing
+  recorded on it there, takes it from that lane, which is told; it also takes a step the tech lead began himself
+  (`dev progress begin`) before launching the member for it. A lane that recorded work on the step keeps it.
 - **The steps given to it.** A pending step keeps its assignment on the step itself, so a lane that ends, stops, or
   resumes never drops it. `dev progress assign` with a launch description (`--to "<launch description>"`) binds the
-  step to that lane; with a role (`--to Tank`), any lane of the member may take it. A lane that runs no step takes,
-  in order: the step its launch names, an answered blocked step, the steps bound to that lane, then the steps given
-  to its member, each oldest first and once its dependencies are done. The step's scope becomes the lane's, and the
+  step to that lane, the working one when a member was launched twice with the same words; with a role
+  (`--to Tank`), it goes to the member's one working lane or next launch. A lane that runs no step takes,
+  in order: the step its launch names, an answered blocked step, the steps bound to that lane, then, when it is its
+  member's only working lane, the steps given to its member, each oldest first and once its dependencies are done. The step's scope becomes the lane's, and the
   member is told (`“<step>” is your step now`) at its next hook or in its `dev watch --wait`. A step that joined a
   lane only from its member's queue, and that the lane recorded nothing on, never blocks a step of the brief: when
   the member closes another step its launch names (`dev progress step "…" --step "<name>" --check "…"`), the
@@ -385,13 +392,16 @@ that launch alone, so two members launched together never swap lanes:
   name waits its turn: closing it is refused, with nothing recorded, until the joined step closes, and the refusal
   says the launch does not name it. A step bound to a lane that has ended goes to the member's next launch, in its
   place in the queue, and a resume of the ended lane still takes it; `dev progress assign` to the launch description
-  of a lane that has ended tells the tech lead so. When the member works in two or more lanes, the first lane
-  that frees takes a step given to the member, and the tech lead's notice gives the
-  `dev progress assign "<step>" --to "<launch description>"` line that gives it to one lane instead. When the tech
+  of a lane that has ended tells the tech lead so. When the member works in two or more lanes, neither was told
+  about a step given to the member, so none takes it by itself: it waits for a launch that names it, for the last of
+  those lanes, or for a free lane whose member closes it by name (`--step`), and the tech lead's notice gives the
+  `dev progress assign "<step>" --to "<launch description>"` line that gives it to one lane. When the tech
   lead gives a waiting step to another member, each lane it was bound to gets a notice that names the step and its
   new owner. Reopening a step while its member works gives it back to that member the same way.
 - **The steps its evidence is about.** A member's `dev progress step "…" --check "…"` without `--step` closes its
-  lane's only running step. With two or more running, it is refused and records nothing
+  lane's only running step, except one that joined the lane from its member's queue after the lane had recorded
+  other work: unless the text names that step, the record may be a last word on the work before, so it closes
+  nothing and says how to name the step. With two or more running, it is refused and records nothing
   (`say which with --step`); with none, it records the evidence in the lane and prints ⚠ (`it closes no step`). A
   reviewer's record without `--step` is about the one review its lane runs; with two or more reviews, it names one.
   With `--step "<name>"`, it closes that step of its lane. Either way the step ends at once, by the rules of the member's end (done only with a Check
