@@ -987,13 +987,31 @@ def setup_handoff():
     HANDOFF.mkdir(parents=True, exist_ok=True)
     tpl = DEVKIT_HOME / "templates" / "handoff"
     if not (HANDOFF / ".git").exists():
-        rc, _, _ = sh(["gh", "repo", "view", repo, "--json", "name"], timeout=30)
+        rc, seen, _ = sh(["gh", "repo", "view", repo, "--json", "name,visibility"], timeout=30)
+        if rc == 0 and re.search(r'"visibility"\s*:\s*"PUBLIC"', seen or "", re.I):
+            # notes, plans and lessons go there: a repository everybody can read never gets them
+            fail(f"{repo} is public, and the handoff repository holds private notes: make it private (gh repo edit {repo} "
+                 f"--visibility private) or name another one (dev config set handoff_repo <owner>/<name>), then run dev "
+                 f"install again")
+            return
         if rc == 0 and not any(HANDOFF.iterdir()):
             HANDOFF.rmdir()
             sh(["gh", "repo", "clone", repo, str(HANDOFF)], timeout=120)
             done(f"cloned {repo}")
         else:
             core.git(HANDOFF, "init", "-q", "-b", "main")
+            if rc == 0:
+                core.git(HANDOFF, "remote", "add", "origin", f"https://github.com/{repo}.git")
+                bad, _, err = core.git(HANDOFF, "fetch", "-q", "origin", timeout=120)
+                if bad:  # a first commit without the team's history could never be merged with it
+                    shutil.rmtree(HANDOFF / ".git")  # made just above; the files of the folder stay
+                    fail(f"could not read {repo} ({err.splitlines()[0][:120] if err else 'no answer'}): nothing was changed; "
+                         f"run dev install again when it answers")
+                    return
+                # the team's files this Mac lacks are written first; what it has already stays as it is. Committing the
+                # folder as it was would delete them for everybody
+                core.git(HANDOFF, "reset", "-q", "origin/main")
+                core.git(HANDOFF, "checkout-index", "--all", "--quiet")
             for f in tpl.iterdir():
                 if not (HANDOFF / f.name).exists():
                     shutil.copyfile(f, HANDOFF / f.name)  # not copy2: the pinned copy's modes are read-only
@@ -1005,10 +1023,7 @@ def setup_handoff():
                                     "Personal map of active projects, handoff notes and activity (managed by devkit)"],
                                    timeout=60)
                 done(f"created private GitHub repo {repo}") if rc2 == 0 else fail(f"gh repo create: {err}")
-            core.git(HANDOFF, "remote", "add", "origin", f"https://github.com/{repo}.git")
-            if rc == 0:
-                core.git(HANDOFF, "fetch", "-q", "origin", timeout=120)
-                core.git(HANDOFF, "reset", "-q", "--soft", "origin/main")
+                core.git(HANDOFF, "remote", "add", "origin", f"https://github.com/{repo}.git")
             from . import cli, work
             # the handoff's one committer, as every dev sync: a team policy file no Mac could load and a file over the
             # size a handoff file may have stay out, on this Mac

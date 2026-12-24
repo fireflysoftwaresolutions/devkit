@@ -34,3 +34,6 @@
 - `dev test prove` no longer crashes in a repository that holds another repository.
 - `dev sec scan` says that a scanner did not finish, and stops it, instead of calling its cut output invalid.
 - A crew member owes `dev ci --run` only in a repository that has a pipeline.
+- `dev install` on a Mac whose handoff folder already holds files joins the team's repository without deleting anything of
+  it. It committed the folder as it was, which removed for everybody each file this Mac lacked.
+- `dev install` refuses a public handoff repository, and changes nothing when the repository cannot be read.
