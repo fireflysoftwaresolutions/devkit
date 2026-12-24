@@ -4,7 +4,7 @@
   `delegate`, the edit advice, `dev crew owner`, `dev commit`, and `dev test` in a lane honor them.
 - A proof that ran inside a pipe, a redirect, a compound command, or a time limit wrapper counts for the crew gates:
   the `dev` command records its own exit code and result. A run that was killed leaves no record and still does not
-  count.
+  count. The audit trail names each proof met this way, and the reviewer is told to run it again.
 
 ### Changed
 

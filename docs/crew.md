@@ -555,7 +555,9 @@ scope check, `dev crew owner`, and the overlap check of `assign` all match it th
   must be in the scope too: `docs/**` does not let a member edit `docs/core.py` when it links to `lib/core.py`.
   A new file is judged by its nearest existing folder, and the advice names where the write would land.
 - A glob that starts with `!` leaves files out: `identity/**,!identity/tokens.py` holds everything under `identity/`
-  but that file, wherever the exclusion stands in the list, and a link to an excluded file is excluded too. One
+  but that file, wherever the exclusion stands in the list, and a link to an excluded file is excluded too. An
+  exclusion that goes through a link is refused with the real folder's name, and `assign` compares two scopes by the
+  folders their links lead to. One
   member can then own a folder while another works on one file of it: `assign` refuses two scopes only when a file could
   be in both, and it counts an exclusion only when the exclusion clearly covers the shared files. A scope of
   exclusions alone is refused. A step's exclusions count for its own globs, so a lane that runs two scoped steps still
@@ -970,6 +972,9 @@ folder, exit code, and the lines that say what it verified, under the call that 
 they judge a proof run alone, so a failure, a partial run, or a run of no tests counts as what it is, whatever the
 shell reported. The record needs the call token, which names the call and the member
 ([Who is calling](#who-is-calling)), and it counts only for a call whose text names the proof, in this repository.
+The record is a plain file of your state, so a member could write one by hand. For that reason no record counts for a
+lane whose calls name that file, each proof a record met is in the audit trail (`dev audit --action crew.gate`), and
+the reviewer of that work is told to run the proof again.
 
 With no record, the gates refuse the call as before: the wrapper killed the command, the command never ran, or its
 call carried no token (a permission mode that checks your rules). Then nothing but the shell's code is left, which

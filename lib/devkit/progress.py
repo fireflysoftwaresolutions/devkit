@@ -3028,6 +3028,7 @@ def _claim_lane(run: dict, aid: str, now: float, member_wide: bool = True, told=
         coord.claim(run, aid, now, why, named, member_wide, review=is_review_step, who=member_id)
         _remember_step(lane, s)
         _pass_on_unread(run, aid, s, now)
+        _tell_records(run, aid, s, now)
         lane.pop("unnamed", None)
         lane.pop("handed_over", None)
         _audit("crew.claim", s["name"], why, project=run.get("project") or "", agent_id=aid[:16])
@@ -3211,6 +3212,7 @@ def _take_step(run: dict, aid: str, s: dict, now: float) -> bool:
     coord.drop_intent(s)
     _remember_step(lane, s)
     _pass_on_unread(run, aid, s, now)
+    _tell_records(run, aid, s, now)
     lane.pop("handed_over", None)
     lane.pop("unnamed", None)
     return True
@@ -6793,6 +6795,9 @@ def plan_lines(run: dict, now: float, only=None) -> list:
         if changed:
             parts.append("changed by another lane: " + ", ".join(f"{p} ({by}, {c})" for p, by, c in changed[:5])
                          + (f" and {len(changed) - 5} more" if len(changed) > 5 else ""))
+        proven = _records_of(run, s) if s.get("state") not in DONE else []
+        if proven:
+            parts.append("proof by record: " + "; ".join(f"{', '.join(p)} ({n})" for n, p in proven))
         who = "".join(f" · {p}" for p in parts)
         if s.get("state") in ("done", "running"):
             tm = f" · {fmt_min(step_minutes(run, s, now))} of ~{fmt_about(s.get('est') or 0)}"
@@ -8750,6 +8755,7 @@ def _on_subagent(agent: str, data: dict, started: bool, now: float | None = None
         token = tokens.get(aid) if isinstance(tokens, dict) else None
         judged = (s.get(gates.HEARD) or {}).get(aid) if isinstance(s.get(gates.HEARD), dict) else None
         judged = judged if isinstance(judged, dict) else {}
+        records = (s.get(gates.RECORDS) or {}).get(aid) if isinstance(s.get(gates.RECORDS), dict) else None
         spent = []
 
         def finish(run, rsid=sid):
@@ -8778,6 +8784,7 @@ def _on_subagent(agent: str, data: dict, started: bool, now: float | None = None
             spent.append(passed)
             heard = judged if not passed and _passed_now(judged.get("ts"), lane or {}, now) else None
             why = "" if passed else _unpassed_why(report, heard, findings)
+            _keep_records(run, aid, records, now)
             _end_lane_steps(run, lane or {}, aid, report, now, agent, rsid, passed=passed, heard=heard, unpassed=why)
             _lane_verdicts(run, lane or {}, aid, passed, now, agent, rsid, heard, why)
             # what the gates still found goes in the session's own run, once
@@ -8792,6 +8799,10 @@ def _on_subagent(agent: str, data: dict, started: bool, now: float | None = None
             tokens.pop(aid, None)
             if not tokens:
                 s.pop(gates.PASSED, None)
+        if records:
+            s[gates.RECORDS].pop(aid, None)
+            if not s[gates.RECORDS]:
+                s.pop(gates.RECORDS)
         if judged:  # spent on this stop, as a pass is
             s[gates.HEARD].pop(aid, None)
             if not s[gates.HEARD]:
@@ -9286,6 +9297,35 @@ def _tell_reviewed_already(run: dict, st: dict, now: float):
         _post(run, "devkit", "main", f"“{r['name']}” still waits, and the review “{st['name']}” already approved "
               f"{_quoted_and([x['name'] for x in after])}: skip it if you need no second look (dev progress skip "
               f"\"{r['name']}\" --why \"reviewed in {st['name']}\")", now, from_name="devkit")
+
+
+def _keep_records(run: dict, aid: str, proofs, now: float):
+    """Lane `aid` ended with proofs that rest on devkit's own record of a wrapped call (gates.RECORDS): its steps keep
+    them (`by_record`), the plan's lines of their reviews name them, and a reviewer at work on one hears it now; one
+    that starts later hears it when it takes the review (_tell_records)."""
+    proofs = [str(p) for p in proofs or [] if p]
+    mine = [s for s in run.get("plan") or [] if proofs and s.get("owner") == aid and not is_review_step(s)]
+    for s in mine:
+        s["by_record"] = proofs
+    for r in run.get("plan") or []:
+        if mine and r.get("state") == "running" and (r.get("owner") or "main") != "main":
+            _tell_records(run, r["owner"], r, now, {s["name"] for s in mine})
+
+
+def _records_of(run: dict, r: dict, only=None) -> list:
+    """[(step, its proofs by record)] of the work review `r` follows; `only`: those step names."""
+    steps = _by_name(run.get("plan") or [])
+    return [(n, steps[n]["by_record"]) for n in r.get("after") or [] if (steps.get(n) or {}).get("by_record")
+            and (only is None or n in only)] if is_review_step(r) else []
+
+
+def _tell_records(run: dict, aid: str, r: dict, now: float, only=None):
+    """The lane that reviews `r` hears which proofs of the work it follows rest on a record."""
+    got = _records_of(run, r, only)
+    if got:
+        _post(run, "devkit", aid, "devkit: " + "; ".join(f"{', '.join(p)} of “{_short(n)}”" for n, p in got) + " passed "
+              "by devkit's own record of a wrapped call (a pipe, a redirect): run it yourself", now, from_name="devkit",
+              kind="notice")
 
 
 def _closer(run: dict, st: dict) -> str:
