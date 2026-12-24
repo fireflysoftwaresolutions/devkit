@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """`dev dead`: code nothing uses, code that can never run, and code copied from elsewhere.
 
-A wrong "nobody uses this" makes people delete live code, so a name counts as used wherever it is written outside its
-own definition: in code, a string, a template, or a configuration file. A comment or a document that names it, a
-library that may export it, a name built at run time (`f"visit_{kind}"`), or a tool of the project that covers the
-same ground makes a finding `likely`; only what is left is `sure`, and only a sure finding fails anything.
+A wrong "nobody uses this" makes people delete live code. So `sure`, the only level that fails anything, is a short list
+of cases with proof (_unproven): code after the end of its block, a private name that stands on no other line of a
+repository where nothing reaches names unseen, an import that runs nothing, and a copied block. Everything else is
+`likely`. docs/dead-code.md has the list.
 
   unused-function, -class, -method, -constant, -type, -export   nothing names it
   test-only       only tests name it (always likely: it may be the next step's)
@@ -28,6 +28,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -52,14 +53,11 @@ _LOADS = re.compile(r"\b(iter_modules|walk_packages|import_module|__import__|spe
                     r"import\.meta\.glob|require\.context|\.glob\(")
 
 
-_CONFIG = re.compile(r"\.(ya?ml|toml|ini|cfg|json|jsonc|properties|xml|html?|conf)$|(^|/)(Makefile|Dockerfile|Procfile)")
 _ROUTERS = re.compile(r'"(next|nuxt|nitropack|gatsby|astro|expo-router|vercel|netlify-cli|wrangler|unplugin-auto-import|'
                       r'unplugin-vue-components|@remix-run/[\w-]+|@react-router/[\w-]+|@sveltejs/kit|@solidjs/start|'
                       r'@builder\.io/qwik-city)"\s*:')  # these find code by the folder it stands in
 _FOLDERS = re.compile(r"(^|/)(pages|app|routes|api|server|middleware|layouts|plugins|functions|composables|utils|components|"
                       r"stores|hooks|content)/")
-_SHOWN = re.compile(r"(^|/)(examples?|samples?|demos?|docs?|snippets)/")
-_JS_FILES = tuple(e for e, lang in deadread.LANG.items() if lang == "js")
 
 
 class OutOfTime(Exception):
@@ -140,8 +138,8 @@ class Tree:
         self.unparsed = []  # source files whose syntax devkit does not know: they use names and define none
         self.uses = defaultdict(list)  # name -> [(file, line, how, near)]
         self._library, self._built, self._tests = {}, {}, {}
-        self._stars = self._routers = self._modules = self._wide = None
-        self._whole, self._private, self._handed = {}, {}, {}
+        self._routers = self._modules = self._wide = None
+        self._reflects = {}
 
     def _ls(self, *flags) -> list:
         left = None if self.until is None else max(0.2, self.until - time.monotonic())
@@ -246,67 +244,6 @@ class Tree:
         self._library[d] = self._library[parent]
         return True
 
-    def loaded(self, rel) -> str:
-        """The configuration file that names this file, or its module (`lockers.rules`), and may load it and call what is
-        in it, or ""."""
-        f = next((f for f in self.holding({os.path.basename(rel)}) if _CONFIG.search(f)), "")
-        if not f and rel.endswith(".py") and "/" in rel:  # `lockers.rules` alone; `lockers.rules:late` says what it takes
-            name = ".".join(rel[:-3].split("/")[-2:])
-            f = next((f for f in self.holding({name}) if _CONFIG.search(f)
-                      and re.search(rf"\b{re.escape(name)}(?![\w:.])", self.text(f) or "")), "")
-        return f"{f} names its file and may load it" if f else ""
-
-    def whole(self, rel) -> str:
-        """Another file that takes this module as a value (`import * as fees` passed on or indexed, getattr(fees, name)),
-        so that it may reach what no line names, or ""."""
-        if rel not in self._whole:
-            self._whole[rel] = f = next((f for f in self._importing(rel)), "")
-            self._whole[rel] = f"{f} takes the whole module as a value and may reach any of its names" if f else ""
-        return self._whole[rel]
-
-    def _importing(self, rel):
-        lang, stem = deadread.lang_of(rel), os.path.basename(rel).rsplit(".", 1)[0]
-        folders = [x for x in rel.split("/")[:-1] if x]
-        folder = folders[-1] if folders else ""
-        if lang == "py":
-            if stem == "__init__":
-                stem, folder = folder, folders[-2] if len(folders) > 1 else ""
-            bare = re.compile(rf"\b{re.escape(stem)}\b(?!\s*\.\s*[A-Za-z_])|"
-                              r"\b(?:import_module|__import__|iter_modules|walk_packages)\b")
-            for f in self.holding({x for x in (stem, folder) if x}) if stem else ():
-                self.tick()
-                if f == rel or not f.endswith((".py", ".ipynb")):
-                    continue
-                if f not in self._handed:
-                    text = self.text(f)
-                    if text is not None and not bare.search(text):
-                        continue  # it only ever writes `module.name`
-                    self._handed[f] = None if text is None or not f.endswith(".py") else deadread.Handed(text, f)
-                if self._handed[f] is None or self._handed[f].holds(rel):
-                    yield f
-        elif lang == "js":
-            stems = {stem} | (set(folders[-2:]) if stem == "index" else set())
-            for f in self.holding(stems) if stem != "index" else self.files:
-                self.tick()
-                if f != rel and f.endswith((*_JS_FILES, ".vue", ".svelte", ".astro", ".html", ".mdx")) and \
-                        deadread.script_hands_on(self.text(f) or "", stems):
-                    yield f
-
-    def respelled(self, name) -> str:
-        """A file that writes a name of several words in another spelling (`early-bird` or `earlyBird` for `early_bird`),
-        as a command line, a template or a serializer does, or ""."""
-        parts = [x.lower() for x in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+", name)]
-        if name.startswith("_") or len(parts) < 2:
-            return ""
-        forms = {"-".join(parts), "_".join(parts), parts[0] + "".join(x.capitalize() for x in parts[1:]),
-                 "".join(x.capitalize() for x in parts)} - {name}
-        rx = re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, sorted(forms))) + r")(?![\w-])")
-        for f in self.holding(forms):
-            m = None if f.lower().endswith(deadread.DOCS) else rx.search(self.text(f) or "")
-            if m:
-                return f"{f} writes `{m.group(1)}`, the same words in another spelling"
-        return ""
-
     def module(self, name) -> bool:
         """Is this the name of a Python module or package of the project?"""
         if self._modules is None:
@@ -320,32 +257,40 @@ class Tree:
             self._routers = any(_ROUTERS.search(self.text(f) or "") for f in self.files if f.endswith("package.json"))
         return self._routers and deadread.lang_of(rel) == "js" and bool(_FOLDERS.search(rel))
 
-    def passed_on(self, rel) -> str:
-        """The file that hands on everything of this one (`export * from "./fees"`), or ""."""
-        if deadread.lang_of(rel) != "js":
-            return ""
-        if self._stars is None:
-            self._stars = {}
-            for f in self.sources:
-                for m in re.finditer(r"\bexport\s*\*\s*(?:as\s+\w+\s*)?from\s*['\"]([^'\"]+)", self.text(f) or "") \
-                        if deadread.lang_of(f) == "js" else ():
-                    self._stars.setdefault(re.sub(r"\.[cm]?[jt]sx?$", "", m.group(1)).rpartition("/")[2], f)
-        f = self._stars.get(os.path.basename(rel).rsplit(".", 1)[0])
-        return f"{f} hands on all of its exports" if f else ""
+    def reflects(self, rel, lang, member) -> str:
+        """The first file whose code reaches names that no line writes, and could reach this one, or "": any file of the
+        language for a member of a class, whose objects can be handed to it; for a name of the module, the file itself and
+        those that name it (its folder, in Go, where a package is one)."""
+        stem, folder = os.path.basename(rel).rsplit(".", 1)[0], rel.rpartition("/")[0]
+        stem = os.path.basename(folder) if stem in ("__init__", "index") else stem
+        rx = deadread.REFLECTS[lang]
+        if lang not in self._reflects:
+            self._reflects[lang] = [f for f in self.holding(set(deadread.REFLECTING[lang])) if deadread.lang_of(f) == lang
+                                    and rx.search(self.text(f) or "eval(")]
+        for f in self._reflects[lang]:
+            self.tick()
+            if member or f == rel or (f.rpartition("/")[0] == folder if lang == "go" else
+                                      stem and lang != "js" and re.search(rf"\b{re.escape(stem)}\b", self.text(f) or stem)):
+                return f
+        return ""
 
-    def _calls_private(self, f) -> bool:
-        if f not in self._private:
-            text = self.text(f)
-            self._private[f] = text is None or ("getattr" in text or "methodcaller" in text or "attrgetter" in text) and (
-                not f.endswith(".py") or deadread.python_calls_private(text))
-        return self._private[f]
+    def written(self, name, rel, own) -> str:
+        """Another place of the repository that writes this name, in whatever sense, or "". `own`: the file without the
+        lines of the definition."""
+        if name in deadread.words(own):
+            return rel
+        for f in self.holding({name}) if name else ():
+            self.tick()
+            if f != rel:
+                text = self.text(f)
+                if text is None:
+                    text = Path(self.top, f).read_bytes().decode("latin-1")
+                if name in deadread.words(text):
+                    return f
+        return ""
 
     def built(self, name) -> str:
         """Where a name like this one is put together at run time, or ""."""
-        if name.startswith("_"):  # getattr(door, f"_{action}") may call any private name
-            for f in self.holding({q + x for q in "\"'`" for x in ("_{", "_${", "_%s", "_" + q)}):
-                if f.endswith((".py", ".ipynb")) and self._calls_private(f):
-                    return f"{f} calls names it builds from `_`"
         cuts = [(name[:n], name[n:]) for n in range(1, len(name)) if name[n - 1] == "_" or name[n] == "_" or name[n].isupper()]
         heads = {h for h, t in cuts if len(h) > 2 and (h[-1] == "_" or t[0].isupper())}
         tails = {t for _, t in cuts if len(t) > 2 and (t[0] == "_" or t[0].isupper())}
@@ -478,6 +423,20 @@ def _seen(tree, rel, lang, d) -> tuple:
     return False, tests, said
 
 
+def _unproven(tree, rel, lang, d, text) -> str:
+    """Why nobody can be certain that this unused definition is dead, or "" for a private name that stands on no other line
+    of the repository, where nothing reaches names by reflection. docs/dead-code.md has the whole list of what is sure."""
+    private = d.name.startswith("_") if lang == "py" else d.name[:1].islower() if lang == "go" else d.scope == "file"
+    if d.scope == "done" or not private:
+        return "a name that is not private can be used from outside what devkit reads" if d.scope != "done" else ""
+    lines = text.split("\n")
+    f = tree.written(d.name.lstrip("$"), rel, "\n".join(lines[:d.line - 1] + lines[d.end:]))
+    if f:
+        return f"{f} writes the same name"
+    f = tree.reflects(rel, lang, d.kind == "method" or lang in ("java", "kotlin", "cs", "php"))
+    return f"{f} reaches names that no line writes" if f else tree.built(d.name)
+
+
 def _judge(tree, rel, lang, d, nth, text, wide) -> dict | None:
     """The finding on one definition, or None while something uses it."""
     code, tests, said = _seen(tree, rel, lang, d)
@@ -511,13 +470,8 @@ def _judge(tree, rel, lang, d, nth, text, wide) -> dict | None:
     if sure and d.scope == "repo" and tree.unseen:
         sure = False
         why.append(f"{tree.unseen[0]} could not be read, and may use it")
-    if sure and exported and (tree.test(rel) or _SHOWN.search(rel)):
-        sure = False
-        why.append("a type check or a test tool may want it there" if tree.test(rel) else "an example is there to be read")
-    if sure and d.scope != "done":
-        doubt = tree.built(d.name) or (tree.loaded(rel) or tree.passed_on(rel) if exported else "") or (
-            tree.whole(rel) if exported and d.kind != "method" else "") or (
-            tree.respelled(d.name) if d.scope == "repo" else "")
+    if sure:
+        doubt = _unproven(tree, rel, lang, d, text)
         if doubt:
             sure = False
             why.append(doubt)
@@ -534,8 +488,8 @@ def _imports(tree, rel, reading, text, ruff, new) -> list:
         seen[(name, what)] += 1
         if reading.lang == "py" and new(line, name) and _handed_on(tree, rel, name):
             continue
-        if reading.lang == "py" and sure and tree.module(what.rpartition(".")[2].split(" as ")[0]):
-            sure, why = False, "it is a module of this project, and importing it may be what registers it"
+        if reading.lang == "py" and sure and tree.module(what.split(".")[0]):
+            sure, why = False, "a module of this project has that name, and importing it may be what registers something"
         also = ruff if reading.lang == "py" else ""
         sure = sure and "exception" not in also
         out.append(_finding("unused-import", rel, line, line, name, sure,
@@ -670,7 +624,7 @@ def find(top, scope=None, files=None, lines=None, removed=(), until=None, wide=T
     for x in out:
         own = next((t for t in tools if deadread.lang_of(x["file"]) in t[1] and x["kind"] in t[2]
                     ), None)
-        if own and x["sure"] == "sure":
+        if own:
             x["sure"] = "likely"
             x["why"] += f"; {own[0]} covers this here, and its answer decides: {own[3]}"
     out.sort(key=lambda x: (x["file"], x["line"], x["kind"], x["id"]))
@@ -904,6 +858,9 @@ def _check(x) -> str:
 
 def cmd(a) -> int:
     from . import ui
+    for stream in (sys.stdout, sys.stderr):  # a CI machine in the C locale can print no ✓ otherwise
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         return _cmd(a)
     except deadconfig.ConfigError as e:
@@ -928,7 +885,7 @@ def _cmd(a) -> int:
         if not why.strip():
             ui.err(f"say why {k.strip()} stays: dev dead --accept \"<id>: <why>\"")
             return 2
-        wants.append((k.strip(), why.strip()[:300]))
+        wants.append((k.strip(), os.fsencode(why).decode("utf-8", "replace").strip()[:300]))
     scope = [os.path.relpath(os.path.realpath(p), os.path.realpath(top)).replace(os.sep, "/") for p in a.paths]
     missing = [p for p, rel in zip(a.paths, scope) if rel.startswith("../") or not os.path.exists(p)]
     if missing:
@@ -1003,11 +960,21 @@ def _of_change(top, scope, lines, removed, keep) -> tuple:
 
 def _accept(top, found, read, kinds, wants, a, lines) -> int:
     from . import ui
-    by, rows = {x["id"]: x for x in found}, accepted(top)
+    by = {x["id"]: x for x in found}
     unknown = [k for k, _ in wants if k not in by]
     if unknown:
         ui.err(f"{unknown[0]} is no finding here: dev dead --all lists them with their ids")
         return 2
+    with core.file_lock(os.path.join(top, ACCEPTED)) as held:  # another --accept may be writing: read, change, write in turn
+        if not held:
+            ui.err(f"nothing was accepted: another dev dead kept {ACCEPTED} busy; run this again")
+            return 2
+        return _accept_held(top, found, read, kinds, wants, a, lines, by)
+
+
+def _accept_held(top, found, read, kinds, wants, a, lines, by) -> int:
+    from . import ui
+    rows = accepted(top)
     _, _, stale = _sort_out(top, found, read, kinds)
     for k, _, _ in stale:
         rows.pop(k, None)

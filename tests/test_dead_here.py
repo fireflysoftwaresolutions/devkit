@@ -16,6 +16,8 @@ from devkit import dead  # noqa: E402
 class OwnTreeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if not (ROOT / ".git").exists():
+            raise unittest.SkipTest("this tree is no git checkout (an exported archive): dev dead reads what git lists")
         found, read, cls.tree, _ = dead.find(ROOT, wide=False)
         cls.left = dead._sort_out(ROOT, found, read, ())[0]
 

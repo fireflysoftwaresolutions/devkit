@@ -119,7 +119,16 @@ _PY_BY_NAME = re.compile(r"(^|/)(migrations|versions|commands|management|templat
                          r"(^|/)settings/")
 _PY_HOOK = re.compile(r"__\w+__$|_$|pytest_\w+$|(setUp|tearDown)\w*$|setup_\w+$|teardown_\w+$|load_tests$|main$|"
                       r"(lambda_)?handler$|test|Test|task_\w+$|pytestmark$|collect_ignore")
-_SIDE_EFFECT = {"readline", "rlcompleter", "this", "antigravity", "site"}
+_MAY_REGISTER = "importing it may be what registers something"
+# modules of Python's standard library since 3.9 that do nothing but define names when they are imported
+STANDARD = frozenset("""abc argparse array ast asyncio base64 bisect calendar codecs collections colorsys concurrent
+configparser contextlib contextvars copy csv ctypes dataclasses datetime decimal difflib dis email enum errno fcntl filecmp
+fnmatch fractions functools gc getopt getpass glob graphlib grp gzip hashlib heapq hmac html http importlib inspect io
+ipaddress itertools json keyword linecache locale logging lzma marshal math mimetypes mmap multiprocessing numbers operator os
+pathlib pickle pkgutil platform plistlib posixpath pprint pwd queue random re reprlib sched secrets select selectors shlex
+shutil signal socket socketserver sqlite3 ssl stat statistics string struct subprocess sys sysconfig tarfile tempfile textwrap
+threading time timeit token tokenize traceback types typing unicodedata unittest urllib uuid warnings weakref xml zipfile zlib
+zoneinfo""".split())
 
 
 def _parse(text: str) -> tuple:
@@ -313,7 +322,7 @@ def _python(rel, text, wanted, test, whole) -> Reading:
     if wanted:
         _py_comments(out, lines, told, wanted)
     if whole:
-        _py_defs(rel, tree, nodes, out, test, text)
+        _py_defs(rel, tree, out, test)
         _py_imports(rel, nodes, out, lines)
         _py_dead(tree, out)
     return out
@@ -330,35 +339,9 @@ def _py_comments(out, lines, told, wanted):
                 out.use(w, i, "code" if typed else "mention")
 
 
-def _looks_up(n) -> str:
-    """The call or subscript through which a module finds its own names by a value, or ""."""
-    if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
-        return f"{n.func.id}()" if n.func.id in ("globals", "exec", "eval") or n.func.id == "vars" and not n.args else ""
-    if isinstance(n, ast.Subscript) and _last(n.value) == "modules" and any(
-            isinstance(x, ast.Name) and x.id == "__name__" for x in ast.walk(n)):
-        return "sys.modules[__name__]"
-    return ""
-
-
-def _computes_methods(nodes, text) -> bool:
-    """Does the file reach attributes by a name it computes: getattr(self, action), dir(self), f"_{action}"?"""
-    if re.search(r"[\"']_(?:\{|%s)|[\"']_[\"']\s*\+", text):
-        return True
-    for n in nodes:
-        if n.__class__ is ast.Call and n.args:
-            name = _last(n.func)
-            if name in ("dir", "vars", "getmembers") or name in ("getattr", "methodcaller", "attrgetter") and not isinstance(
-                    n.args[1 if name == "getattr" and len(n.args) > 1 else 0], ast.Constant):
-                return True
-    return False
-
-
-def _py_defs(rel, tree, nodes, out, test, text):
+def _py_defs(rel, tree, out, test):
     by_name = bool(_PY_BY_NAME.search(rel))
     funcs = (ast.FunctionDef, ast.AsyncFunctionDef)
-    reaches = {x for n in nodes if n.__class__ in (ast.Call, ast.Subscript) for x in [_looks_up(n)] if x}
-    guess = f"the file looks names up with {sorted(reaches)[0]}" if reaches else ""
-    computed = guess or ("the file reaches attributes by a computed name" if _computes_methods(nodes, text) else "")
 
     def start(n):
         return min([n.lineno] + [d.lineno for d in n.decorator_list])
@@ -386,7 +369,7 @@ def _py_defs(rel, tree, nodes, out, test, text):
                 pass  # a decorator, a base class or the outer scope may keep it
             elif not any(w == n.name and not n.lineno <= at <= n.end_lineno for w, at in names):
                 out.defs.append(Def(n.name, "class" if isinstance(n, ast.ClassDef) else "function", n.lineno,
-                                    n.end_lineno, name, not guess, guess, "done"))
+                                    n.end_lineno, name, False, "read the function around it", "done"))
             if isinstance(n, funcs):
                 local(n, name)
 
@@ -398,17 +381,16 @@ def _py_defs(rel, tree, nodes, out, test, text):
                 skip = registered(n) or _PY_HOOK.match(n.name) or any(_last(d) in ("abstractmethod", "overload")
                                                                       for d in n.decorator_list)
                 if not skip and not (test and not private):
-                    why = computed or ("" if private else "an object of this class may be handed to code that calls it") \
-                        if plain else "a base class may call it"
+                    why = "" if plain else "its class has a base class or a decorator, which may call it"
                     out.defs.append(Def(n.name, "method", start(n), n.end_lineno, name, not why, why))
                 local(n, name)
             elif isinstance(n, ast.ClassDef):
-                visit_class(n, f"{qual}.{n.name}", not n.bases and not n.keywords)
+                visit_class(n, f"{qual}.{n.name}", not n.bases and not n.keywords and not registered(n))
     for n in tree.body:
         if isinstance(n, funcs):
             private = n.name.startswith("_")
             if not registered(n) and not _PY_HOOK.match(n.name) and not (by_name and not private):
-                out.defs.append(Def(n.name, "function", start(n), n.end_lineno, sure=not guess, why=guess,
+                out.defs.append(Def(n.name, "function", start(n), n.end_lineno,
                                     exported=not private))
             local(n, n.name)
         elif isinstance(n, ast.ClassDef):
@@ -416,12 +398,12 @@ def _py_defs(rel, tree, nodes, out, test, text):
             protocol = any(_last(b) in ("Protocol", "TypedDict", "NamedTuple") for b in bases)
             errors = bases and all(re.search(r"(Error|Exception|Warning)$", _last(b)) for b in bases)
             if not registered(n) and not by_name and not _PY_HOOK.match(n.name) and not (test and bases):
-                why = guess or ("" if (not bases or errors or protocol) and not n.keywords else
+                why = ("" if (not bases or errors or protocol) and not n.keywords else
                                 "its base class may keep a list of its subclasses")
                 out.defs.append(Def(n.name, "class", start(n), n.end_lineno, sure=not why, why=why,
                                     exported=not n.name.startswith("_")))
             if not protocol:
-                visit_class(n, n.name, not bases and not n.keywords)
+                visit_class(n, n.name, not bases and not n.keywords and not registered(n))
         elif isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None and not by_name:
             targets = n.targets if isinstance(n, ast.Assign) else [n.target]
             if len(targets) != 1 or not isinstance(targets[0], ast.Name):
@@ -429,7 +411,7 @@ def _py_defs(rel, tree, nodes, out, test, text):
             name = targets[0].id
             if name.startswith("__") or name == "_" or _PY_HOOK.match(name):
                 continue
-            why = guess or ("" if _data(n.value) else "making its value may do something")
+            why = ("" if _data(n.value) else "making its value may do something")
             out.defs.append(Def(name, "constant", n.lineno, n.end_lineno, sure=not why, why=why,
                                 exported=not name.startswith("_")))
 
@@ -467,8 +449,9 @@ def _py_imports(rel, nodes, out, lines):
             if a.name == "*" or name in used or name in quoted or name in typed or a.asname == a.name or name == "_":
                 continue
             what = f"{'.' * n.level}{n.module + '.' if n.module else ''}{a.name}" if isinstance(n, ast.ImportFrom) else a.name
-            why = "importing a module can be what registers it" if isinstance(n, ast.Import) and (
-                "." in a.name and not a.asname or a.name in _SIDE_EFFECT) else ""
+            top = (a.name if isinstance(n, ast.Import) else n.module or "").split(".")[0]
+            standard = top in STANDARD and not getattr(n, "level", 0) and not (isinstance(n, ast.Import) and "." in a.name)
+            why = "" if standard else _MAY_REGISTER
             line = next((i for i in range(n.lineno, n.end_lineno + 1)
                          if re.search(rf"\b{re.escape(name)}\b", lines[i - 1])), n.lineno)
             out.imports.append((name, line, what, not why, why))
@@ -477,7 +460,7 @@ def _py_imports(rel, nodes, out, lines):
 def _py_dead(tree, out):
     leaves = {ast.Return: "return", ast.Raise: "raise", ast.Break: "break", ast.Continue: "continue"}
 
-    def add(body, why, qual, sure=True):
+    def add(body, why, qual, sure=False):
         if body and not _yields(body):  # `return` then `yield` makes an empty generator
             out.dead.append((body[0].lineno, body[-1].end_lineno, why, sure, qual))
 
@@ -496,165 +479,12 @@ def _py_dead(tree, out):
                 walk(part, here)
             rest = body[i + 1:]
             if rest and type(n) in leaves:
-                add(rest, f"it comes after `{leaves[type(n)]}`", qual)
+                add(rest, f"it comes after `{leaves[type(n)]}`", qual, True)
                 return
             if rest and isinstance(n, ast.While) and _true(n.test) and not _breaks(n.body):
                 add(rest, "the loop before it never ends", qual)
                 return
     walk(tree.body, "")
-
-
-# a call that takes a module and reaches only the name it writes, or nothing in it
-_NAMES_ONE = {"getattr", "setattr", "hasattr", "delattr", "object"}  # object: mock.patch.object(fees, "late")
-_READS_NONE = {"reload", "getsource", "getsourcelines", "getsourcefile", "getfile", "id"}
-
-
-def _segments(rel: str) -> tuple:
-    """lockers/rules.py -> (lockers, rules); lockers/__init__.py -> (lockers,)."""
-    parts = tuple(rel[:-3].split("/"))
-    return parts[:-1] if parts[-1] == "__init__" else parts
-
-
-def _bindings(n, importer: str):
-    """[(the name an import binds, the module or name it stands for, as path segments, whole?)]; whole: the segments start
-    at the repository's top, as a relative import's do. An absolute one may start anywhere (src/, lib/)."""
-    if isinstance(n, ast.Import):
-        return [(a.asname or a.name.split(".")[0], tuple(a.name.split(".")) if a.asname else (a.name.split(".")[0],), False)
-                for a in n.names]
-    base = tuple((n.module or "").split(".")) if n.module else ()
-    if n.level:
-        folder = tuple(importer.split("/")[:-1])
-        base = folder[:len(folder) - n.level + 1] + base
-    return [(a.asname or a.name, base + (a.name,), bool(n.level)) for a in n.names]
-
-
-class Handed:
-    """The modules a Python file takes as a value: hands to getattr, vars, dir or getmembers, keeps, passes on, or
-    imports by a name it computes. Their names can be reached without being written."""
-
-    def __init__(self, text: str, importer: str):
-        self.unread = False
-        self.taken = set()  # (path segments, do they start at the repository's top?)
-        self.named, self.heads, self.lists = set(), set(), False  # dotted strings and their computed starts; lists packages
-        self.text = text
-        try:
-            tree, nodes = _parse(text)
-        except (SyntaxError, ValueError, RecursionError):
-            self.unread = True
-            return
-        calls = [n for n in nodes if isinstance(n, ast.Call)]
-        self.lists = any(_last(n.func) in ("iter_modules", "walk_packages") for n in calls)
-        if any(_last(n.func) in ("import_module", "__import__") for n in calls):
-            for n in nodes:
-                if isinstance(n, ast.Constant) and isinstance(n.value, str) and re.fullmatch(r"[\w.]+", n.value):
-                    self.named.add(n.value.rpartition(".")[2])
-                head = n.values[0] if isinstance(n, ast.JoinedStr) and n.values else n.left if isinstance(n, ast.BinOp) else None
-                if isinstance(head, ast.Constant) and isinstance(head.value, str):
-                    m = re.search(r"(?:^|\.)(\w+)\.(?:%s)?$", head.value)
-                    self.heads |= {m.group(1)} if m else set()
-        _values(tree, nodes, calls, importer, self.taken)
-
-    def holds(self, target: str) -> bool:
-        """Is the module at this path among them?"""
-        mine = _segments(target)
-        stem, folder = mine[-1] if mine else "", mine[-2] if len(mine) > 1 else ""
-        return self.unread or stem in self.named or bool(folder) and (
-            folder in self.heads or self.lists and bool(re.search(rf"\b{re.escape(folder)}\b", self.text))) or any(
-            segments == mine if whole else bool(segments) and mine[-len(segments):] == segments for segments, whole in self.taken)
-
-
-def _values(tree, nodes, calls, importer: str, taken: set):
-    """Put in `taken` each import, or a module reached through one, that stands as a value."""
-    fine = {id(n.value) for n in nodes if isinstance(n, ast.Attribute)} | {
-        id(n.args[0]) for n in calls if n.args and (_last(n.func) in _READS_NONE or _last(n.func) in _NAMES_ONE and len(
-            n.args) > 1 and isinstance(n.args[1], ast.Constant))}
-    scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
-
-    def visit(scope, above):
-        """`above`: {name: [(segments, whole)]} an outer scope binds to imports; a name a scope stores itself is its own."""
-        own, stored, loads, inner, todo = {}, set(), [], [], list(ast.iter_child_nodes(scope))
-        while todo:
-            n = todo.pop()
-            if isinstance(n, scopes):
-                inner.append(n)
-                todo += [*getattr(n, "decorator_list", ()), *[d for d in (*n.args.defaults, *n.args.kw_defaults) if d]]
-                continue
-            if isinstance(n, (ast.Import, ast.ImportFrom)):
-                for name, segments, whole in _bindings(n, importer):
-                    own.setdefault(name, []).append((segments, whole))
-            elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
-                stored.add(n.id)
-            elif isinstance(n, (ast.Name, ast.Attribute)) and isinstance(n.ctx, ast.Load):
-                loads.append(n)
-            elif isinstance(n, ast.arg):
-                stored.add(n.arg)
-            if isinstance(n, ast.comprehension):  # its target is no name of the scope: when in doubt, the import's
-                todo += [n.iter, *n.ifs]
-                continue
-            todo += ast.iter_child_nodes(n)
-        known = {k: v for k, v in above.items() if k not in stored}
-        for k, v in own.items():
-            known[k] = v
-        for n in loads:
-            if id(n) in fine:
-                continue
-            attrs, root = [], n
-            while isinstance(root, ast.Attribute):
-                attrs.insert(0, root.attr)
-                root = root.value
-            if isinstance(root, ast.Name):
-                taken.update((segments + tuple(attrs), whole) for segments, whole in known.get(root.id, ()))
-        for x in inner:
-            visit(x, known)
-    visit(tree, {})
-
-
-def python_calls_private(text: str) -> bool:
-    """Does this file reach attributes by names it builds from a bare `_`: getattr(door, f"_{action}")?"""
-    try:
-        nodes = _parse(text)[1]
-    except (SyntaxError, ValueError, RecursionError):
-        return True
-    for n in nodes:
-        if isinstance(n, ast.Call) and _last(n.func) in ("getattr", "methodcaller", "attrgetter"):
-            for a in n.args:
-                first = a.values[0] if isinstance(a, ast.JoinedStr) and a.values else a.left if isinstance(a, ast.BinOp) else None
-                while isinstance(first, ast.BinOp):
-                    first = first.left
-                if isinstance(first, ast.Constant) and isinstance(first.value, str) and re.match(r"_(?:$|%s)", first.value):
-                    return True
-    return False
-
-
-def script_hands_on(text: str, stems) -> bool:
-    """The same for a JavaScript or TypeScript module: `import * as fees` that is spread, indexed or passed on, a whole
-    `require` or `import()`, `export * as`. `stems`: the last part of the paths that name it."""
-    one = "|".join(re.escape(x) for x in sorted(stems) if x)
-    at = rf"['\"`](?:[^'\"`\n]*/)?(?:{one})(?:\.[cm]?[jt]sx?)?/?['\"`]"
-    if "index" in stems:
-        at = rf"(?:{at}|['\"]\.\.?/?['\"])"
-    if re.search(rf"\bexport\s*\*\s*as\s+[\w$]+\s+from\s*{at}", text):
-        return True
-    spaces, spans = set(), []
-    for m in re.finditer(rf"\bimport\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\*\s*as\s+([\w$]+)\s+from\s*{at}", text):
-        spaces.add(m.group(1))
-        spans.append(m.span())
-    for m in re.finditer(rf"(?:([\w$]+|\}})\s*(?::[^=;\n]+)?=\s*)?(?:await\s+)?\b(?:require|import)\s*\(\s*{at}\s*\)", text):
-        rest = text[m.end():m.end() + 200]
-        if m.group(1) == "}" or re.match(r"\s*\)?\s*\.\s*(?!then\b)[\w$]+", rest) or re.match(
-                r"\s*\.\s*then\s*\(\s*\(?\s*([\w$]+)\s*\)?\s*=>\s*\1\s*\.\s*[\w$]+\s*\)", rest):
-            continue  # it takes names it writes
-        if not m.group(1) or re.search(r"\bexports?$", m.group(1)):
-            return True
-        spaces.add(m.group(1))
-        spans.append(m.span())
-    for name in spaces:
-        for m in re.finditer(rf"(?<![\w$]){re.escape(name)}(?![\w$])(?!\s*[?!]?\.\s*[A-Za-z_$])", text):
-            if any(a <= m.start() < b for a, b in spans) or text[max(0, m.start() - 1)] == "." and \
-                    text[max(0, m.start() - 3):m.start()] != "...":
-                continue
-            return True
-    return False
 
 
 # --------------------------------------------------------------------------- the languages with braces
@@ -703,9 +533,6 @@ _PATTERNS = {
            ("class", re.compile(r"^type\s+([A-Za-z_]\w*)\b", re.M), "repo", ""),
            ("constant", re.compile(r"^(?:const|var)\s+([A-Za-z_]\w*)\b[^\n(]*$", re.M), "repo", "")],
 }
-_REFLECTS = re.compile(r"\bgetDeclaredMethods?\b|\bgetMethods?\b|\bdeclared\w*Functions\b|\bGetMethods?\b|\bInvokeMember\b")
-_COMPUTED = {"java": _REFLECTS, "kotlin": _REFLECTS, "cs": _REFLECTS, "go": None, "php": re.compile(
-    r"(?:->|::)\s*(?:\$\w|\{)|\[\s*\$this\s*,\s*[^\s'\"]|\bcall_user_func|\bmethod_exists\b|\bget_class_methods\b")}
 _NO_CALLER = re.compile(r"(readObject|writeObject|readResolve|writeReplace|readObjectNoData|finalize|serialVersionUID|main|"
                         r"init|_|Main|Program|Startup|__\w+|(Test|Benchmark|Example|Fuzz)\w*)$")
 
@@ -888,13 +715,12 @@ def _js_defs(t, out, names, module):
         out.defs.append(found[name])
         if name in listed:
             names.add(listed[name])
-    computed = "the file reaches members of `this` by a computed name" if re.search(r"\bthis\s*\[\s*[^\s'\"\d]", t.m) else ""
     for m in _JS_PRIVATE.finditer(t.m):
         name = m.group(1)
         names.add(m.start(1))
         if name == "constructor" or t.marked(m.start()):
             continue
-        why = "" if "#" in m.group(0) else computed  # nothing reaches #name by a computed name
+        why = "its class extends, implements or is decorated, and what it names may reach it" if _class_reaches(t, m.start()) else ""
         end = t.body_end(t.src.pairs.get(t.m.find("(", m.end() - 1), m.end()))
         out.defs.append(Def(name, "method", t.line(m.start(1)), t.line(end), sure=not why, why=why, scope="file"))
 
@@ -913,20 +739,61 @@ def _js_imports(t, out):
         for w in re.finditer(r"\*\s*as\s+([\w$]+)|([\w$]+)\s+as\s+([\w$]+)|([\w$]+)", clause):
             name = w.group(1) or w.group(3) or w.group(4)
             if name and not (name == "type" and re.match(r"\s+[\w$]", clause[w.end():])):
-                names.append((name, t.line(m.start(2) + w.start()), source))
+                names.append((name, t.line(m.start(2) + w.start()), source, bool(m.group(1))))
     if not names:
         return
     used, said = set(), set()
-    keep = {n for n, _, _ in names}
+    keep = {n for n, *_ in names}
     for m in WORD.finditer(t.text):
         if m.group() in keep and not any(a <= m.start() < b for a, b in spans):
             (used if t.nc[m.start()] == t.text[m.start()] else said).add(m.group())
     pragma = re.search(r"@jsx\s+(\w+)|@jsxFrag\s+(\w+)", t.text)
-    for name, line, source in names:
+    for name, line, source, erased in names:  # erased: `import type`, which leaves nothing to run
         if name in used or name in ("React", "h", "jsx", "Fragment", "Preact") or pragma and name in pragma.groups():
             continue
-        out.imports.append((name, line, f"{name} from {source}", name not in said,
-                            "a comment names it" if name in said else ""))
+        why = "a comment names it" if name in said else "" if erased else _MAY_REGISTER
+        out.imports.append((name, line, f"{name} from {source}", not why, why))
+
+
+def _class_reaches(t, pos) -> bool:
+    """Does a class around `pos` name another type, a trait or an annotation, which may reach its private members?"""
+    for a in _around(t, pos):
+        start = max(t.m.rfind(x, 0, a) for x in ";{}") + 1
+        head = t.m[start:a]
+        if re.search(r"\b(?:class|record|object|struct|enum)\b", head) and (
+                re.search(r"\b(?:extends|implements)\b|@\w|\[\s*[A-Z]|\)\s*:|\b(?:class|record|object|struct)\s+\w+[^({]*:", head)
+                or re.search(r"^[ \t]+use\s+[\w\\]", t.m[a:t.src.pairs[a]], re.M)):
+            return True
+    return False
+
+
+# what reaches names no line writes: anywhere in the language for a member of a class, which can be handed to it; and in
+# the file and those that name its module for a name of the module
+REFLECTS = {
+    "py": re.compile(r"\b(?:globals|locals|vars|dir|eval|exec|getmembers\w*|attrgetter|methodcaller|import_module|__import__|run_path|"
+                     r"run_module)\s*\(|__dict__|__subclasses__|\bsys\.modules\b|"
+                     r"\bgetattr\s*\((?![^()]*(?:\([^()]*\)[^()]*)*,\s*[\"'][^\"'{}%]*[\"']\s*[,)])"),
+    "js": re.compile(r"\bgetOwnProperty\w+|\bReflect\b|\.prototype\b|\bsetPrototypeOf\b|\beval\s*\(|\bnew\s+Function\b|"
+                     r"\bthis\s*\[|\breflect-metadata\b"),
+    "java": re.compile(r"\bgetDeclared\w+|\bget(?:Method|Field|Constructor)s?\s*\(|\blang\.(?:reflect|invoke)\b|\bserialPersistentFields\b"),
+    "cs": re.compile(r"\bSystem\.Reflection\b|\bGet(?:Method|Field|Member|Propert)\w*\s*[(<]|\bBindingFlags\b|\bInvokeMember\b|"
+                     r"\bdynamic\b"),
+    "php": re.compile(r"\bconstant\s*\(|Reflection|\bget_(?:class|object)_\w+|\b(?:method|property)_exists\b|\bcall_user_func|"
+                      r"\bis_callable\b|\bfromCallable\b|\b__call|->\s*(?:\$|\{)|::\s*(?:\$\w+\s*\(|\{)|\beval\s*\(|\$\$|"
+                      r"\[\s*(?:\$this|(?:self|static)::class|__CLASS__)\s*,"),
+    "go": re.compile(r"\breflect\b|\bplugin\b|go:linkname|\bunsafe\b")}
+REFLECTS["kotlin"] = re.compile(REFLECTS["java"].pattern + r"|\bkotlin\.reflect\b|::class\b|\bdeclared\w+")
+# one of these stands in every text the patterns above match, so that a search finds the files worth reading
+REFLECTING = {
+    "py": ("globals", "locals", "vars", "dir", "eval", "exec", "getmembers", "attrgetter", "methodcaller", "import_module",
+           "__import__", "run_path", "run_module", "__dict__", "__subclasses__", "sys.modules", "getattr"),
+    "js": ("getOwnProperty", "Reflect", ".prototype", "setPrototypeOf", "eval", "Function", "this[", "this ["),
+    "java": ("getDeclared", "getMethod", "getField", "getConstructor", "lang.reflect", "lang.invoke", "serialPersistentFields"),
+    "cs": ("Reflection", "GetMethod", "GetField", "GetMember", "GetPropert", "BindingFlags", "InvokeMember", "dynamic"),
+    "php": ("constant", "Reflection", "get_class_", "get_object_", "_exists", "call_user_func", "is_callable", "fromCallable",
+            "__call", "->$", "->{", "-> $", "::$", "::{", "eval", "$$", "$this", "::class", "__CLASS__"),
+    "go": ("reflect", "plugin", "linkname", "unsafe")}
+REFLECTING["kotlin"] = (*REFLECTING["java"], "kotlin.reflect", "::class", "declared")
 
 
 def _brace_defs(rel, t, out, names, lang):
@@ -936,7 +803,6 @@ def _brace_defs(rel, t, out, names, lang):
         entry = lang == "cs" and bool(re.search(r"\b(MonoBehaviour|ScriptableObject|EditorWindow|NetworkBehaviour)\b", t.m))
     partial = bool(re.search(r"\bpartial\s+(class|struct|record)\b", t.m)) if lang == "cs" else \
         lang == "php" and bool(re.search(r"^\s*trait\s+\w", t.m, re.M))
-    computed = "the file calls methods by a computed name" if _COMPUTED[lang] and _COMPUTED[lang].search(t.m) else ""
     for kind, rx, scope, why in _PATTERNS[lang]:
         for m in rx.finditer(t.m):
             name = m.group(1)
@@ -957,8 +823,8 @@ def _brace_defs(rel, t, out, names, lang):
                     doubt = "another module may use what this package exports"
             elif partial:
                 doubt = "the rest of the class is in other files"
-            elif computed and kind == "method":
-                doubt = computed
+            elif scope == "file" and _class_reaches(t, m.start()):
+                doubt = "its class extends, implements or is annotated, and what it names may reach it"
             elif lang in ("java", "kotlin", "cs", "php") and kind == "class" and \
                     re.search(r"\b(extends|implements)\b|^\s*(\([^)]*\)\s*)?:", t.m[m.end():m.end() + 300].split("{")[0]):
                 doubt = "a framework may find it by its type"
@@ -992,7 +858,7 @@ def _type_imports(t, out, lang):
         x = name.lower() if lang == "php" else name
         if x in used or name in _OPERATORS and lang == "kotlin" or x in said and lang == "php":  # PHP tools read @var
             continue
-        out.imports.append((name, t.line(m.start(1)), m.group(1), x not in said, "a comment names it" if x in said else ""))
+        out.imports.append((name, t.line(m.start(1)), m.group(1), False, "a comment names it" if x in said else _MAY_REGISTER))
 
 
 _LEAVES = {"js": "return|throw|break|continue", "java": "return|throw|break|continue", "cs": "return|throw|break|continue",
@@ -1031,12 +897,12 @@ def _brace_dead(t, out, lang):
             continue
         stop = t.src.pairs[block[-1]]
         out.dead.append((t.line(k), max(t.line(k), t.line(len(m_[:stop].rstrip()) - 1)), f"it comes after `{m.group(1)}`",
-                         True, ""))
+                         m.group(1) in ("return", "throw", "break", "continue"), ""))
     if lang in ("js", "java", "cs", "php", "go", "kotlin"):
         for m in re.finditer(r"\bif\s*\(\s*false\s*\)\s*\{|\bif\s+false\s*\{", m_):
             a = m.end() - 1
             if t.src.pairs.get(a, a) - a > 1:
-                out.dead.append((t.line(m.start()), t.line(t.src.pairs[a]), "its condition is always false", True, ""))
+                out.dead.append((t.line(m.start()), t.line(t.src.pairs[a]), "its condition is always false", False, ""))
 
 
 def _around(t, pos) -> list:
