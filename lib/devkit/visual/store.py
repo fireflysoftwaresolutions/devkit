@@ -67,12 +67,13 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import struct
 import subprocess
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from .. import core, identity, work
 from . import compare as vcompare
@@ -82,6 +83,7 @@ from . import noderun
 HERE = Path(__file__).resolve().parent
 CAPTURE = HERE / "capture.cjs"
 CAPTURE_TIMEOUT = 150  # seconds for one capture: capture.cjs's own bounds, node's start, and the browser's
+ANSWER_WAIT = 30  # seconds verify waits for an app's first byte: as long as capture.cjs waits for a page's load
 MAX_PAGE_HEIGHT = 16384  # CSS px: capture.cjs cuts a taller page's picture and description there (R74)
 SCOPES = ("screen", "component", "journey", "section", "product")
 MODES = ("operate", "read", "persuade", "experience")
@@ -716,6 +718,21 @@ def _record(project, cid, aid, rec, placed, again_of, cwd) -> dict:
             "marks": None, "judgment": [], "passes": {}}
 
 
+def sign_in_file(value, cwd=None) -> tuple:
+    """A storage-state file as a command names it: (its full path, the path a recipe records). A relative path is the
+    current folder's, then the project's root's. A file of the project is recorded by its path from the root, as a
+    replay reads it (_in_project), so its recipe reads the same from every folder and Mac; one outside the project
+    is recorded as given, and a replay refuses it."""
+    given, cwd, root = Path(str(value)).expanduser(), Path(cwd or os.getcwd()), _project_root(cwd)
+    path = next((p for p in (cwd / given, root / given) if p.is_file()), None)
+    if path is None:
+        raise VisualError(f"The storage state {value} is not a file in {core.tilde(cwd)}" +
+                          (f" or in {core.tilde(root)}" if root != cwd.resolve() else "") +
+                          ". Nothing was recorded. Sign in, save the state there, then run this again.")
+    path = path.resolve()
+    return str(path), path.relative_to(root).as_posix() if path.is_relative_to(root) else str(value)
+
+
 def _recipe(viewport, theme, *, dpr, steps, storage_state, data, clock, locale, timezone, forced_colors, contrast,
             vision, css, masks) -> dict:
     recipe = {"viewport": list(viewport), "dpr": dpr or 1, "theme": theme, "locale": locale or "en-US",
@@ -737,7 +754,9 @@ def capture(project: str, source: str, *, audit=None, state=None, node=None, vie
 
     `probe`: for a URL or a PDF, a folder of the caller's (`dev visual check`, capture_checks.py) that the driver
     writes the picture and the description into instead of the local store; no record is written, and the driver's
-    records are returned as it printed them."""
+    records are returned as it printed them.
+
+    `storage_state` is recorded as sign_in_file names it."""
     aid = audit or open_audit(project)
     if not aid:
         raise VisualError(NO_AUDIT)
@@ -783,6 +802,8 @@ def capture(project: str, source: str, *, audit=None, state=None, node=None, vie
               "components": [{"id": c["id"], "selector": c["selector"]} for c in m["components"]],
               "remote": bool(remote), "check": bool(check), "impeccable": _impeccable() if check else None,
               "store": str(store), "cwd": str(cwd), **({"spacing": spacing} if spacing else {})}
+    if storage_state:
+        common["storage_state"], storage_state = sign_in_file(storage_state, cwd)
     opts = dict(dpr=dpr, steps=steps, storage_state=storage_state, data=data, clock=clock, locale=locale,
                 timezone=timezone, forced_colors=forced_colors, contrast=contrast, vision=vision, css=css, masks=masks)
     if src.get("kind") == "document":
@@ -1616,17 +1637,58 @@ def _verification(capture=None, check="none", **fields) -> dict:
     return v
 
 
+# the recapture reached the app, and what the recipe acts on is no longer there (capture.cjs's step and element errors)
+_RECIPE_GONE = re.compile(r"Step \d+, .+, found nothing in \d+ s\b|The element selector .+ matches 0 elements\b", re.S)
+
+
 def _failed(project: str, f: dict, message: str, commit, capture=None) -> dict:
     """A verification that could not run (the recapture or the comparison failed): the error is kept, the status
-    stays."""
+    stays. When the recipe itself can no longer run, the message names the way a reviewer accepts the fix (_accept)."""
     error = re.sub(r"\s*Nothing was (?:recorded|compared)\.?\s*$", "", str(message)).rstrip(" .")
+    gone = bool(_RECIPE_GONE.match(error))
 
     def fn(doc):
-        doc["verification"] = _verification(capture, error=error, commit=commit)
+        doc["verification"] = _verification(capture, error=error, commit=commit, review="recipe gone" if gone else None)
         _history(doc, "verify failed", error)
     doc = _update(project, f["id"], fn)
     on = f" on commit {commit}" if commit else ""
-    return _outcome(doc, "error", f"Could not verify {f['id']}: {error}{on}. Status: {doc['status']}.")
+    then = (" If the fix removed or moved what the recipe acts on, capture the screen as it is now, and a reviewer "
+            f"accepts the fix on that capture: dev visual verify {f['id']} --accept --on VC-… --why \"…\"") \
+        if gone else ""
+    return _outcome(doc, "error", f"Could not verify {f['id']}: {error}{on}. Status: {doc['status']}.{then}")
+
+
+def _answers(url: str, asked: dict, remote: bool) -> None:
+    """VisualError when the app at `url` does not send a first byte in ANSWER_WAIT, asked with one HEAD request (over
+    https, only its port is tried). `asked` keeps the answer of each address for one verify, so an app that is down
+    costs one wait, not one for each finding of the audit. The address comes from a record a sync can bring, so a host
+    that is not this Mac is refused without --remote before anything is sent to it."""
+    parts = urlsplit(url or "")
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return
+    if parts.hostname not in LOCAL_HOSTS and not remote:
+        raise _remote_refusal(parts.hostname)
+    host = parts.netloc.rpartition("@")[2]
+    where = f"{parts.scheme}://{host}"
+    if where not in asked:
+        try:
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+            with socket.create_connection((parts.hostname, port), timeout=ANSWER_WAIT) as s:
+                if parts.scheme == "http":
+                    asks = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+                    path = quote(asks, safe="/%:@!$&()*+,;=~?")
+                    s.sendall(f"HEAD {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode("ascii"))
+                    if not s.recv(1):
+                        raise ConnectionResetError
+            asked[where] = None
+        except (socket.timeout, TimeoutError):
+            asked[where] = f"in {ANSWER_WAIT} s"
+        except ConnectionRefusedError:
+            asked[where] = "(connection refused)"
+        except (OSError, ValueError) as e:
+            asked[where] = f"({getattr(e, 'strerror', None) or type(e).__name__})"
+    if asked[where]:
+        raise VisualError(f"{where} did not answer {asked[where]}. Start the app, then verify again.")
 
 
 def _settle(project: str, f: dict, v: dict, result: str, what: str, note: str = None, before_on=None,
@@ -1740,7 +1802,7 @@ def _judge_screen(project: str, f: dict, before: dict, after: dict, elements: li
     return out
 
 
-def _verify_screen(project: str, f: dict, children: list, remote: bool, cwd) -> list:
+def _verify_screen(project: str, f: dict, children: list, remote: bool, cwd, asked: dict) -> list:
     before = load(project, f["capture"])
     if before.get("kind") == "image" or before.get("recipe") is None:
         raise VisualError(f"{f['id']} is on an external picture ({before['id']}), which has no recipe to capture "
@@ -1751,6 +1813,8 @@ def _verify_screen(project: str, f: dict, children: list, remote: bool, cwd) -> 
     if source.get("origin") == "remote" and not remote:
         raise _remote_refusal(urlsplit(source.get("url") or "").hostname or before["id"])
     try:
+        if before.get("kind") == "web":
+            _answers(source.get("url"), asked, remote)
         after = capture_again(project, before["id"], remote=remote, cwd=cwd, css=False)[0]
     except VisualError as e:
         return [_failed(project, f, str(e), _git(cwd)["commit"])]
@@ -1810,24 +1874,62 @@ def _compare_steps(project: str, earlier, record: dict) -> list:
     return out
 
 
-def _walk_or_crawl(project: str, f: dict, remote: bool):
+def _walk_recipe(project: str, earlier) -> dict:
+    """What the earlier walk of a journey ran with, as the recipe of its first capture records it: {"base", "viewports",
+    "themes", "options"} (`options`: capture's, without an experiment's --css, R37); {} when it captured nothing."""
+    ids = [cid for s in (earlier or {}).get("steps") or () if isinstance(s, dict) for cid in s.get("captures") or ()]
+    caps = []
+    for cid in ids:
+        try:
+            caps.append(load(project, cid))
+        except VisualError:
+            continue
+    caps = [c for c in caps if c.get("recipe") and (c.get("source") or {}).get("url")]
+    if not caps:
+        return {}
+    recipes = [c["recipe"] for c in caps]
+    r, emulation = recipes[0], recipes[0].get("emulation") or {}
+
+    def each(values):
+        return [v for i, v in enumerate(values) if v and v not in values[:i]]
+    return {"base": caps[0]["source"]["url"],
+            "viewports": each([f"{v[0]}x{v[1]}" for v in (x.get("viewport") or DEFAULT_VIEWPORT for x in recipes)]),
+            "themes": each([x.get("theme") for x in recipes]),
+            "options": dict(dpr=r.get("dpr"), storage_state=r.get("storage_state"), data=r.get("data"),
+                            clock=r.get("clock"), locale=r.get("locale"), timezone=r.get("timezone"),
+                            forced_colors=emulation.get("forced_colors"), contrast=emulation.get("contrast"),
+                            vision=emulation.get("vision"), masks=r.get("mask") or ())}
+
+
+def _walk_or_crawl(project: str, f: dict, remote: bool, cwd, asked: dict):
     """New structure evidence before the check: the journey the finding's signal is anchored on, walked again with
     a capture of each step in the audit's matrix, each compared with the capture of its step on the earlier walk;
-    otherwise the map crawled again from its start screen (within the section of a section audit). A map that was
-    only declared, with no address from a crawl, is checked as it is. -> (what was done, for the message; the step
-    comparisons of a walk, else [])"""
+    otherwise the map crawled again from its start screen (within the section of a section audit). A walk runs again
+    with what its captures record (the app's address, the sign-in file, the emulation), a crawl with the options the
+    map keeps of its last one; a sign-in file is read only from inside the project. A map that was only declared,
+    with no address from a crawl, is checked as it is. -> (what was done, for the message; the step comparisons of a
+    walk, else [])"""
     from . import walk
     anchor = (_original(project, f).get("anchor") or {}) if f.get("signal") else {}
     m = vmap.load(project)
     audit = load(project, f["audit"])
     journey = anchor.get("journey") or (str((f.get("anchor") or {}).get("journey") or "").partition("#")[0] or None)
-    if journey and m.get("base"):
+    earlier = next((w for w in walk.load(project, audit["id"]) if journey and w.get("journey") == journey), None)
+    again = _walk_recipe(project, earlier)
+    if journey and (again or m.get("base")):
+        options = again.get("options") or {}
+        base, held = again.get("base") or m["base"], options.get("storage_state")
+        _answers(base, asked, remote)
+        file = _in_project(journey, "storage state", held, _project_root(cwd)) if held else None
+        looks = {k: again[k] for k in ("viewports", "themes") if again.get(k)}
+
         def shoot(source, **step):
-            step.pop("viewports", None)
-            step.pop("themes", None)
-            return capture(project, source, audit=audit["id"], remote=remote, **step)
-        earlier = next((w for w in walk.load(project, audit["id"]) if w.get("journey") == journey), None)
-        record = walk.walk(m, journey, capture=shoot, remote=remote)
+            return capture(project, source, audit=audit["id"], remote=remote, cwd=cwd,
+                           **{**step, **options, "storage_state": file, "viewports": looks.get("viewports"),
+                              "themes": looks.get("themes")})
+        record = walk.walk(m, journey, base_url=base, capture=shoot, storage_state=file, remote=remote,
+                           viewports=[walk._viewport(v) for v in looks.get("viewports") or ()] or None,
+                           themes=looks.get("themes"))
         walk.save(project, audit["id"], record)
         steps = _compare_steps(project, earlier, record)
         compared = len({s["step"] for s in steps if s["diff"]})
@@ -1838,16 +1940,23 @@ def _walk_or_crawl(project: str, f: dict, remote: bool):
     where = (start or {}).get("example") or (start or {}).get("route")
     if not (m.get("base") and where and ":" not in where.split("?")[0]):
         return "the map as declared", []
+    _answers(m["base"], asked, remote)
+    held = m.get("crawl") if isinstance(m.get("crawl"), dict) else {}
+    file = _in_project("The map's crawl", "storage state", held["storage_state"], _project_root(cwd)) \
+        if held.get("storage_state") else None
     vmap.crawl(project, walk._origin(m["base"]) + (where if where.startswith("/") else f"/{where}"),
-               within=audit.get("within"), avoid=crawl_avoid(), remote=remote, by=who(), why=f"verify {f['id']}")
+               within=audit.get("within"), avoid=[*crawl_avoid(), *(held.get("avoid") or ())],
+               exclude=held.get("exclude") or (), steps=held.get("steps") or (), storage_state=file,
+               sign_in=held.get("storage_state"), **{k: held[k] for k in ("depth", "max_pages") if held.get(k)},
+               remote=remote, by=who(), why=f"verify {f['id']}")
     return "crawled again", []
 
 
-def _verify_structure(project: str, f: dict, children: list, remote: bool) -> list:
+def _verify_structure(project: str, f: dict, children: list, remote: bool, cwd, asked: dict) -> list:
     aid = f.get("audit")
     before = {s.get("n") for s in load(project, aid).get("signals") or () if isinstance(s, dict)}
     try:
-        done, steps = _walk_or_crawl(project, f, remote)
+        done, steps = _walk_or_crawl(project, f, remote, cwd, asked)
     except (VisualError, vmap.MapError) as e:
         return [_failed(project, f, str(e), None)]
     found, m = structure_signals(project, aid)
@@ -1862,15 +1971,15 @@ def _verify_structure(project: str, f: dict, children: list, remote: bool) -> li
     return out
 
 
-def _verify_one(project: str, f: dict, remote: bool, cwd) -> list:
+def _verify_one(project: str, f: dict, remote: bool, cwd, asked: dict) -> list:
     status = f.get("status")
     if status not in VERIFIES:
         raise VisualError(f"{f['id']} is {status}: a closed finding is not verified. Reopen it first: dev visual "
                           f"finding set {f['id']} --status open --why \"…\"")
     children = [g for g in findings(project) if g.get("root") == f["id"] and g.get("status") in VERIFIES]
     if f.get("capture"):
-        return _verify_screen(project, f, children, remote, cwd)
-    return _verify_structure(project, f, children, remote)
+        return _verify_screen(project, f, children, remote, cwd, asked)
+    return _verify_structure(project, f, children, remote, cwd, asked)
 
 
 def _on_picture(project: str, f: dict) -> bool:
@@ -1889,14 +1998,60 @@ def _waits_for_review(f: dict) -> bool:
     return v.get("review") == "old position" and not v.get("error") and not v.get("accepted_by")
 
 
-def _accept(project: str, f: dict, why) -> dict:
+def _accept_on(project: str, f: dict, cid: str) -> dict:
+    """The verification of a fix a reviewer accepts on another capture (`--accept --on VC-…`), for a finding whose own
+    recipe can no longer run because the fix removed or moved what it acts on. Refused until verify has tried the
+    recipe and met just that; for a capture taken before the fix or of an experiment; and, for a check's finding, for
+    a capture the check did not run on, or where it still fires on the element."""
+    fid = f["id"]
+    if (f.get("verification") or {}).get("review") != "recipe gone":
+        raise VisualError(f"{fid}'s recipe can still run, as far as devkit knows, so its fix is not accepted on "
+                          f"another capture. Try the recipe first: dev visual verify {fid}")
+    if not str(cid).startswith("VC-"):
+        raise VisualError(f"--on takes a capture (VC-…), not {cid}.")
+    c = load(project, cid)
+    fixed = next((h.get("at") for h in reversed(f.get("history") or ()) if h.get("change") == "fixed"), None)
+    if c.get("kind") == "image" or c.get("recipe") is None or c.get("experiment"):
+        what = "experiment" if c.get("experiment") else "external picture"
+        raise VisualError(f"{cid} is an {what}, which shows no fix. Capture the screen as it is now: dev visual "
+                          "capture <url>")
+    if not fixed or str(c.get("taken") or "") < str(fixed):
+        raise VisualError(f"{cid} was taken before the fix ({c.get('taken')}; fixed {fixed}). Capture the screen as it "
+                          "is now: dev visual capture <url>")
+    desc = description(project, c)
+    if desc is None:
+        raise VisualError(f"{not_here(c, 'description')}, so devkit cannot look for the finding's element on it. "
+                          "Capture the screen here: dev visual capture <url>")
+    try:
+        before = description(project, load(project, f["capture"]))
+    except VisualError:
+        before = None
+    at = _found_again(desc.get("elements") or [], f.get("anchor") or {}, before)
+    found = at if at["found_by"] != "region" else None
+    check = (f.get("source") or "").partition("check:")[2]
+    if check:
+        ran = c.get("checks") or {}
+        if _family(check) not in (ran.get("ran") or ()):
+            raise VisualError(f"The {check} check did not run on {cid}, so it shows no fix. Capture the screen again "
+                              "with its checks: dev visual capture <url>")
+        if found and _fires(ran.get("signals") or [], check, _original(project, f), found):
+            raise VisualError(f"{check} still fires on {cid}, on the element of {fid}. Fix it, then capture the screen "
+                              "again.")
+    return _verification(cid, anchor=found, review="another recipe", compared=False,
+                         commit=(c.get("env") or {}).get("commit"))
+
+
+def _accept(project: str, f: dict, why, on=None) -> dict:
     """`verify --accept --why`: a reviewer accepts the fix of a judgment finding on the before and after already
     recorded, of a finding on an external picture after looking at the screen, or of a check finding whose anchor
-    was found by its old position only."""
+    was found by its old position only. `on`: a capture of another recipe, for a finding whose own can no longer run
+    (_accept_on)."""
     reason = _clean([_text(why, "--why")])[0]
     fid = f["id"]
+    if on is not None and f.get("status") == "fixed":
+        f = {**f, "verification": _accept_on(project, f, on)}
     picture = _on_picture(project, f)
-    if f.get("source") != "judgment" and not picture and not _waits_for_review(f):
+    if f.get("source") != "judgment" and not picture and not _waits_for_review(f) and on is None:
         raise VisualError(f"{fid} came from {f.get('source')}: that check decides it, so it takes no --accept. Run "
                           f"dev visual verify {fid}")
     v = f.get("verification") or {}
@@ -1909,18 +2064,21 @@ def _accept(project: str, f: dict, why) -> dict:
     who_ = who()
 
     def fn(doc):
-        doc["verification"] = {**(doc.get("verification") or _verification()), "accepted_by": who_}
+        held = f["verification"] if on is not None else doc.get("verification")
+        doc["verification"] = {**(held or _verification()), "accepted_by": who_}
         doc["status"] = "verified"
-        _history(doc, "verified", reason, accepted=True)
+        _history(doc, "verified", reason, accepted=True, capture=on)
     doc = _update(project, fid, fn)
-    return _outcome(doc, "accepted", f"{fid}  verified · accepted by {who_}: {reason}")
+    return _outcome(doc, "accepted", f"{fid}  verified · accepted by {who_}{f' on {on}' if on else ''}: {reason}")
 
 
-def verify(project: str, rid: str, *, accept=False, why=None, remote=False, cwd=None) -> list:
+def verify(project: str, rid: str, *, accept=False, why=None, on=None, remote=False, cwd=None) -> list:
     """`dev visual verify`: a finding (VF-…) with the findings it is the root of, or every fixed or verified finding
     of an audit (VA-…), checked on new evidence. -> one outcome per finding: {finding, status, result (pass, fail,
     none, error, accepted, skipped), message, verification}"""
-    rid = str(rid or "")
+    rid, asked = str(rid or ""), {}
+    if on is not None and not accept:
+        raise VisualError("--on names the capture a reviewer accepts the fix on: it goes with --accept --why \"…\".")
     if rid.startswith("VA-"):
         if accept:
             raise VisualError("--accept takes one finding (VF-…), not an audit.")
@@ -1931,14 +2089,14 @@ def verify(project: str, rid: str, *, accept=False, why=None, remote=False, cwd=
         for f in todo:
             if f.get("root") not in ids:  # a finding whose root is here is checked with its root
                 try:
-                    out += _verify_one(project, f, remote, cwd)
+                    out += _verify_one(project, f, remote, cwd, asked)
                 except VisualError as e:  # one finding that cannot be verified here stops none of the others
                     out.append(_outcome(f, "error", str(e)))
         return out
     if not rid.startswith("VF-"):
         raise VisualError(f"dev visual verify takes a finding (VF-…) or an audit (VA-…), not {rid}.")
     f = load(project, rid)
-    return [_accept(project, f, why)] if accept else _verify_one(project, f, remote, cwd)
+    return [_accept(project, f, why, on)] if accept else _verify_one(project, f, remote, cwd, asked)
 
 
 # --------------------------------------------------------------------------- share (R12)

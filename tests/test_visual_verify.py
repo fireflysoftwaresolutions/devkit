@@ -229,7 +229,7 @@ class CheckFindingTest(VerifyCase):
         v = doc["verification"]
         self.assertIsNone(v["capture"])
         self.assertEqual(v["check"], "none")
-        self.assertRegex(v["error"], r"did not load")
+        self.assertRegex(v["error"], r"^http://127\.0\.0\.1:\d+ did not answer \(connection refused\)\. Start the app")
         self.assertNotRegex(v["error"], r"Nothing was recorded")
         self.assertEqual(doc["history"][-1]["change"], "verify failed")
         self.assertEqual(len(list((self.records / "captures").glob("*.json"))), 1)
@@ -690,6 +690,7 @@ class OldPositionElsewhereCase(base.StoreCase):
             store.save(project, after)
             return [after]
         self.patched(store, "capture_again", new=again)
+        self.patched(store, "_answers", new=lambda url, asked, remote: None)  # no app runs at the record's address
 
 
 class OldPositionElsewhereTest(OldPositionElsewhereCase):

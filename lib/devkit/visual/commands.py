@@ -254,9 +254,11 @@ def cmd_product(a):
 
 
 def _crawl(a, pid, url, within, why) -> int:
+    file, held = store.sign_in_file(a.storage_state) if a.storage_state else (None, None)
     out = vmap.crawl(pid, url, within=within, depth=a.depth, max_pages=a.max_pages,
                      avoid=[*store.crawl_avoid(), *(a.avoid or ())], exclude=a.exclude or (),
-                     storage_state=a.storage_state, steps=a.do or (), remote=a.remote, by=store.who(), why=why)
+                     storage_state=file, sign_in=held, steps=a.do or (), remote=a.remote, by=store.who(),
+                     why=why)
     # the crawl's terminal copy: its first line is the map's head (✓ map v4 · 23 screens …), the others go under it
     for i, line in enumerate((out.get("summary") or {}).get("lines") or ()):
         print(line if i == 0 else ui.dim(f"  {line}"))
@@ -517,7 +519,7 @@ def _share(value) -> str:
 def cmd_verify(a):
     """dev visual verify: the recipe again after a fix, compared with the capture before (R34, R35)."""
     pid = _project(a)
-    outcomes = store.verify(pid, a.record, accept=a.accept, why=a.why, remote=a.remote)
+    outcomes = store.verify(pid, a.record, accept=a.accept, why=a.why, on=a.on, remote=a.remote)
     if not outcomes:
         print(f"No finding of {a.record} is fixed or verified, so there is nothing to verify. Mark a fix with dev "
               "visual finding set VF-… --status fixed --why \"…\".")
@@ -1115,6 +1117,8 @@ def register(add):
     p = cmd(sub, "verify", cmd_verify, "The recipe again after a fix, compared with the capture before")
     p.add_argument("record", help="VF-… or VA-… (every fixed or verified finding of the audit)")
     p.add_argument("--accept", action="store_true", help="accept a judgment finding's fix (with --why)")
+    p.add_argument("--on", metavar="VC", help="with --accept: a capture taken after the fix, for a finding whose own "
+                                              "recipe can no longer run")
     p.add_argument("--why", help="why the fix is accepted")
     p.add_argument("--remote", action="store_true", help="capture again a recipe whose host is not this Mac")
     p = cmd(sub, "compare", cmd_compare, "Two captures of one recipe compared: changed pixels, changed regions, and "

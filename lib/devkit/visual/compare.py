@@ -46,6 +46,7 @@ import gzip
 import hashlib
 import json
 import os
+import posixpath
 import re
 import secrets
 import shutil
@@ -466,13 +467,23 @@ def element_lines(elements: dict) -> list:
 RECIPE_EXCEPT = ("css",)  # an experiment capture (R37) is its recipe with CSS added
 
 
+def _same(key: str, a, b) -> bool:
+    """Whether two recipes have the same value. A sign-in file is one file by its path in the project: earlier records
+    hold it as it was typed, or in full, so a path that ends in the other one names the same file."""
+    if key == "storage_state" and a and b:
+        one, other = sorted((posixpath.normpath(str(v)) for v in (a, b)), key=len)
+        return other == one or other.endswith("/" + one)
+    return a == b
+
+
 def recipe_difference(a: dict, b: dict) -> list:
     """The fields that keep two capture records from being captures of one recipe ([] when they are)."""
     fields = []
     if a.get("kind") != b.get("kind"):
         fields.append("kind")
     ra, rb = a.get("recipe") or {}, b.get("recipe") or {}
-    fields += [k for k in dict.fromkeys([*ra, *rb]) if k not in RECIPE_EXCEPT and ra.get(k) != rb.get(k)]
+    fields += [k for k in dict.fromkeys([*ra, *rb]) if k not in RECIPE_EXCEPT and
+               not _same(k, ra.get(k), rb.get(k))]
     if (a.get("image") or {}).get("scale") != (b.get("image") or {}).get("scale") and "dpr" not in fields:
         fields.append("scale")
     return fields
