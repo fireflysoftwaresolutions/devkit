@@ -115,7 +115,7 @@ never move or rename repositories yourself (`dev adopt` does that, with the user
 
 ## 3. How to work
 
-- **Size the work first, and say it in one line;** the developer can change it (the `crew` skill, section 3).
+- **Size the work first, and say it in one line;** the developer can change it (`crew` skill, section 3).
   - **Fix** (one cause, one place, no contract changes): a failing test, the fix, the check; a typo in a text
     needs no test. No plan, no document, no member.
   - **Feature** (new behavior in an existing design): a short spec with criteria, tests first, build, review.
@@ -124,7 +124,7 @@ never move or rename repositories yourself (`dev adopt` does that, with the user
     before that gate without `--why`.
 
   Money, permissions, personal data, legal acts, deletion, or a public contract raise it one step (`--risk`). It grows
-  when the work does (`dev flow size`), never because the process likes documents.
+  when the work does (`dev flow size`), never for the sake of documents.
 - **Bugs: reproduce first,** with a failing test, before fixing. Find the root cause; do not paper over symptoms.
 - **Small, verified steps.** After each meaningful change run the narrowest relevant check (one test file, the type
   checker for the touched package), and the full suite once before you say the work is done.
