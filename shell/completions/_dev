@@ -3744,7 +3744,8 @@ _dev__update() {
 _dev__docker() {
   _arguments -s -S : \
     '(- *)'{-h,--help}'[show this help message and exit]' \
-    ':action:(up down status trim prune autostart-on autostart-off)'
+    '--delete[volumes: delete the leftover anonymous ones after you typed the…]' \
+    ':action:(up down status trim volumes prune autostart-on autostart-off)'
 }
 
 _dev__version() {

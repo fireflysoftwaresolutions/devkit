@@ -123,7 +123,7 @@ COMMANDS = [
         ("install [--only step]", "Pin the checkout read-only for the hooks, then apply the configuration"),
         ("update [--check]", "Move devkit to the newest release (or pull its branch), pin it and re-apply it; "
                              "--check only tells what is new"),
-        ("docker up|down|status|trim|prune", "Run Docker on a Colima VM; trim returns its free space to macOS"),
+        ("docker up|down|status|trim|volumes|prune", "Run Docker on a Colima VM; trim returns its free space to macOS"),
         ("version", "Show the devkit version"),
     ]),
 ]
@@ -2388,6 +2388,9 @@ def cmd_update(a):
 
 def cmd_docker(a):
     d = CFG["docker"]
+    if getattr(a, "delete", False) and a.action != "volumes":
+        ui.err("--delete goes with dev docker volumes")
+        return 2
     if a.action == "up":
         if core.sh(["colima", "status"], timeout=20)[0] == 0:
             print(f"{ui.OK} Colima is already running")
@@ -2416,6 +2419,9 @@ def cmd_docker(a):
     if a.action == "trim":
         from . import disk
         return disk.cmd_trim(a)
+    if a.action == "volumes":
+        from . import disk
+        return disk.cmd_volumes(a)
     if a.action == "prune":
         run(["docker", "system", "prune", "-f"])
         return run(["docker", "builder", "prune", "-f"])
@@ -5816,8 +5822,11 @@ def build_parser(only: str = None):
     p.add_argument("--yes", "-y", action="store_true",
                    help="go on without asking when Claude Code or Codex sessions that use devkit run (they are "
                         "listed; restart each to load the new hooks)")
-    add("docker", cmd_docker, "Docker on Colima").add_argument(
-        "action", choices=["up", "down", "status", "trim", "prune", "autostart-on", "autostart-off"])
+    p = add("docker", cmd_docker, "Docker on Colima")
+    p.add_argument("action", choices=["up", "down", "status", "trim", "volumes", "prune", "autostart-on",
+                                      "autostart-off"])
+    p.add_argument("--delete", action="store_true",
+                   help="volumes: delete the leftover anonymous ones after you typed the confirmation (you only)")
     add("version", cmd_version, "Show version")
     p = add("completion", cmd_completion, "Tab completion for dev, generated from its own parser: zsh or bash")
     p.add_argument("shell", choices=["zsh", "bash"], help="the shell to print the completion script for")

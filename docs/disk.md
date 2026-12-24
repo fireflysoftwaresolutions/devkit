@@ -59,7 +59,7 @@ Every plan item has one of three safety words, and they always mean the same thi
 | A checkout a program is working in, or with changes or commits to push | `check first` | Commit, push, or close the program, then run `dev free` again |
 | Claude Code chats, Codex chats, and Codex app data | `keep` | Used to resume sessions |
 | Claude Code temp files and devkit scratch files | Listed, not in the plan | macOS empties temp files at restart; scratch files belong to running sessions |
-| Docker volumes | Never in the plan | They hold your containers' data |
+| Docker volumes | Never in the plan | They hold your containers' data. You can delete the leftover anonymous ones with `dev docker volumes --delete` |
 | Codex worktrees | Never removed | The Codex app manages them |
 
 ## Colima's disk
@@ -97,7 +97,8 @@ items the plan shows.
 Docker's numbers, and the plan items for unused images and the build cache, come from the running profile the
 `docker` command talks to: the only one running, else the one `DOCKER_HOST` names (devkit sets it to the `default`
 profile's socket, see [Docker](docker.md#sdks-and-testcontainers)), else the one of Docker's current context. Those
-items run `docker image prune -a -f` or `docker builder prune -a -f`, and then the trim. devkit never prunes volumes.
+items run `docker image prune -a -f` or `docker builder prune -a -f`, and then the trim. `dev free` never
+deletes a volume (see [Docker](docker.md#when-dockers-disk-fills-up)).
 
 ## Free space
 

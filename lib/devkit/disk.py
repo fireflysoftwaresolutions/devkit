@@ -286,33 +286,96 @@ def docker_space_warning(name: str) -> str:
             "build cache")
 
 
+_ANONYMOUS = re.compile(r"[0-9a-f]{64}")  # the name Docker gives a volume nobody named
+
+
 def leftover_volumes() -> list:
     """The anonymous volumes no container uses: what a container that was removed without its volumes leaves, such as
-    a crashed test run's -> [(name, KB)], the largest first. Docker does not record which project made one."""
+    a crashed test run's -> [(name, KB)], the largest first. Docker does not record which project made one, nor what
+    is in it. A volume with a name of its own is never one of them, whatever its labels say."""
     rc, out, _ = core.sh(["docker", "system", "df", "-v", "--format", "{{json .Volumes}}"], timeout=60)
     try:
         rows = json.loads(out) if rc == 0 else []
     except ValueError:
         rows = []
     found = [(str(v.get("Name")), docker_kb(v.get("Size"))) for v in rows if isinstance(v, dict) and
-             str(v.get("Links")) == "0" and "com.docker.volume.anonymous" in str(v.get("Labels") or "")] \
+             str(v.get("Links")) == "0" and "com.docker.volume.anonymous" in str(v.get("Labels") or "") and
+             _ANONYMOUS.fullmatch(str(v.get("Name")))] \
         if isinstance(rows, list) else []
     return sorted(found, key=lambda x: -x[1])
 
 
 def docker_status_notes() -> list:
-    """What `dev docker status` adds: each running profile that is short of space, then the leftover volumes, which
-    devkit never deletes."""
+    """What `dev docker status` adds: each running profile that is short of space, then the leftover volumes, which it
+    only lists."""
     notes = [f"  {ui.WARN} {w}" for w in map(docker_space_warning, running_profiles()) if w]
     left = leftover_volumes()
     if left:
         notes.append(f"  {len(left)} anonymous volume{'s' if len(left) != 1 else ''} no container uses, "
-                     f"{ui.size_text(sum(kb for _, kb in left))}: often what a stopped test run left. devkit deletes no "
-                     "volume, and Docker does not say whose each one is. Look, then remove by name:")
-        notes += [f"    docker volume rm {name}  {ui.dim(ui.size_text(kb))}" for name, kb in left[:10]]
+                     f"{ui.size_text(sum(kb for _, kb in left))}: often what a stopped test run left. Docker does not "
+                     "say whose each one is. `dev docker volumes` lists them all; to delete them, run "
+                     "`dev docker volumes --delete` in your terminal:")
+        notes += [f"    {name}  {ui.dim(ui.size_text(kb))}" for name, kb in left[:10]]
         if len(left) > 10:
-            notes.append(f"    and {len(left) - 10} more: docker volume ls -f dangling=true")
+            notes.append(f"    and {len(left) - 10} more")
     return notes
+
+
+def _made(names: list) -> dict:
+    """{name: when Docker made the volume, "2026-11-07 09:12"} for the names Docker answers for."""
+    _, out, _ = core.sh(["docker", "volume", "inspect", *names], timeout=60)
+    try:
+        rows = json.loads(out or "[]")
+    except ValueError:
+        rows = []
+    return {str(v.get("Name")): str(v.get("CreatedAt") or "")[:16].replace("T", " ")
+            for v in (rows if isinstance(rows, list) else []) if isinstance(v, dict)}
+
+
+def cmd_volumes(a) -> int:
+    """`dev docker volumes [--delete]`: the anonymous volumes no container uses (leftover_volumes), and with --delete,
+    after the list, their deletion. Only the developer deletes them, in their own terminal, by typing what the
+    question names: they can hold another project's data, and nothing brings one back. Each goes by its name, without
+    force, so Docker itself keeps one that a container took meanwhile."""
+    if a.delete and not (core.set_by_developer() and sys.stdin.isatty()):
+        ui.err("deleting Docker volumes is for the developer alone, in their own terminal: nothing was deleted. Give "
+               "the developer this command: dev docker volumes --delete")
+        return 2
+    if core.sh(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=15)[0] != 0:
+        ui.err("Docker is not running. Start it first: dev docker up")
+        return 1
+    left = leftover_volumes()
+    if not left:
+        print(f"{ui.OK} no anonymous volume without a container")
+        return 0
+    n, made = len(left), _made([name for name, _ in left])
+    what = _plural(n, "anonymous volume")
+    print(f"{what} no container uses, {ui.size_text(sum(kb for _, kb in left))}. Often what a stopped test run left; "
+          "Docker does not say which project made one.")
+    for name, kb in left:
+        print(f"  {name}  {ui.size_text(kb)}" + (f" · made {made[name]}" if made.get(name) else ""))
+    if not a.delete:
+        print("To delete them, the developer runs, in their own terminal: dev docker volumes --delete")
+        return 0
+    try:
+        typed = input(f"Their data is gone for good. Type `delete {n}` to delete {'it' if n == 1 else 'them'}: ")
+    except EOFError:
+        typed = ""
+        print()
+    if typed.strip() != f"delete {n}":
+        print(f"{ui.WARN} nothing deleted")
+        return 1
+    from . import audit
+    gone = 0
+    for name, kb in left:
+        rc, out, err = core.sh(["docker", "volume", "rm", name], timeout=60)
+        gone += rc == 0
+        audit.record("docker.volume-delete", name, ui.size_text(kb) if rc == 0 else f"kept: {(err or out)[-200:]}",
+                     "ok" if rc == 0 else "failed")
+        if rc != 0:
+            print(f"  {ui.WARN} {name[:12]} stays: {(err or out)[-200:]}")
+    print(f"{ui.OK if gone == n else ui.WARN} {gone} of {n} deleted; `dev docker trim` returns the space to macOS")
+    return 0 if gone == n else 1
 
 
 def docker_profile(running: list):

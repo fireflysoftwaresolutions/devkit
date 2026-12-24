@@ -522,7 +522,7 @@ _dev_spec() {
     'setup') o='-h --help --remove -y --yes --skip-packages --resume --preview' p='c:prompt,commit-template,shell' ;;
     'prompt') o='-h --help' p='c:refresh' ;;
     'update') o='-h --help --check --quiet --record --yes -y' ;;
-    'docker') o='-h --help' p='c:up,down,status,trim,prune,autostart-on,autostart-off' ;;
+    'docker') o='-h --help --delete' p='c:up,down,status,trim,volumes,prune,autostart-on,autostart-off' ;;
     'version') o='-h --help' ;;
     'completion') o='-h --help' p='c:zsh,bash' ;;
   esac
