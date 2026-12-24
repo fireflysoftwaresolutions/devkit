@@ -119,8 +119,8 @@ def _accepted_file(top) -> Path:
 
 
 def key(rel: str, line_text: str, said: str, where: str = "", nth: int = 0) -> str:
-    """A fault's name that survives edits elsewhere in the file: the file, the function it is in (`where`, Python only),
-    the line as written, the change, and which of the same faults there it is (`nth`), so accepting one accepts no
+    """A fault's name that survives edits elsewhere in the file: the file, the function it is in (`where`: in Python its
+    name, in another language the nearest line above that opens one), the line as written, the change, and which of the same faults there it is (`nth`), so accepting one accepts no
     twin of it."""
     return hashlib.sha256(f"{rel}\0{where}\0{line_text.strip()}\0{said}\0{nth}".encode()).hexdigest()[:8]
 
@@ -140,13 +140,36 @@ def _functions(text: str) -> list:
     return out
 
 
+# a line of another language that opens a function or a method: its keyword (JavaScript, Go, Kotlin, PHP, Rust), an arrow
+# function given a name, or a name, its parameters and an open brace (Java, C#, a class's method in JavaScript). A long
+# parameter list may go on below, after a modifier or a type
+_OPENS = re.compile(r"\s*(?:[\w@]+\s+)*(?:function|func|fun|fn)\b\s*[*\w$<(]|"
+                    r"\s*(?:(?:export|default|const|let|var|public|private|protected|static|readonly)\s+)*[\w$#]+\s*"
+                    r"(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*(?::[^=]+)?=>|"
+                    r"\s*(?:[\w$<>\[\],.?@]+\s+)*[\w$#]+\s*(?:<[^>]*>)?\([^;]*\)[^;=()]*\{\s*(?:\}\s*)?$|"
+                    r"\s*(?:(?:public|private|protected|internal|static|final|async|override|abstract)\s+)+[^;=(]*\([^;)]*$")
+_NO_NAME = re.compile(r"\s*(?:\}\s*)?(?:if|else|for|foreach|while|switch|catch|with|do|try|synchronized|using|lock|match|"
+                      r"return|new|throw|await|yield|case|when|unless|elseif)\b")
+
+
+def _opened(lines: list) -> list:
+    """For each source line of another language than Python, the nearest line at or above it that opens a function."""
+    out, at = [], ""
+    for ln in lines:
+        if _OPENS.match(ln) and not _NO_NAME.match(ln) and not _COMMENT.match(ln):
+            at = " ".join(ln.split())
+        out.append(at)
+    return out
+
+
 def faults_of(rel: str, text: str) -> list:
     """[(key, function, line, what changes, the source line, the text with that fault)] of a file."""
     python = rel.endswith(".py")
     spans, seen, out = _functions(text) if python else [], Counter(), []
     lines = text.split("\n")
+    opened = [] if python else _opened(lines)
     for line, said, new in python_faults(text) if python else text_faults(text):
-        where = next((n for a, b, n in reversed(spans) if a <= line <= b), "")
+        where = next((n for a, b, n in reversed(spans) if a <= line <= b), "") if python else opened[line - 1]
         src = lines[line - 1]
         same = (where, src.strip(), said)
         out.append((key(rel, src, said, where, seen[same]), where, line, said, src, new))
@@ -208,7 +231,10 @@ def command(a, top, runners) -> int:
     dest = tempfile.mkdtemp(prefix=f"{testx.PROVE_COPY}{os.getpid()}-", dir=str(_parent()))
     env, survivors, broken, caught, accepted, left = {"PYTHONDONTWRITEBYTECODE": "1"}, [], 0, 0, 0, 0
     try:
-        testx._copy_worktree(top, dest)  # with an environment of its own, so an editable install runs the copy
+        # with an environment of its own, whose Python runs the tests: an editable install then runs the copy
+        venvs = [x for x in testx._copy_worktree(top, dest) if not os.path.islink(x)]
+        env.update(testx._venv_settings(top, dest, venvs))
+        by = {k: (testx._in_copy(top, dest, venvs, r), fs) for k, (r, fs) in by.items()}
         testx._carry_git(top, dest)
 
         def run_all():

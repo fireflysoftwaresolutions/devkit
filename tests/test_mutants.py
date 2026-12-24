@@ -4,7 +4,9 @@
 import re
 import sys
 import unittest
+import venv
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -86,6 +88,54 @@ class MutantTests(LockersRepo):
         before, after = ids(one), ids(twin)
         self.assertEqual(before[("late", "> to >=")], after[("late", "> to >=")])
         self.assertNotEqual(after[("early", "> to >=")], after[("late", "> to >=")])
+
+    # outside Python a fault belongs to the nearest line above it that opens a function: a twin added above, in a
+    # function or a method of its own, takes no accepted id away
+    def test_an_accepted_fault_stays_with_its_function_in_another_language(self):
+        for name, one, twin in (
+                ("fees.ts", "export function late(days) {\n  return days > 3;\n}\n",
+                 "export const early = async (days: number): boolean => {\n  return days > 3;\n};\n"),
+                ("Fees.java", "  public boolean late(int days) {\n    if (days < 0) {\n      log(days);\n    }\n"
+                              "    return days > 3;\n  }\n", "  boolean early(int days) throws E {\n    return days > 3;\n  }\n"),
+                ("fees.go", "func (f Fees) Late(days int) bool {\n\treturn days > 3\n}\n",
+                 "func Early(days int) bool {\n\treturn days > 3\n}\n"),
+                ("fees.js", "class Fees {\n  late(days) {\n    return days > 3;\n  }\n}\n",
+                 "class Other {\n  early(days) {\n    return days > 3;\n  }\n}\n"),
+                ("Fees.kt", "fun late(days: Int): Boolean {\n  return days > 3\n}\n",
+                 "private fun early(days: Int): Boolean {\n  return days > 3\n}\n")):
+            with self.subTest(name):
+                before = [k for k, _, said in mutants.named(name, one) if said == "> to >="]
+                after = [k for k, _, said in mutants.named(name, twin + one) if said == "> to >="]
+                self.assertEqual((1, 2), (len(before), len(after)))
+                self.assertEqual(before[0], after[1])
+                self.assertNotEqual(after[0], after[1])
+
+    def test_a_condition_or_a_call_opens_no_function(self):
+        code = "int late(int days) {\n  if (days > 3) {\n    each(days, () => {\n      x = days > 4;\n    });\n  }\n}\n"
+        self.assertEqual({"int late(int days) {"}, {where for _, where, _ in mutants.named("Fees.java", code)})
+
+    def test_a_fault_that_never_ends_is_caught(self):
+        code = "def late(days):\n    while days > 3:\n        days = days - 1\n    return days\n"
+        tests = WEAK.replace("late(10), 5", "late(10), 3").replace("late(1), 0", "late(1), 1")
+        with mock.patch.object(mutants, "TIMEOUT", 4):
+            rc, out, err = self.plant(tests, "--lines", "3", code=code)
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("did not compile", out)
+
+    # an editable install names the checkout's sources: the faults are in the copy, whose own Python must run the tests
+    def test_a_project_installed_in_editable_mode_runs_the_copy_s_faults(self):
+        (self.top / ".gitignore").write_text(".venv/\n__pycache__/\n")
+        (self.top / "src").mkdir()
+        (self.top / "lockers").rename(self.top / "src" / "lockers")
+        venv.create(self.top / ".venv", with_pip=False, symlinks=True)
+        site = next((self.top / ".venv" / "lib").glob("python*/site-packages"))
+        (site / "_editable_impl_lockers.pth").write_text(f"{self.top / 'src'}\n")
+        (self.top / "src" / "lockers" / "fees.py").write_text(FEES)
+        (self.top / "tests" / "test_fees.py").write_text(EDGES)
+        from test_flow_decisions import dev
+        rc, out, err = dev("test", "mutants", "src/lockers/fees.py", "--tests", "tests/test_fees.py")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("0 survived", out)
 
     def test_a_form_feed_in_another_language_keeps_the_line_numbers(self):
         self.assertEqual([n for n, s, _ in mutants.text_faults("a = 1;\n\x0c\nb = a < 3;\n") if s == "< to <="], [3])

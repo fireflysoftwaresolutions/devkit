@@ -2425,6 +2425,8 @@ _dev__test__prove() {
     '(- *)'{-h,--help}'[show this help message and exit]' \
     '--since=[the base without your change]:branch: _dev_live branches -' \
     '--runs=[green runs required with the change]:n: ' \
+    '*--only=[undo only these changed files]:file: ' \
+    '--timeout=[minutes each run may take before it is stopped, with every process it…]:min: ' \
     '--isolated-imports[unittest only]' \
     '--runner=[runner]:name: ' \
     '--json[json]' \

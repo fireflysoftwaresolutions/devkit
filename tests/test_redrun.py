@@ -103,6 +103,16 @@ class RedRunTests(LockersRepo):
             (self.top / "run.log").write_text(text)
             self.assertEqual(redrun._not_compiled({"rc": 1, "log": str(self.top / "run.log")}), "", text)
 
+    def test_a_name_the_test_framework_gives_is_a_mistake_of_the_test_in_a_case_s_message_too(self):
+        def red(message, failure="TypeError"):
+            return redrun.judge(self.top, {"status": "failed", "message": message, "failure": failure})[0]
+        for message in ("TypeError: vi.mocked is not a function", "TypeError: expect(...).toCostTwo is not a function",
+                        "error TS2304: Cannot find name 'describe'.", "undefined: assertFee", "TypeError: jest is not a function"):
+            self.assertFalse(red(message), message)
+        for message in ("TypeError: fees.refund is not a function", "TypeError: refund(...).total is not a function",
+                        "error TS2304: Cannot find name 'refund'.", "undefined: Refund"):
+            self.assertTrue(red(message), message)
+
     def test_an_import_that_fails_says_that_no_assertion_ran(self):
         _, out, _ = self.red("from lockers import refunds", "self.assertTrue(True)")
         self.assertIn("no assertion ran yet", out)

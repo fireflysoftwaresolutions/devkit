@@ -71,7 +71,9 @@ tests get the same audit when it stops (the crew gates).
 counts a changed test helper or fixture as part of the change, so a fix that lives only in a helper is proven too.
 Only a failure inside a test's body is proof: a failing fixture or `setUp`, a skip, or an import error is "cannot be
 proven." A test of a module the branch adds stops at its import, so prove a later change to that module against the
-commit before it (`dev test prove --since <ref>`, or `--since HEAD` for uncommitted changes).
+commit before it (`dev test prove --since <ref>`, or `--since HEAD` for uncommitted changes). `--only <file>…` undoes
+only the files you name and keeps the rest of the branch. A run that hangs is stopped (`--timeout <minutes>`, 10 by
+default) and the test that was running is named.
 An exported copy (`git archive`) has no `.git`: a test that runs git on the repository root
 fails there. Build test repositories from files: copy what the test needs into a temporary folder, `git init`, and
 commit.
