@@ -86,6 +86,16 @@ class LoadingTests(unittest.TestCase):
             self.assertIn(words, detail)
         self.assertEqual((self.root / "calls").read_text().split().count("bootstrap"), jobs.LOAD_TRIES)
 
+    # launchd never lets the old job go: it still runs, as it was before, and "it does not run" would be false
+    def test_a_job_that_never_leaves_is_said_to_run_as_before(self):
+        self.launchctl(leaving=10 ** 6)
+        state, name, detail = self.install_again()
+        self.assertEqual((state, name), ("failed", "tidy"))
+        self.assertNotIn("not loaded", detail)
+        self.assertNotIn("does not run", detail)
+        self.assertIn("still loaded as it was before", detail)
+        self.assertIn("dev jobs install", detail)
+
 
 if __name__ == "__main__":
     unittest.main()

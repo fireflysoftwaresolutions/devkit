@@ -138,7 +138,7 @@ LEAVE_LOOKS = 10  # looks at a job that is leaving before it is loaded all the s
 
 
 def _load(name: str, path: Path) -> str:
-    """Unload the job when it is loaded, and load it from `path` -> "" once launchd has it, else why it is not loaded.
+    """Unload the job when it is loaded, and load it from `path` -> "" once launchd has it, else what became of it.
     launchd unloads in the background and refuses a load while the job is still leaving ("Bootstrap failed: 5"), so
     this waits for the job to be gone, and tries a refused load again."""
     core.sh(["launchctl", "bootout", f"{_target()}/{LABEL.format(name)}"], timeout=10)
@@ -154,6 +154,9 @@ def _load(name: str, path: Path) -> str:
         if rc == 0:
             return ""
         why = (err or out or f"exit code {rc}").strip()[:120]
+    if loaded(name):  # it never left: launchd goes on with what it had
+        return (f"still loaded as it was before, not as devkit writes it now: {why} ({LOAD_TRIES} tries). "
+                f"Run dev jobs install")
     return f"not loaded, so it does not run: {why} ({LOAD_TRIES} tries). Run dev jobs install"
 
 
