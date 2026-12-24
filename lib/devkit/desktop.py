@@ -215,13 +215,25 @@ def _version_text(installed_version, build_matches, current, bundle: Path) -> st
     return f"{shown} (this checkout is {core.VERSION})"
 
 
+def same_parts(folder: Path) -> bool:
+    """Whether the extension unpacked in `folder` is this checkout's but for its version number. Its launcher starts
+    the installed devkit, whatever version the extension has, so installing such a bundle again changes nothing."""
+    try:
+        installed = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        return isinstance(installed, dict) and {**installed, "version": ""} == {**source_manifest(), "version": ""} \
+            and all((folder / rel).read_bytes() == src.read_bytes()
+                    for rel, src in (("server/launcher.py", SRC / "server" / "launcher.py"), ("icon.png", ICON)))
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
 def status(base: Path = None) -> dict:
     """What Claude Desktop has installed, read from its settings folder (nothing is changed). Both record shapes are
     read: the older one keeps `version` and `manifest` in extensions-installations.json; Desktop 19's keeps only
     `hash, id, installedAt, signatureInfo, source`, and the version is in Claude Extensions/<id>/manifest.json. Only
     ids of the installations file that are one path component count. The installed build is current when its `hash`
     equals the SHA-256 of this version's bundle (devkit-<version>.mcpb in dist_dir()), never another version's, and
-    by the version when either is missing."""
+    by the version when either is missing. An older one whose parts are this checkout's (same_parts) is current too."""
     base = Path(base or claude_dir())
     exts = _dict(_dict(core.read_json(base / "extensions-installations.json", {})).get("extensions"))
     exts = {k: _dict(e) for k, e in exts.items() if _one_part(k)}
@@ -246,13 +258,15 @@ def status(base: Path = None) -> dict:
     built = _sha256(this_bundle) if digest and this_bundle.is_file() else None
     matches = (digest == built) if built else None
     current = bool(ext_id) and (matches if matches is not None else version == core.VERSION)
+    same = bool(ext_id) and not current and same_parts(base / "Claude Extensions" / ext_id)
     out = {"claude_desktop": base.exists(), "installed": bool(ext_id), "id": ext_id or EXT_ID,
-           "installed_version": version, "version": core.VERSION, "current": current,
+           "installed_version": version, "version": core.VERSION, "current": current or same,
            "enabled": settings.get("isEnabled") if ext_id else None, "installed_at": ext.get("installedAt"),
            "signature": (ext.get("signatureInfo") or {}).get("status"), "devkit_home_setting": home_setting,
            "bundle": str(bundles[-1]) if bundles else None, "launcher": None,
            "installed_hash": digest, "build_matches": matches,
-           "version_text": _version_text(version, matches, current, this_bundle) if ext_id else None}
+           "version_text": None if not ext_id else f"{version} (same parts as {core.VERSION}: nothing to install)"
+           if same and version != core.VERSION else _version_text(version, matches, current or same, this_bundle)}
     launcher = base / "Claude Extensions" / (ext_id or EXT_ID) / "server" / "launcher.py"
     if ext_id and launcher.exists():
         rc, text, _ = core.sh([sys.executable, "-I", "-S", str(launcher), "--check"], timeout=15, input="",
