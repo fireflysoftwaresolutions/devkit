@@ -125,7 +125,8 @@ class RunTests(WrapperCase):
         self.assertEqual(got["env"], {"IMPECCABLE_SKILL_DIR": os.path.realpath(self.skill),
                                       "IMPECCABLE_SELF": "dev impeccable", "IMPECCABLE_NO_UPDATE_CHECK": "1",
                                       "IMPECCABLE_NO_TELEMETRY": "1", "IMPECCABLE_HOOK_DISABLED": "1",
-                                      "IMPECCABLE_NO_SWITCH_SYNC": "1", "DO_NOT_TRACK": "1"})
+                                      "IMPECCABLE_NO_SWITCH_SYNC": "1", "IMPECCABLE_NO_SIGN_IN_OFFER": "1",
+                                      "DO_NOT_TRACK": "1"})
 
     def test_the_critiques_score_metadata_reaches_the_engine(self):
         # the skill's critique step passes its scores as data in IMPECCABLE_CRITIQUE_META to `critique-storage write`

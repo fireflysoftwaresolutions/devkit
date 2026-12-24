@@ -77,10 +77,11 @@ class CodexHookTrustDriftTests(unittest.TestCase):
 
 class CodexImpeccableSettingsTests(unittest.TestCase):
     # Codex's sessions run the impeccable plugin's engine through its own launcher, so the environment devkit writes
-    # for Codex turns off its telemetry, its update check and its switch sync, as Claude's environment does.
-    def test_the_codex_environment_turns_off_impeccables_telemetry_update_check_and_switch_sync(self):
+    # for Codex turns off its telemetry, its update check, its switch sync and its sign-in offer, as Claude's does.
+    def test_the_codex_environment_turns_off_impeccables_telemetry_update_check_switch_sync_and_sign_in_offer(self):
         desired = policy.codex_desired()
-        keys = ("IMPECCABLE_NO_TELEMETRY", "IMPECCABLE_NO_UPDATE_CHECK", "IMPECCABLE_NO_SWITCH_SYNC")
+        keys = ("IMPECCABLE_NO_TELEMETRY", "IMPECCABLE_NO_UPDATE_CHECK", "IMPECCABLE_NO_SWITCH_SYNC",
+                "IMPECCABLE_NO_SIGN_IN_OFFER")
         self.assertEqual({k: desired.get(("shell_environment_policy", "set", k)) for k in keys},
                          {k: "1" for k in keys})
 

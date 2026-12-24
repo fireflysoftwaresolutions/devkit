@@ -30,6 +30,7 @@
   answers in one line.
 - Claude Code's MCP servers that did not change are left alone at each update, and one whose new version cannot be added
   comes back as it was.
+- The impeccable engine's offer to sign in to its account service is off in Claude Code, Codex, and `dev impeccable`.
 
 ### Changed
 
