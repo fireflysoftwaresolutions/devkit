@@ -2066,6 +2066,73 @@ def _first_line(text: str, skip=()) -> str:
     return ""
 
 
+def _defined(path, name) -> bool:
+    """Whether Python file `path` defines a function or method `name` in its own text."""
+    return bool(name.isidentifier() and re.search(rf"(?m)^[ \t]*(?:async[ \t]+)?def {name}[ \t]*\(", _read(path)))
+
+
+def _pytest_around(body, name, path) -> bool:
+    """A failure pytest reports for the test itself though none of its frames is the test's: pytest runs a TestCase's
+    setUp, tearDown and cleanups inside the call. The traceback names each frame's function (its `def` line, or `in
+    name`); without one (--tb=line), or when the file does not define the test, nothing is known."""
+    names = {next(g for g in m if g) for m in re.findall(
+        r"(?m)^\s*(?:async )?def (\w+)\(|^\S+:\d+: in (\w+)$|^\s*File \".+\", line \d+, in (\w+)$", body or "")}
+    bare = name.split("[")[0]
+    return bool(names) and bare not in names and _defined(path, bare)
+
+
+_JS_FRAME = re.compile(r"\s*at (?:async )?(?:([^\n()]*?) \()?(?:async )?(?:file://)?(/[^\n()]+?):(\d+):(\d+)\)?\s*$")
+_JS_HOOK_CALL = re.compile(r"(?<![\w$])(?:before|after)(?:Each|All)\s*\(")
+
+
+def _js_in_hook(said, top) -> bool:
+    """Whether every error in a JavaScript or TypeScript failure's text happened in a hook (beforeEach, afterAll, …):
+    the outermost frame of its stack in the project's own files is inside a hook's call, or is a function that a hook
+    takes by its name. A stack with no such frame says nothing, and counts as the test's."""
+    real_top, stacks, last = os.path.realpath(str(top)), [], None
+    for ln in ui.ANSI_RE.sub("", said or "").splitlines():
+        m = _JS_FRAME.match(ln)
+        if not m:
+            last = None if ln.strip() else last
+            continue
+        if last is None:
+            last = []
+            stacks.append(last)
+        path = os.path.realpath(m.group(2))
+        if path.startswith(real_top + os.sep) and "/node_modules/" not in path and os.path.isfile(path):
+            last.append((path, int(m.group(3)), int(m.group(4)), m.group(1) or ""))
+    ends = [x[-1] for x in stacks if x]
+
+    def hooked(path, line, col, name):
+        text = _read(path)
+        masked, starts = _js_mask(text), _line_starts(text)
+        at = starts[line - 1] + col - 1 if 0 < line <= len(starts) else -1
+        if any(m.start() <= at <= _js_close(masked, m.end() - 1) for m in _JS_HOOK_CALL.finditer(masked)):
+            return True
+        name = re.split(r"[.\s]", name.strip())[-1]
+        return bool(name) and any(re.match(rf"\s*{re.escape(name)}\s*[,)]", masked[m.end():m.end() + 200])
+                                  for m in _JS_HOOK_CALL.finditer(masked))
+    return bool(ends) and all(hooked(*x) for x in ends)
+
+
+_JVM_HOOK = r"@(?:Before|After)(?:Each|All|Class|Method)?\b(?!\w)[^;{}]*?"
+
+
+def _jvm_in_hook(body, test, base, top) -> bool:
+    """Whether a JUnit failure happened in a method the framework calls around the test: the outermost frame of its
+    stack in the project's classes is no frame of the test method, and its source marks that method @BeforeEach,
+    @AfterEach, @BeforeAll, @AfterAll (JUnit 4: @Before, @After, @BeforeClass, @AfterClass)."""
+    stack = re.split(r"(?m)^\s*(?:Caused by|Suppressed): ", body or "")[0]
+    found = None
+    for cls, method, src in re.findall(r"(?m)^\s*at (?:\S*/)?(\S+)\.([^.()\n]+)\(([^():\n]+):\d+\)", stack):
+        path = os.path.join(top, _jvm_file(cls, base, top, os.path.splitext(src)[1]))
+        if os.path.isfile(path):
+            found = re.sub(r"^lambda\$(.+)\$\d+$", r"\1", method), path
+    if not found or found[0] == test:
+        return False
+    return bool(re.search(_JVM_HOOK + r"[\s`]" + re.escape(found[0]) + r"`?\s*\(", _read(found[1])))
+
+
 def _pytest_file(parts, base, top, home) -> tuple:
     """The test file a dotted name of pytest's JUnit report starts with -> (its path relative to `base`, the folder
     the command ran in, how many of `parts` name it), or None. The name starts at pytest's rootdir (`home`), which is
@@ -2154,7 +2221,9 @@ def parse_junit(text, top, base, runner) -> list:
             line = int(pick[-1][1]) if pick else (int(tc.get("line")) + 1 if tc.get("line", "").isdigit() else None)
         elif runner in ("maven", "gradle"):
             meth = re.sub(r"\(.*$", "", name)
-            id_ = f"{cls}#{meth}" if runner == "maven" else f"{cls}.{meth}"
+            if bad is not None and meth in ("", "initializationError", "executionError"):
+                meth = ""  # the class itself: its @BeforeAll failed, and no test of it ran
+            id_ = cls if not meth and bad is not None else f"{cls}#{meth}" if runner == "maven" else f"{cls}.{meth}"
             simple = cls.split(".")[-1].split("$")[0]
             m = re.search(r"\(" + re.escape(simple) + r"(\.(?:java|kt|groovy|scala)):(\d+)\)", body)
             file = _jvm_file(cls, base, top, m.group(1) if m else "")
@@ -2173,7 +2242,12 @@ def parse_junit(text, top, base, runner) -> list:
         out.append(_case(id_, file, line, status, msg, tc.get("time") or 0, name))
         if bad is not None:
             out[-1]["failure"] = _failure_of(msg, error=bad.tag == "error")
-            if runner == "pytest" and bad.tag == "error" and not module:
+            if runner in ("maven", "gradle") and re.search(r"(?:Assertion\w*Error|MultipleFailuresError|ComparisonFailure)$",
+                                                           bad.get("type") or ""):
+                out[-1]["failure"] = "assertion"  # its message is the assertion's own words, the class is beside it
+            if runner == "pytest" and not module and (
+                    bad.tag == "error" or _pytest_around(body, name, os.path.join(top, file))) or \
+                    runner in ("maven", "gradle") and _jvm_in_hook(body, meth, base, top):
                 out[-1]["stopped"] = "setup"  # pytest's error is a fixture's, in setup or teardown: never the body's
     return out
 
@@ -2210,6 +2284,8 @@ def parse_playwright_junit(text, top, base, runner) -> list:
             out[-1]["failure"] = ("assertion" if re.match(r"expect\.|(?:[\w.]+\.)?AssertionError$", kind) else
                                   kind if kind not in ("", "FAILURE", "Error") else
                                   _failure_of(msg, error=bad.tag == "error"))
+            if _js_in_hook(body, top):
+                out[-1]["stopped"] = "setup"
     return out
 
 
@@ -2250,6 +2326,9 @@ def parse_node_junit(text, top, base, only="") -> list:
                          file if whole else full))
         if bad is not None:
             out[-1]["failure"] = failure
+            # node names what stopped a test: its hook, or its suite, which ended before it (a `before` that failed)
+            if bad.get("type") in ("hookFailed", "cancelledByParent"):
+                out[-1]["stopped"] = "setup"
 
     def walk(el, path):
         for ch in el:
@@ -2347,6 +2426,8 @@ def parse_jest_json(text, top) -> list:
                              _first_line(msgs), (ar.get("duration") or 0) / 1000.0, full))
             if out[-1]["status"] == "failed":
                 out[-1]["failure"] = _failure_of(out[-1]["message"])
+                if ar.get("failureMessages") and all(_js_in_hook(x, top) for x in ar["failureMessages"]):
+                    out[-1]["stopped"] = "setup"
     return out
 
 
@@ -2467,7 +2548,13 @@ def parse_unittest(text, top, runner, names=()) -> list:
         prev = cases.get(id_)
         # where the last traceback starts: a method unittest calls around the test is no failure of the test's body
         last = max([k for k, b in enumerate(body) if b.startswith("Traceback (most recent call last)")], default=0)
-        around = next((_UT_AROUND.search(body[k]) for k, _ in frames if k > last), None)
+        mine_ = [body[k] for k, _ in frames if k > last]
+        around = _UT_AROUND.search(mine_[0]) if mine_ else None
+        # a test whose method its file defines has a frame of its own in any failure of its body; a cleanup's has none
+        # (unittest prints no traceback at all when the cleanup is its own method, such as self.assertEqual)
+        if not around and m.group(1) != "UNEXPECTED SUCCESS" and not m.group(3).startswith(_UT_LOADER) and _defined(
+                os.path.join(top, _ut_file(top, runner, id_)), m.group(2)):
+            around = not any(b.rstrip().endswith(f", in {m.group(2)}") for b in mine_)
         if around and prev and prev["status"] == "failed" and prev["message"] and not prev.get("stopped"):
             i = j  # the test's own failure is already here: its tearDown's comes on top
             continue
