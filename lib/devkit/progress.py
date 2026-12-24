@@ -3141,8 +3141,28 @@ def _member_close_refused(run: dict, st: dict, aid: str, check: str, running=())
                 f"joins your lane and devkit recorded nothing: a member never reviews its own work, and the tech lead "
                 f"gives the review to another member (dev crew raci review names who reviews)")
     holder ="the tech lead's" if (st.get("owner") or "main") == "main" else f"{_name_of(run, st['owner'])}'s"
+    works = _verdict_works(run, st, aid)
+    if works:  # its member's other lane runs the review; the verdict of this one counts by itself
+        return (f"another lane runs “{name}”, so devkit cannot close it from yours and recorded nothing. Record your "
+                f"verdict with: dev progress step \"<what you reviewed>\" --check \"✓ <evidence>\" --approves "
+                f"\"{', '.join(works)}\" (✗ sends the work back). It counts at the end of your lane, once the crew "
+                f"gates pass your report")
     return (f"“{name}” is not your step ({holder}), so devkit cannot close it and recorded nothing: ask the tech lead "
             f"to assign it to you (dev crew ask \"…\"), or record your work without --step")
+
+
+def _verdict_works(run: dict, st: dict, aid: str) -> list:
+    """The finished steps that review `st`, run by another working lane of lane `aid`'s own member, follows, and whose
+    verdict `aid` may give with `--approves`. [] when `st` is no such review, or for the author of the work it reviews
+    (coord.independent)."""
+    agents = run.get("agents") or {}
+    lane, other = agents.get(aid) or {}, agents.get(st.get("owner") or "") or {}
+    if not is_review_step(st) or other.get("state") != "running" or (lane.get("parent") or "main") != "main" or \
+            not _label_matches(st.get("label") or "", lane) or \
+            not coord.independent(run, st, lane, who=member_id, review=is_review_step):
+        return []
+    steps = _by_name(run.get("plan") or [])
+    return [n for n in st.get("after") or [] if (steps.get(n) or {}).get("state") in (*DONE, "unverified")]
 
 
 def _yield_for(run: dict, st: dict, aid: str, now: float) -> list:
@@ -7696,9 +7716,8 @@ def _lane_event(run, aid, kind, tid, rec, binding, now, start, waiting, own=True
                 if step.get("owner") == aid:
                     _remember_step(lane, step)
         intent = [s for s in run.get("plan", []) if _exact_intent(run, s, aid)]
-        if lane.get("state") != "running" and intent and not any(
-                s.get("state") == "pending" and not deps_open(run, s) for s in intent):
-            return  # closed work or unfinished dependencies cannot readmit a finished lane
+        if lane.get("state") != "running" and intent and all(deps_open(run, s) for s in _queued_for(run, aid)):
+            return  # closed work or unfinished dependencies cannot readmit a finished lane; its member's ready step can
     if lane is None:
         if not binding and not (start and waiting):
             return  # a helper of the agent (compaction, suggestions), or an agent devkit never saw launched

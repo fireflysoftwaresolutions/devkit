@@ -17,5 +17,7 @@
 
 ### Fixed
 
+- A reviewer resumed with SendMessage takes its review again even when a later step assigned to it can't start yet. When
+  another lane runs that review meanwhile, the refusal names the command that records the verdict.
 - With many crew lanes, devkit's commands and hooks wait less for each other: a hook that changes nothing takes no lock
   and writes nothing, and a run's messages are written only when they change.
