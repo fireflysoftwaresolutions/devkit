@@ -8873,11 +8873,12 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
       the file and may write it (_names_write).
     A file only other callers' calls name is theirs: audited as attributed, and nothing is flagged. One the reading
     lane's own command names is held against it in `scope_writes`: "certain" when no other call names it, "possible"
-    when one does. A file no call names is the reading lane's too, certain, when nobody else could have written it
-    (_nobody_else); else it has an unknown writer (a script, a test that writes, a program outside the session): nobody
-    is accused, and the tech lead hears of it once (_tell_unknown_writes). Only a certain file makes the lane's report
-    unverified (_end_member_step). An open step whose scope holds a held or unknown file keeps it
-    (`other_writes`), which the review step after it lists; the audit trail gets a scope.write record per kind. -> the
+    when one does. A file no call names is the reading lane's too, certain, when its call can write and no other agent
+    was at work (_alone_at_work): devkit never sees a person who edits by hand, so the notice says how to clear it.
+    Else, and whenever the call only reads (call_reads), it has an unknown writer (a script, a test that writes, a
+    program outside the session): nobody is accused, and the tech lead hears of it once (_tell_unknown_writes). Only a
+    certain file makes the lane's report unverified (_end_member_step). An open step whose scope holds a held or
+    unknown file keeps it (`other_writes`), which the review step after it lists; the audit trail gets a scope.write record per kind. -> the
     lane's scope_writes, or None without a lane or when it has none."""
     from . import crew
     now = now or time.time()
@@ -8908,7 +8909,8 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
                 out.append((str(e.get("caller") or ""), False))
         return out
     named = {p: naming(p) for p in paths}
-    alone = not all(named.values()) and _nobody_else(agent, sid, aid, base, start, now, calls, edits)
+    alone = not all(named.values()) and not current.get("reads") and \
+        _alone_at_work(agent, sid, aid, base, start, now, calls, edits)
     with _tx(agent, sid):
         run = load_run(agent, sid)
         lane = ((run or {}).get("agents") or {}).get(aid)
@@ -8950,10 +8952,11 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
                 by_name = [p for p in held["certain"] if p not in by_exclusion]
                 why = "; ".join(x for x in (
                     f"its command names {_shown(by_name)}, and no other call does" if by_name else "",
-                    f"no call names {_shown(by_exclusion)}, and {NOBODY_ELSE}" if by_exclusion else "") if x)
-                text = (f"devkit: {name} works {level}, and its shell call wrote {_shown(held['certain'])}: {why}. Its "
-                        "report counts as unverified: check the change (git diff), keep or revert it, then close its "
-                        "step with evidence." +
+                    f"no call names {_shown(by_exclusion)}, and {NO_OTHER_AT_WORK}" if by_exclusion else "") if x)
+                text = (f"devkit: {name} works {level}, and {_shown(held['certain'])} changed during its shell call: "
+                        f"{why}. Its report counts as unverified: check the change (git diff), keep or revert it, then "
+                        "close its step with evidence." +
+                        (_clear_by_hand(run, chain, by_exclusion) if by_exclusion else "") +
                         (f" Also changed during it: {'; '.join(maybe)}." if maybe else ""))
             else:
                 text = (f"devkit: during a shell call of {name}, which works {level}, {' and '.join(maybe)} changed; "
@@ -8975,7 +8978,7 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
                lane=k[:16], paths=mine[:20], count=len(mine), project=run.get("project") or "",
                why=f"a tool call of {_name_of(run, k)} during {who}'s shell call names it")
     for c, files in held.items():
-        extra = {"severity": "warning", **({"why": f"no call names {_shown(by_exclusion)}, and {NOBODY_ELSE}"}
+        extra = {"severity": "warning", **({"why": f"no call names {_shown(by_exclusion)}, and {NO_OTHER_AT_WORK}"}
                                            if by_exclusion else {})} if c == "certain" else \
             {"writers": sorted({_name_of(run, k) for ks in maybe_by for k in ks})}
         _audit("scope.write", who, f"{c}: {', '.join(files[:20])}"[:600], "detected", lane=aid[:16],
@@ -8987,13 +8990,31 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
     return writes
 
 
-NOBODY_ELSE = ("nobody else could have written it: no other crew member works or left a command running, the tech lead "
-               "had no call that writes, and no other agent session is open in this checkout")
+NO_OTHER_AT_WORK = ("no other agent was at work: no other crew member works or left a command running, the tech lead had "
+                    "no call that writes, and no other agent session is open in this checkout")
+
+
+def _clear_by_hand(run: dict, chain: set, files: list) -> str:
+    """What the tech lead does when the developer, whom devkit cannot see, edited `files` by hand. A review runs again in
+    a new launch, since only a verdict of its member approves the work; another step closes with that evidence."""
+    from . import approvals
+    said = f"the developer edited {_shown(files)} by hand"
+    st = next((s for s in run.get("plan") or [] if s.get("owner") in chain and s.get("state") == "running"), None)
+    if st is None:
+        return f" If {said}, its report stands: say so where you use it."
+    if approvals.is_review(st):
+        return (f" If {said}, clear it once its report is in: dev progress reopen \"{st['name']}\" --why \"{said}\", "
+                f"then launch the review again.")
+    return (f" If {said}, clear it once its report is in: dev progress step \"{st['name']}\" --step \"{st['name']}\" "
+            f"--check \"✓ {said}\".")
+
+
 # a command that may leave a process of its own behind when its call ends: `… &`, nohup, setsid, disown
 _DETACHES = re.compile(r"(?<![&>|])&(?![&>\d])|\b(?:nohup|setsid|disown)\b")
 
 
-def _nobody_else(agent: str, sid: str, aid: str, base: str, start: float, now: float, calls: list, edits: list) -> bool:
+def _alone_at_work(agent: str, sid: str, aid: str, base: str, start: float, now: float, calls: list,
+                   edits: list) -> bool:
     """Is lane `aid` the only one that could have written into checkout `base` since `start`? True only when devkit can
     read all of it and finds nobody else; anything it cannot read makes it False, so a doubt accuses nobody:
     - no other lane of the run, a helper's or its member's included, works or ended since `start`, and no launch waits
@@ -9362,7 +9383,7 @@ def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now
     `dev progress step --check` (approvals.ending), and a review step's Check is its verdict on the work it follows
     (approvals.from_review), whose ✓ also ends done the unverified work it approves (_verified_by_review);
     otherwise unverified, for Morpheus to close with evidence or reopen. A review or read-only lane whose shell wrote
-    files nobody else could have written (scope_writes, certain) ends unverified whatever it reports; a possible
+    files while no other agent was at work (scope_writes, certain) ends unverified whatever it reports; a possible
     write leaves its ending to its report. A review step ends done only when the crew gates passed this stop cleanly
     (`passed`, their token): sent back and then let through unjudged, findings only recorded, a gate that could not
     judge, a stop that never reached them or whose token the session record did not take end it unverified, since
@@ -9379,7 +9400,8 @@ def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now
     state_, why, check = approvals.ending(lane, report)
     sure = _certain_writes(lane.get("scope_writes") or {})
     if state_ == "done" and sure:
-        state_, why = "unverified", f"its shell call wrote {', '.join(sure[:3])}, which no other call names"
+        state_, why = "unverified", (f"{', '.join(sure[:3])} changed during its shell call, and devkit found no other "
+                                     "writer")
     own = _review_check(lane, st) if approvals.is_review(st) else ""
     if state_ == "done" and own and approvals.glyph(own) != "✓":
         state_, why = "unverified", (f"its last record of this review is “{_short(own, 90)}”, not ✓, whatever its "

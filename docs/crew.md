@@ -1029,19 +1029,23 @@ out:
   `cp`, or a script whose text names it. A command that only reads the file, or a test run of it, names nothing.
 - **The read-only member's own command** names it: the write is `certain` when no other call names the file, which
   ends its report unverified, and `possible` when one does.
-- **No call names it, and nobody else could have written it:** the write is the read-only member's and `certain`, so
-  its report ends unverified, and the notice says why. Nobody else means all of this: no other lane of the run works,
+- **No call names it, the member's command can write, and no other agent was at work:** the write is the read-only
+  member's and `certain`, so its report ends unverified, and the notice says why. No other agent means all of this: no
+  other lane of the run works,
   ended during the call, or left a command running in the background, and no launch waits for its agent; the tech lead
   has no call open or in the background that can write, and ran none meanwhile; and no other agent session is live in
   that checkout. A command that only reads, such as the tech lead's `dev watch --wait`, writes nothing.
-- **No call names it, and somebody else could have:** its writer is unknown. Nobody is accused, and no report changes.
+- **No call names it, and the member's command only reads, or another agent was at work:** its writer is unknown. A
+  command such as `git log` or `rg` never puts a file on the member. Nobody is accused, and no report changes.
   The tech lead hears of each such file once, and the next review lists it. The writer is unknown too when devkit
   cannot read one of those facts: a transcript that is missing or over 8 MB, a session with no process on record, or
   Codex, which keeps no record of the commands that run on after their result.
 
 With many lanes in one checkout, ruling out was wrong most of the time: it charged reviewers with other lanes' files.
-Now it counts only for a member that works alone. devkit does not see a person who edits files in that checkout by
-hand.
+Now it counts only for a member that works alone. devkit doesn't see a person who edits files in that checkout by hand,
+so the notice gives the command that clears the file when the developer edited it: `dev progress reopen <review> --why
+"…"` and a new launch for a review, or `dev progress step` with that evidence for another step.
+
 The tech lead hears of possible writes of one lane at most once in 15 minutes; a certain write is told every time.
 An open step whose scope holds it keeps it, and the review that follows that step lists it (`scope.write` in the
 audit trail). Keeping the step open while gate findings remain is planned.
@@ -1265,7 +1269,7 @@ dashboard and the handoff read, and devkit's audit trail (`dev audit`), publishe
 | `crew.message-closed` | a question that still waited for an answer closed because its run ended or was replaced, with the reason (never its text) |
 | `crew.message-answered`, `crew.message-moot` | a question answered by a SendMessage that names it (with the channel), or one nobody waits on any more because its member ended and holds no open step (with the reason) |
 | `watch.wake` | a `dev watch --wait` woke its agent: the kinds of events, how many, and the time from the oldest event to the wake |
-| `scope.write` | a file that changed during a read-only member's shell call: credited to the caller whose tool call names it, flagged for the read-only member when its own command names it or nobody else could have written it, else an unknown writer's |
+| `scope.write` | a file that changed during a read-only member's shell call: credited to the caller whose tool call names it, flagged for the read-only member when its own command names it, or when that command can write and no other agent was at work, else an unknown writer's |
 | `crew.delegate`, `crew.decline` | work handed to another member, or handed back |
 | `raci.override` | a step assigned to a member the RACI does not make Responsible, with the reason |
 | `caller.refused`, `caller.unverified` | a tech lead's command refused because its caller is not the main session, or allowed without verification in a Codex session whose hook never stamped a call token |

@@ -9,8 +9,9 @@
 ### Changed
 
 - A file that changes during a reviewer's command is credited to the call that names it. A file no call names is the
-  reviewer's, and ends its report unverified, only when nobody else could have written it. Otherwise its writer is
-  unknown: the tech lead hears of it once, and the reviewer is not blamed.
+  reviewer's, and ends its report unverified, only when its command can write and no other agent was at work; the
+  notice says how to clear a file the developer edited by hand. Otherwise its writer is unknown: the tech lead hears of
+  it once, and the reviewer is not blamed.
 
 ### Fixed
 
