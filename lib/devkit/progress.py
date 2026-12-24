@@ -31,6 +31,7 @@ import copy
 import errno
 import hashlib
 import json
+import marshal
 import os
 import re
 import shlex
@@ -1178,9 +1179,18 @@ def load_run(agent: str, sid: str):
     p = run_path(agent, sid)
     kept = _cached(p)
     if kept is not None:
-        return copy.deepcopy(kept)
+        return _own_copy(kept)
     run = _load_run(p)
-    return copy.deepcopy(run) if isinstance(run, dict) else run
+    return _own_copy(run) if isinstance(run, dict) else run
+
+
+def _own_copy(doc: dict) -> dict:
+    """A copy of a record its caller may change. A parsed record holds only what marshal takes, which copies it in a
+    fraction of deepcopy's time; every writer makes one inside its session's lock."""
+    try:
+        return marshal.loads(marshal.dumps(doc))
+    except ValueError:
+        return copy.deepcopy(doc)
 
 
 def peek_run(agent: str, sid: str):
@@ -1207,6 +1217,7 @@ def _load_run(p):
     mpath = _message_path(messaging.run_id(run))
     msig = _signature(mpath)
     canonical = state.load_bounded(mpath, messaging.STORE_MAX)
+    stored = {k: canonical.get(k) for k in _STORED_FIELDS} if canonical else None
     if canonical:
         if canonical.get("messaging_schema") != 2:
             raise messaging.MessageError("corrupt_state", "upgrade and restart for this messaging schema")
@@ -1217,8 +1228,14 @@ def _load_run(p):
             run[field] = canonical.get(field)
     if len(_READ) >= _READ_MAX:
         _READ.clear()
-    _READ[str(p)] = (sig, mpath, msig, run)
+    _READ[str(p)] = (sig, mpath, msig, run, stored)
     return run
+
+
+# what readers take from a run's message store (_load_run, run_of_prefix, _readable_message, crew_ack): the store is
+# written again only when one of them changed (_save)
+_STORED_FIELDS = ("messages", "decisions", "outbox", "settled", "run_id", "messaging_schema", "agent", "session",
+                  "started", "state")
 
 
 # what an older devkit's hooks turn on in the run file (a session not restarted after an upgrade knows no canonical
@@ -1398,18 +1415,23 @@ def _settle(run: dict):
 
 def _save(run: dict, touch_session: bool = True):
     """Write the run atomically through state, settled first (_settle) and in the coordination shape (_coord_shape).
-    The caller loaded it inside the same _tx."""
+    The caller loaded it inside the same _tx. The message store, first, and only when what it is read for changed
+    (_STORED_FIELDS) since this process read that very file: most saves change a step or a lane, and a second durable
+    copy of the run kept every other lane waiting."""
     _coord_shape(run)
     _settle(run)
     p = run_path(run["agent"], run["session"])
-    _READ.pop(str(p), None)
+    read = _READ.pop(str(p), None)
     with state.hold(p):
         _archive_settled(run, time.time())
         from . import messaging
-        canonical = messaging.migrate(run)
+        mpath = _message_path(messaging.run_id(run))
+        same = read is not None and read[4] is not None and read[1] == mpath and _signature(mpath) == read[2] \
+            and read[4] == {k: run.get(k) for k in _STORED_FIELDS}
+        canonical = dict(run) if same else messaging.migrate(run)  # the same messages were checked when they were read
         try:
-            state.replace(_message_path(canonical["run_id"]), canonical,
-                          durable=True, max_bytes=messaging.STORE_MAX)
+            if not same:
+                state.replace(mpath, canonical, durable=True, max_bytes=messaging.STORE_MAX)
         except (OSError, state.StateBusy) as error:
             raise messaging.MessageError("persistence_uncertain", "retry the same request key; " + str(error)) from error
         run.update(canonical)
@@ -7333,10 +7355,12 @@ def _run_event(agent, sid, fn):
             run = load_run(agent, sid)
             if not run or run.get("state") == "done":
                 return
+            was = _own_copy(run)
             run = normalize(run)
             expire_stale(run)
             fn(run)
-            _save(run, touch_session=False)
+            if run != was:  # most hooks change nothing: a write would only keep the other lanes waiting
+                _save(run, touch_session=False)
     except Exception:
         pass
 
@@ -7719,6 +7743,10 @@ def bind(agent: str, data: dict, now: float | None = None, resume: bool = True):
             lane.get("parent", "main") != "main":
         return
     f = session_path(agent, sid)
+    if lane.get("state") == "running" and lane.get("binding") == "exact" and "assigned_steps" in lane and \
+            coord.claimable(run, aid, _launch_named(run, aid, lane), review=is_review_step, who=member_id) is None \
+            and (((state.read(f) or {}).get("subagents") or {}).get(aid) or {}).get("launch"):
+        return  # at work, bound, and nothing waits for it: no lock, which every other lane's hooks need
     if not lane and ((state.read(f) or {}).get("subagents") or {}).get(aid, {}).get("launch"):
         return  # bound, in a session without a run
     with state.hold(f):
