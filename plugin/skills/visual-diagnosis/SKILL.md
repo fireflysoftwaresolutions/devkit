@@ -143,8 +143,9 @@ dev visual check deck.html --viewport 1920x1080 --next "press ArrowRight"
 ```
 
 It keeps no record and exits 1 on text that is cut off or runs out of its box, boxes that almost line up or almost
-match in size, lines that stop short of the box they point at, and slides that were never shown. Fix each one and run
-it again. It measures; it does not judge: look at the file too.
+match in size, lines that stop short of the box they point at, parts it did not get, and slides that were never shown.
+Fix each one and run it again. Compare the states it says it saw with the deck's slides. It does not check contrast,
+and it measures without judging: look at the file too.
 
 ## 5. The six structure passes, in this order
 
@@ -306,7 +307,8 @@ instead of `--space-4`" (`src/ui/card.css:14`).
      reviewer accepts it with `dev visual verify VF-… --accept --why "…"`. `dev visual verify VA-…` goes on past a
      finding it cannot verify here (one on a picture someone sent) and lists it as an error.
    - When verify says a step found nothing because the fix removed or moved what the recipe acts on, capture the
-     screen as it is now; the reviewer accepts the fix on it with `dev visual verify VF-… --accept --on VC-… --why "…"`.
+     screen as it is now; the reviewer accepts the fix on it with `dev visual verify VF-… --accept --on VC-… --why "…"`,
+     with `--route "<new route>"` when the screen moved to another route.
    - Changed regions outside the finding's anchor become new signals: they are the regressions. Triage them.
    - A recipe whose host is not this Mac needs `--remote` again.
    - To see what else changed between two captures of one recipe, `dev visual compare VC-… VC-…` lists the

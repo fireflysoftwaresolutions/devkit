@@ -126,7 +126,7 @@ CHECKS = frozenset(("overlap", "page-overflow", "element-overflow", "truncation"
                     "tap-target", "non-semantic-control", "min-text-size", "layout-shift", "broken-image", "offscreen",
                     "console", "impeccable", "axe", "focus-visible", "near-miss-alignment", "off-scale-spacing",
                     "safe-margin", "words-per-slide", "clipped-text", "near-miss-size", "short-connector",
-                    "not-shown"))
+                    "not-shown", "missing-part", "blocked-part"))
 MAP_RULES = frozenset(r.split(":", 1)[1] for _, rules in vmap._CHECKS.values() for r in rules if r.startswith("map:"))
 _CONTROLS = vmap.CONTROLS  # control and bidirectional characters (R71)
 _PDF_PAGES = ("ObjC.import('PDFKit'); function run(a) { const d = $.PDFDocument.alloc.initWithURL("
@@ -931,30 +931,42 @@ def _of_capture(project: str, cid) -> dict:
 
 
 def remove_capture(project: str, cid: str, why) -> dict:
-    """`dev visual capture VC-… --remove`: take a stray capture out of its audit. Refused when another record rests on it, so
-    no finding loses its evidence. The audit's history keeps who, why, and how many untriaged signals went with it;
-    the picture stays in the local store until the nightly cleanup. -> the audit"""
-    c = _of_capture(project, cid)
+    """`dev visual capture VC-… --remove`: take a stray capture out of its audit. Refused when another record rests on
+    it, so no finding loses its evidence, and when somebody reviewed it: a judgment, a pass, or a triaged signal is
+    work that would go with it. The audit's history keeps who, why, and how many untriaged signals went; the picture
+    stays in the local store until the nightly cleanup. -> the audit"""
+    _of_capture(project, cid)
     reason = _clean([_text(why, "--why")])[0]
-    uses = _rests_on(project, cid)
-    if uses:
-        raise VisualError(f"{cid} is not removed: {', '.join(uses[:5])} rests on it. To put it into another audit: dev "
-                          f"visual capture {cid} --move --audit VA-… --why \"…\"")
-    left = sum(1 for s in (c.get("checks") or {}).get("signals") or () if isinstance(s, dict) and not s.get("triage"))
     path = _path(project, cid)
-    audit = _update(project, c["audit"], lambda doc: _history(
-        doc, f"capture {cid} removed, with {left} untriaged signal{'' if left == 1 else 's'}", reason))
-    with core.file_lock(path) as held:
+    with core.file_lock(path) as held:  # from the look at what it holds to its end, so no review lands in between
         if not held:
             raise VisualError(f"Another devkit command is changing {cid}. Run this one again when it ends.")
+        c = load(project, cid)
+        instead = f"To put it into another audit: dev visual capture {cid} --move --audit VA-… --why \"…\""
+        uses = _rests_on(project, cid)
+        if uses:
+            raise VisualError(f"{cid} is not removed: {', '.join(uses[:5])} rests on it. {instead}")
+        signals_ = [s for s in (c.get("checks") or {}).get("signals") or () if isinstance(s, dict)]
+        triaged = sum(1 for s in signals_ if s.get("triage"))
+        judged, passes = len(c.get("judgment") or ()), list(c.get("passes") or {})
+        work_ = [f"{judged} judgment{'' if judged == 1 else 's'}"] * bool(judged) + \
+            [f"the {name} pass" for name in passes] + \
+            [f"{triaged} triaged signal{'' if triaged == 1 else 's'}"] * bool(triaged)
+        if work_:
+            raise VisualError(f"{cid} is not removed: somebody reviewed it, and it holds {', '.join(work_)}. {instead}")
+        left = len(signals_)
+        audit = _update(project, c["audit"], lambda doc: _history(
+            doc, f"capture {cid} removed, with {left} untriaged signal{'' if left == 1 else 's'}", reason))
         path.unlink()
     return audit
 
 
 def move_capture(project: str, cid: str, audit, why) -> list:
-    """`dev visual capture VC-… --move`: put a capture, with its signals, passes, and the findings on it, into another audit.
-    Refused for a step of a journey's walk, and when a pass covered by a finding would end up in another audit than
-    that finding. Both audits' histories say it. -> the findings that moved with it"""
+    """`dev visual capture VC-… --move`: put a capture, with its signals, passes, and the findings on it, into another
+    audit. Refused for a step of a journey's walk, and when a pass covered by a finding would end up in another audit
+    than that finding. Both audits' histories say it. The capture moves last: a move that stops before (another
+    command holds a record) leaves it where it was, and the same command finishes it. -> the findings that moved
+    with it"""
     c = _of_capture(project, cid)
     reason = _clean([_text(why, "--why")])[0]
     if not str(audit or "").startswith("VA-"):
@@ -975,10 +987,15 @@ def move_capture(project: str, cid: str, audit, why) -> list:
                           f"({', '.join(covers[:3])}), and a finding covers passes of its own audit only. Record that "
                           "pass on its own first.")
     was = c.get("audit")
-    for rid in (cid, *mine):
+    for rid in mine:
         _update(project, rid, lambda doc: doc.__setitem__("audit", audit))
     for rid, change_ in ((was, f"capture {cid} moved to {audit}"), (audit, f"capture {cid} moved here from {was}")):
-        _update(project, rid, lambda doc: _history(doc, change_, reason))
+        def say(doc):
+            last = next((h for h in reversed(doc.get("history") or ()) if cid in str(h.get("change"))), {})
+            if last.get("change") != change_:  # said already when an earlier try stopped after it
+                _history(doc, change_, reason)
+        _update(project, rid, say)
+    _update(project, cid, lambda doc: doc.__setitem__("audit", audit))
     return mine
 
 
@@ -2078,11 +2095,18 @@ def _waits_for_review(f: dict) -> bool:
     return v.get("review") == "old position" and not v.get("error") and not v.get("accepted_by")
 
 
-def _accept_on(project: str, f: dict, cid: str) -> dict:
+def _shows(c: dict) -> str:
+    """The screen a capture shows: its route, or its address or file when it has none."""
+    source = c.get("source") or {}
+    return str(source.get("route") or source.get("url") or source.get("file") or "")
+
+
+def _accept_on(project: str, f: dict, cid: str, route=None) -> dict:
     """The verification of a fix a reviewer accepts on another capture (`--accept --on VC-…`), for a finding whose own
     recipe can no longer run because the fix removed or moved what it acts on. Refused until verify has tried the
-    recipe and met just that; for a capture taken before the fix or of an experiment; and, for a check's finding, for
-    a capture the check did not run on, or where it still fires on the element."""
+    recipe and met just that; for a capture taken before the fix or of an experiment; for a capture of another screen,
+    unless the reviewer names its route (`route`), which the verification keeps; and, for a check's finding, for a
+    capture the check did not run on, or where it still fires on the element."""
     fid = f["id"]
     if (f.get("verification") or {}).get("review") != "recipe gone":
         raise VisualError(f"{fid}'s recipe can still run, as far as devkit knows, so its fix is not accepted on "
@@ -2098,6 +2122,12 @@ def _accept_on(project: str, f: dict, cid: str) -> dict:
     if not fixed or str(c.get("taken") or "") < str(fixed):
         raise VisualError(f"{cid} was taken before the fix ({c.get('taken')}; fixed {fixed}). Capture the screen as it "
                           "is now: dev visual capture <url>")
+    was, now = _shows(load(project, f["capture"])), _shows(c)
+    if now != (was if route is None else str(route)):
+        raise VisualError(f"{cid} shows {now}, not {was if route is None else route}. " + (
+            f"When the fix moved what {fid} is about there, name the new route, which the finding's history and the "
+            f"report then show: --route \"{now}\"" if route is None else
+            f"Name the route it shows, or capture {route}."))
     desc = description(project, c)
     if desc is None:
         raise VisualError(f"{not_here(c, 'description')}, so devkit cannot look for the finding's element on it. "
@@ -2118,10 +2148,10 @@ def _accept_on(project: str, f: dict, cid: str) -> dict:
             raise VisualError(f"{check} still fires on {cid}, on the element of {fid}. Fix it, then capture the screen "
                               "again.")
     return _verification(cid, anchor=found, review="another recipe", compared=False,
-                         commit=(c.get("env") or {}).get("commit"))
+                         commit=(c.get("env") or {}).get("commit"), moved=None if now == was else [was, now])
 
 
-def _accept(project: str, f: dict, why, on=None) -> dict:
+def _accept(project: str, f: dict, why, on=None, route=None) -> dict:
     """`verify --accept --why`: a reviewer accepts the fix of a judgment finding on the before and after already
     recorded, of a finding on an external picture after looking at the screen, or of a check finding whose anchor
     was found by its old position only. `on`: a capture of another recipe, for a finding whose own can no longer run
@@ -2129,7 +2159,7 @@ def _accept(project: str, f: dict, why, on=None) -> dict:
     reason = _clean([_text(why, "--why")])[0]
     fid = f["id"]
     if on is not None and f.get("status") == "fixed":
-        f = {**f, "verification": _accept_on(project, f, on)}
+        f = {**f, "verification": _accept_on(project, f, on, route)}
     picture = _on_picture(project, f)
     if f.get("source") != "judgment" and not picture and not _waits_for_review(f) and on is None:
         raise VisualError(f"{fid} came from {f.get('source')}: that check decides it, so it takes no --accept. Run "
@@ -2142,6 +2172,9 @@ def _accept(project: str, f: dict, why, on=None) -> dict:
         raise VisualError(f"{fid} is {f.get('status')}: a reviewer accepts a fix once the finding is fixed (dev visual "
                           f"finding set {fid} --status fixed --why \"…\").")
     who_ = who()
+    moved = v.get("moved") if on is not None else None
+    if on is not None:
+        reason = f"on {on}" + (f", which shows {moved[1]}, not {moved[0]}" if moved else "") + f": {reason}"
 
     def fn(doc):
         held = f["verification"] if on is not None else doc.get("verification")
@@ -2149,16 +2182,19 @@ def _accept(project: str, f: dict, why, on=None) -> dict:
         doc["status"] = "verified"
         _history(doc, "verified", reason, accepted=True, capture=on)
     doc = _update(project, fid, fn)
-    return _outcome(doc, "accepted", f"{fid}  verified · accepted by {who_}{f' on {on}' if on else ''}: {reason}")
+    return _outcome(doc, "accepted", f"{fid}  verified · accepted by {who_}{' ' if on else ': '}{reason}")
 
 
-def verify(project: str, rid: str, *, accept=False, why=None, on=None, remote=False, cwd=None) -> list:
+def verify(project: str, rid: str, *, accept=False, why=None, on=None, route=None, remote=False,
+           cwd=None) -> list:
     """`dev visual verify`: a finding (VF-…) with the findings it is the root of, or every fixed or verified finding
     of an audit (VA-…), checked on new evidence. -> one outcome per finding: {finding, status, result (pass, fail,
     none, error, accepted, skipped), message, verification}"""
     rid, asked = str(rid or ""), {}
     if on is not None and not accept:
         raise VisualError("--on names the capture a reviewer accepts the fix on: it goes with --accept --why \"…\".")
+    if route is not None and on is None:
+        raise VisualError("--route names the screen a fix moved to: it goes with --accept --on VC-….")
     if rid.startswith("VA-"):
         if accept:
             raise VisualError("--accept takes one finding (VF-…), not an audit.")
@@ -2176,7 +2212,7 @@ def verify(project: str, rid: str, *, accept=False, why=None, on=None, remote=Fa
     if not rid.startswith("VF-"):
         raise VisualError(f"dev visual verify takes a finding (VF-…) or an audit (VA-…), not {rid}.")
     f = load(project, rid)
-    return [_accept(project, f, why, on)] if accept else _verify_one(project, f, remote, cwd, asked)
+    return [_accept(project, f, why, on, route)] if accept else _verify_one(project, f, remote, cwd, asked)
 
 
 # --------------------------------------------------------------------------- share (R12)

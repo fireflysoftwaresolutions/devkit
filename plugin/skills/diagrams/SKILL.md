@@ -97,6 +97,7 @@ Commit the spec and both SVGs together; re-render whenever the spec changes (tes
 | --- | --- |
 | `overlap` | Move one node to another row/column, or remove it; do not shrink text |
 | `overflow` | Shorten the label, drop the fixed `width`, or let it wrap |
+| `edge` “no line into its arrowhead” | The last `via` point sits on the target's edge: move it into the gap before the box, or take `via` out |
 | `crossing` | Put endpoints in line, change `from_side`/`to_side`, add a `via`, or move the obstacle |
 | `label` | Increase the gap (auto grid does this for labels it sees), shorten the label, or set `label_at` |
 | `contrast` / `type` | Use the family colours; never custom colours for text |

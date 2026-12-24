@@ -340,6 +340,7 @@ def _arrow(pts, colour, width, kind="filled"):
 
 # --------------------------------------------------------------------------- flow layout (flow, state, c4)
 
+DOT_INSET = 2  # px between a start dot and the box it is laid out in
 SIDES = {"right": (1, 0), "left": (-1, 0), "bottom": (0, 1), "top": (0, -1)}
 C4_TYPES = {"person": ("actor", "neutral", "Person"), "system": ("box", "neutral", "Software system"),
             "container": ("box", "neutral", "Container"), "component": ("box", "neutral", "Component"),
@@ -443,7 +444,7 @@ def _draw_node(cv: Canvas, n, r: Rect, lines, subs, kind):
     dash = ' stroke-dasharray="6 4"' if n.get("dashed") else ""
     L = cv.front
     if n.get("initial"):
-        L.append(f'<circle cx="{r.cx:.1f}" cy="{r.cy:.1f}" r="10" fill="{t["text"]}"/>')
+        L.append(f'<circle cx="{r.cx:.1f}" cy="{r.cy:.1f}" r="{r.w / 2 - DOT_INSET:.0f}" fill="{t["text"]}"/>')
         cv.m.marks.append(("initial state", t["text"], t["bg"]))
         return
     if n.get("final"):
@@ -669,6 +670,7 @@ def layout_flow(spec, cv: Canvas, kind="flow"):
         for k, (ed, end, _) in enumerate(lst):
             off = (k - (n - 1) / 2) * step
             ed["off" + end] = off
+    starts = {n["id"] for n in nodes if n.get("initial")}
     for ed in edges:
         e = ed["e"]
         a, b = ends[e["from"]], ends[e["to"]]
@@ -694,6 +696,9 @@ def layout_flow(spec, cv: Canvas, kind="flow"):
             else:
                 x = (max(a.x, b.x) + min(a.x2, b.x2)) / 2
                 p0, q0 = (x, p0[1]), (x, q0[1])
+        # a start dot is drawn 2 px inside its box, so its lines begin (or end) at the dot
+        p0, q0 = (tuple(c - DOT_INSET * k for c, k in zip(p, SIDES[side])) if nid in starts else p
+                  for p, side, nid in ((p0, ed["s0"], e["from"]), (q0, ed["s1"], e["to"])))
         via = [((v[0] + 0.5) * cw, (v[1] + 0.5) * ch) for v in e.get("via", [])] or None
         ed["pts"] = _route(p0, ed["s0"], q0, ed["s1"], via)
     # record in model
@@ -1173,6 +1178,17 @@ def _connected_components(pairs):
     return len({find(x) for x in parent})
 
 
+def _leads_in(pts, r: Rect) -> bool:
+    """Whether the last leg of a line comes from outside the box it ends on: an arrowhead's length back from its end,
+    the line is at least half of that away from the box."""
+    (x0, y0), (x1, y1) = pts[-2], pts[-1]
+    leg = math.hypot(x1 - x0, y1 - y0)
+    if leg < 0.5:
+        return False
+    x, y = x1 - (x1 - x0) / leg * 8, y1 - (y1 - y0) / leg * 8
+    return math.hypot(max(r.x - x, 0, x - r.x2), max(r.y - y, 0, y - r.y2)) >= 4
+
+
 def validate(m: Model, theme: str = "light") -> list:
     """Problems in a laid-out model. Each problem: '<code>: <message>'."""
     P = []
@@ -1213,6 +1229,9 @@ def validate(m: Model, theme: str = "light") -> list:
             if loose:
                 P.append(f"edge: {eid} does not touch {' or '.join(loose)}: a straight edge needs its ends in line, so "
                          "take `route` out or move a node")
+            if not loose and len(pts) > 1 and not ends[ta].contains(ends[fa]) and not _leads_in(pts, ends[ta]):
+                P.append(f"edge: {eid} has no line into its arrowhead: it runs along the edge of {ta}, so move its "
+                         "last `via` point away from the box, or take `via` out")
         for nid, r in m.nodes.items():
             if nid in (fa, ta):
                 continue
