@@ -1712,6 +1712,26 @@ def _drop_skill(new: Path, out: Path) -> None:
         shutil.rmtree(new.parent, ignore_errors=True)
 
 
+def _copy_problem(e: OSError) -> str:
+    """One line for a skill copy that failed: shutil.Error (copytree) lists each file it could not copy; the first is
+    named, with how many more."""
+    if isinstance(e, shutil.Error) and e.args and isinstance(e.args[0], list) and e.args[0]:
+        failed = e.args[0]
+        return str(failed[0][-1]) + (f", and {len(failed) - 1} more file(s)" if len(failed) > 1 else "")
+    return f"{e.strerror or e}" + (f": {tilde(e.filename)}" if e.filename else "")
+
+
+def _installed_before(src: dict, name: str):
+    """The folder of the skill `name` that an earlier step installed from this same source, whatever its commit, or
+    None: what stays in use while the new one cannot be fetched or copied."""
+    out = SKILLS_SHARE / name
+    try:
+        came_from = (out / ".devkit-source").read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return out if came_from.startswith(f"{src['repo']}@") and (out / "SKILL.md").exists() else None
+
+
 def _install_skills():
     step("Skills (shared by Claude Code and Codex)")
     shutil.rmtree(SKILLS_SHARE.parent / _SKILLS_STAGING, ignore_errors=True)  # what a stopped step left half-built
@@ -1728,10 +1748,20 @@ def _install_skills():
         if bad:  # an unpinned copy would run npm's latest release: install nothing of this source
             fail(f"{src['repo']}: {bad} in skills.json, so its skills are skipped")
             continue
+
+        def keep(names) -> str:  # what an earlier step installed stays linked: an update offline takes nothing away
+            kept = [n for n in names if _installed_before(src, n)]
+            for n in kept:
+                wanted[n] = SKILLS_SHARE / n
+                if src.get("agents"):
+                    only[n] = set(src["agents"])
+            gone = [n for n in names if n not in kept]
+            return "; ".join(x for x in (f"{', '.join(kept)} stay{'s' if len(kept) == 1 else ''} as installed before"
+                                         if kept else "", f"{', '.join(gone)} not installed" if gone else "") if x)
         try:
             root = _fetch_source(src)
-        except RuntimeError as e:
-            fail(str(e))
+        except (RuntimeError, OSError) as e:
+            fail(f"{e}: {keep(list(src['skills']))}")
             continue
         for name, rel in src["skills"].items():
             s = root / rel
@@ -1749,31 +1779,36 @@ def _install_skills():
                 fail(f"{name!r} from {src['repo']}: not a folder name inside {tilde(SKILLS_SHARE)}, so it is skipped "
                      f"and nothing is deleted; rename the skill in skills.json, on a branch of the devkit checkout")
                 continue
-            new = _staged_skill(s, name)  # copied and pinned where no other process writes, then renamed into place
-            pinned, flags = "", src.get("npx_flags")
-            # a pin or an option that cannot hold installs nothing, as an invalid one does: the copy would run
-            # unpinned, or send what the option turns off (modern-web-guidance's telemetry)
-            if pins or flags is not None:
-                found = pin_npx(new, pins or {})
-                found["unflagged"] = flag_npx(new, pins or {}, flags)["unflagged"] if flags is not None else []
-                pinned = "".join(f" pinned={pkg}@{ver}" for pkg, ver in (pins or {}).items())
-                missed = [pkg for pkg, n in found["replaced"].items() if not n]
-                for pkg in missed:
-                    fail(f"{name}: skills.json pins {pkg} to {pins[pkg]}, but the skill no longer runs {pkg}@latest; "
-                         f"check how {src['repo']}@{src['ref'][:12]} calls it and update the pin; {name} is not "
-                         f"installed")
-                if found["unpinned"]:
-                    fail(f"{name}: calls left unpinned, so {name} is not installed: "
-                         + "; ".join(found["unpinned"][:3]) + (" …" if len(found["unpinned"]) > 3 else ""))
-                if found["unflagged"]:
-                    fail(f"{name}: calls left without the options of npx_flags, so {name} is not installed: "
-                         + "; ".join(found["unflagged"][:3]) + (" …" if len(found["unflagged"]) > 3 else ""))
-                if missed or found["unpinned"] or found["unflagged"]:
-                    _drop_skill(new, out)
-                    continue
-            (new / ".devkit-source").write_text(f"{src['repo']}@{src['ref']} {rel} license={src.get('license')}"
-                                                f"{pinned}\n")
-            _place_skill(new, out)
+            try:  # a file it cannot read or write (its mode, a full disk) skips this skill, not the step
+                new = _staged_skill(s, name)  # copied and pinned where no other process writes, then renamed into place
+                pinned, flags = "", src.get("npx_flags")
+                # a pin or an option that cannot hold installs nothing, as an invalid one does: the copy would run
+                # unpinned, or send what the option turns off (modern-web-guidance's telemetry)
+                if pins or flags is not None:
+                    found = pin_npx(new, pins or {})
+                    found["unflagged"] = flag_npx(new, pins or {}, flags)["unflagged"] if flags is not None else []
+                    pinned = "".join(f" pinned={pkg}@{ver}" for pkg, ver in (pins or {}).items())
+                    missed = [pkg for pkg, n in found["replaced"].items() if not n]
+                    for pkg in missed:
+                        fail(f"{name}: skills.json pins {pkg} to {pins[pkg]}, but the skill no longer runs {pkg}@latest; "
+                             f"check how {src['repo']}@{src['ref'][:12]} calls it and update the pin; {name} is not "
+                             f"installed")
+                    if found["unpinned"]:
+                        fail(f"{name}: calls left unpinned, so {name} is not installed: "
+                             + "; ".join(found["unpinned"][:3]) + (" …" if len(found["unpinned"]) > 3 else ""))
+                    if found["unflagged"]:
+                        fail(f"{name}: calls left without the options of npx_flags, so {name} is not installed: "
+                             + "; ".join(found["unflagged"][:3]) + (" …" if len(found["unflagged"]) > 3 else ""))
+                    if missed or found["unpinned"] or found["unflagged"]:
+                        _drop_skill(new, out)
+                        continue
+                (new / ".devkit-source").write_text(f"{src['repo']}@{src['ref']} {rel} license={src.get('license')}"
+                                                    f"{pinned}\n")
+                _place_skill(new, out)
+            except OSError as e:  # shutil.Error included
+                fail(f"{name}: could not be copied to {tilde(out)} ({_copy_problem(e)}): {keep([name])}. Fix that, "
+                     f"then run dev install --only skills")
+                continue
             if name == "impeccable":  # its launcher would download the engine at its first run, inside a session
                 install_impeccable_engine(out, src["repo"])
             wanted[name] = out

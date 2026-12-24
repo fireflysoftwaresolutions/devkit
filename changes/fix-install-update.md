@@ -18,3 +18,6 @@
 - An update no longer removes the copy that a running session's hooks still use. After three updates, every hook of a
   session that was never restarted failed.
 - `dev install --version` of a release with no copy on this Mac says how to install it.
+- An update without network no longer takes your skills away. When a skill's source cannot be reached, or one of its
+  files cannot be copied, the skill stays as installed before, and `dev install` names it with the reason. It used to
+  unlink every skill of that source and report `✓ 0 skills linked`.
