@@ -405,8 +405,11 @@ def _list_command(top, runner) -> tuple:
             return None
         return found
     if name == "pytest":
-        return ex + ["--collect-only", "-q", "-p", "no:cacheprovider"], root, \
-            lambda out, d: [os.path.join(d, x) for x in dict.fromkeys(lines(out, r"(?m)^([^\s:]+\.py)::"))]
+        # a listing names its files from pytest's rootdir, wherever the command ran
+        return _pytest_exec(top, runner) + ["--collect-only", "-q", "-p", "no:cacheprovider"] + \
+            _pytest_suite(top, runner), root, \
+            lambda out, d: [os.path.join(_pytest_rootdir(top, d), x)
+                            for x in dict.fromkeys(lines(out, r"(?m)^([^\s:]+\.py)::"))]
     if name == "unittest":
         start = runner.get("start") or "."
         level = "." if runner.get("package") else start
@@ -765,21 +768,27 @@ def detect(top, repo=None) -> list:
         conftest = any(f.endswith("conftest.py") and (d == "" or f.startswith(d + "/")) for f in repo.existing)
         pytest = has(d, "pytest.ini") or "[tool.pytest" in texts or "[tool:pytest]" in texts or "[pytest]" in texts \
             or conftest or re.search(r"(?m)^\s*[\"']?pytest\b", texts) is not None
+        above = _pytest_above(repo, d, mine)
         if not (pytest or mine):
             continue
         venv, uv = _py_env(top, d)
         py = venv or sys.executable
-        if pytest:
+        start = next((s for s in ("tests", "test") if any(f.startswith((d + "/" if d else "") + s + "/")
+                                                         for f in mine)), ".")
+        unit = {"name": "unittest", "root": rel(d), "lang": "py", "exec": [py, "-m", "unittest"], "python": py,
+                "start": start,
+                "package": start != "." and os.path.isfile(os.path.join(absd(d), start, "__init__.py"))}
+        if pytest or above is not None:
             ex = [py, "-m", "pytest"]
             if uv and shutil.which("uv"):
                 ex = ["uv", "run", "pytest"]
             found.append({"name": "pytest", "root": rel(d), "lang": "py", "exec": ex, "python": py})
+            if above is not None:
+                found[-1]["run_from"] = rel(above)
+                if not pytest:  # nothing in the package itself says pytest: a declared unittest call wins (_declare)
+                    found[-1]["or_unittest"] = unit
         else:
-            start = next((s for s in ("tests", "test") if any(f.startswith((d + "/" if d else "") + s + "/")
-                                                             for f in mine)), ".")
-            found.append({"name": "unittest", "root": rel(d), "lang": "py", "exec": [py, "-m", "unittest"],
-                          "python": py, "start": start,
-                          "package": start != "." and os.path.isfile(os.path.join(absd(d), start, "__init__.py"))})
+            found.append(unit)
 
     # A Python project nested in a pytest runner's folder has a runner of its own: pytest run there for the whole suite
     # (no file arguments) would walk into it and collect its tests in the outer process
@@ -875,6 +884,25 @@ def detect(top, repo=None) -> list:
     return _declare(top, found, by_dir)
 
 
+def _pytest_above(repo, d, mine):
+    """The folder above package `d` whose pytest runs the package's test files `mine`, or None when `d` runs its own.
+    A package with no pytest configuration of its own takes the nearest one above it, as pytest does. That folder runs
+    the package's tests when its testpaths hold them, or when it is a uv workspace that has the package as a member:
+    their imports and ids then start there (`packages.a.tests.helpers`). Any other package runs in its own folder."""
+    rules = repo._pytest_rules(d) if d else None
+    if not rules or rules[0] == d or not any(repo._pytest_rules(f.rpartition("/")[0]) == rules for f in mine):
+        return None
+    base, testpaths, _ = rules
+    if testpaths:  # the files of `mine` are inside them: a file outside is no test here (_pytest_collects)
+        return base
+    text = _read(os.path.join(repo.top, base, "pyproject.toml"))
+    rel = d[len(base) + 1:] if base else d
+
+    def named(key):
+        return any(_glob_re(g.strip("/")).fullmatch(rel) for g in _toml_strings(text, ("tool.uv.workspace",), key) or ())
+    return base if named("members") and not named("exclude") else None
+
+
 def declared(top, by_dir=None) -> list:
     """The test commands the project declares, in the order they decide: [{command, cwd, source}] from the test_gate
     of its delivery policy (dev delivery), then the run steps of its CI workflows (as dev ci reads them), then each
@@ -923,6 +951,10 @@ def _declare(top, found, by_dir=None) -> list:
         if r:
             decls.append((r, decl))
     for x in found:
+        unit = x.pop("or_unittest", None)
+        if unit and any((r["name"], r["root"]) == ("unittest", x["root"]) for r, _ in decls):
+            x.clear()
+            x.update(unit)
         x["source"], x["declared_by"] = "inferred", ""
         for r, decl in decls:
             if r["name"] != x["name"] or r["root"] != x["root"]:
@@ -943,6 +975,7 @@ def _declare(top, found, by_dir=None) -> list:
                 if r.get(k) not in (None, [], {}):
                     x[k] = r[k]
             x.update(source="declared", declared_by=decl["source"], declared=decl["command"])
+            x.pop("run_from", None)  # the project says where this package's tests run: in its own folder
             break
     return found
 
@@ -1710,7 +1743,50 @@ def _pytest_collects(rules, f) -> bool:
 
 
 def _rootdir(top, runner) -> str:
-    return top if runner["root"] in (".", "") else os.path.join(top, runner["root"])
+    """The folder the runner's command runs in, which its file arguments and ids start from: its own (`root`), or the
+    one above it whose pytest runs its tests (`run_from`, _pytest_above)."""
+    root = runner.get("run_from") or runner["root"]
+    return top if root in (".", "") else os.path.join(top, root)
+
+
+def _pytest_rootdir(top, folder) -> str:
+    """The folder pytest names its tests from (its rootdir) when it runs in `folder`: the nearest one up to the top
+    that configures pytest, else `folder`. A JUnit report names a test from there, wherever the command ran."""
+    top, d = os.path.normpath(str(top)), os.path.normpath(str(folder))
+    while d == top or d.startswith(top + os.sep):
+        if _pytest_config(d, ""):
+            return d
+        if d == top:
+            break
+        d = os.path.dirname(d)
+    return str(folder)
+
+
+def _pytest_exec(top, runner) -> list:
+    """The runner's pytest command as it runs in _rootdir: `uv run` there still takes the package's environment."""
+    ex = list(runner.get("exec") or [])
+    if runner.get("run_from") and ex[:2] == ["uv", "run"]:
+        ex[2:2] = ["--project", os.path.relpath(os.path.join(top, runner["root"]), _rootdir(top, runner))]
+    return ex
+
+
+def _pytest_suite(top, runner) -> list:
+    """The arguments of the runner's whole pytest suite: none in its own folder; run from a folder above, the package's
+    folder, or the testpaths inside it."""
+    if not runner.get("run_from"):
+        return []
+    here = _rootdir(top, runner)
+    mine = os.path.relpath(os.path.join(top, runner["root"]), here).replace("\\", "/")
+    paths = [os.path.relpath(p, here).replace("\\", "/") for t in (_pytest_config(here, "") or ("", None, None))[1] or ()
+             for p in sorted(glob.glob(os.path.join(here, t)))]
+    inside = [p for p in dict.fromkeys(paths) if _under(p, mine)]
+    return [mine] if not inside or any(_under(mine, p) for p in paths) else inside
+
+
+def _pytest_arg(top, runner, i) -> str:
+    """A test id as an argument of the runner's pytest. A module that did not load is recorded by its file, relative to
+    the top, and the command may run in another folder."""
+    return _rel(top, runner, _id(i)) if isinstance(i, dict) and i.get("file") == _id(i) else _id(i)
 
 
 def _rel(top, runner, f) -> str:
@@ -1749,8 +1825,11 @@ def build_command(top, runner, files=(), ids=(), report=None, related=(), all_=F
     rel = [_rel(top, runner, f) for f in files]
     env, names, only = {}, [], ""
     if name == "pytest":  # the whole suite leaves out the nested Python projects, which their own runners run
-        argv = ex + ["-q"] + ([f"--junitxml={report}"] if report else []) + \
-            ([f"--ignore={n}" for n in runner.get("nested", ())] if all_ else rel + [_id(i) for i in ids])
+        mine = os.path.join(top, runner["root"])
+        argv = _pytest_exec(top, runner) + ["-q"] + ([f"--junitxml={report}"] if report else []) + \
+            ([f"--ignore={os.path.relpath(os.path.join(mine, n), _rootdir(top, runner))}"
+              for n in runner.get("nested", ())] + _pytest_suite(top, runner) if all_ else
+             rel + [_pytest_arg(top, runner, i) for i in ids])
     elif name == "unittest":
         start = runner.get("start") or "."
         sdir = os.path.join(_rootdir(top, runner), start)
@@ -1889,11 +1968,11 @@ _PYTEST_CONFIGS = (("pytest.ini", ""), (".pytest.ini", ""), ("pyproject.toml", "
 def _pytest_importlib(top, runner, env=None) -> bool:
     """Does pytest import this runner's tests in importlib mode: on its command, in PYTEST_ADDOPTS, or in the addopts
     of the configuration file pytest reads (the first of pytest.ini, .pytest.ini, pyproject.toml, tox.ini and
-    setup.cfg that configures pytest, in the runner's folder)?"""
+    setup.cfg that configures pytest, in the runner's folder or the nearest one above it that has one)?"""
     if _IMPORTLIB.search(" ".join(str(x) for x in runner.get("exec") or ())) or \
             _IMPORTLIB.search((env or {}).get("PYTEST_ADDOPTS") or os.environ.get("PYTEST_ADDOPTS") or ""):
         return True
-    root = _rootdir(top, runner)
+    root = _pytest_rootdir(top, _rootdir(top, runner))
     for name, section in _PYTEST_CONFIGS:
         text = _read(os.path.join(root, name))
         if text and (not section or section in text):
@@ -1907,7 +1986,7 @@ def _pytest_buckets(top, runner, files, ids) -> list:
     rootdir = _rootdir(top, runner)
     buckets = []  # [({module name: its file}, files, ids)]
     for kind, item, rel in [("f", f, _rel(top, runner, f)) for f in files] + \
-                           [("i", i, _id(i).split("::")[0]) for i in ids]:
+                           [("i", i, _pytest_arg(top, runner, i).split("::")[0]) for i in ids]:
         mod = _pytest_module(rootdir, rel)
         b = next((b for b in buckets if b[0].get(mod, rel) == rel), None)
         if b is None:
@@ -1966,12 +2045,23 @@ def _first_line(text: str, skip=()) -> str:
     return ""
 
 
-def _pytest_id(cls: str, name: str, base: str, top: str):
+def _pytest_file(parts, base, top, home) -> tuple:
+    """The test file a dotted name of pytest's JUnit report starts with -> (its path relative to `base`, the folder
+    the command ran in, how many of `parts` name it), or None. The name starts at pytest's rootdir (`home`), which is
+    a folder above `base` when the configuration is there: read from `base`, `packages/a/tests/…` would double."""
+    for root in dict.fromkeys((home, str(base), str(top))):
+        for i in range(len(parts), 0, -1):
+            path = os.path.join(root, *parts[:i]) + ".py"
+            if os.path.isfile(path):
+                return os.path.relpath(path, base).replace("\\", "/"), i
+    return None
+
+
+def _pytest_id(cls: str, name: str, base: str, top: str, home: str):
     parts = cls.split(".") if cls else []
-    for i in range(len(parts), 0, -1):
-        cand = "/".join(parts[:i]) + ".py"
-        if os.path.exists(os.path.join(base, cand)):
-            return "::".join([cand] + parts[i:] + [name]), _relto(top, os.path.join(base, cand))
+    hit = _pytest_file(parts, base, top, home)
+    if hit:
+        return "::".join([hit[0]] + parts[hit[1]:] + [name]), _relto(top, os.path.join(base, hit[0]))
     guess = "/".join(parts) + ".py" if parts else ""
     return "::".join([x for x in [guess, name] if x]), _relto(top, os.path.join(base, guess)) if guess else ""
 
@@ -2013,6 +2103,7 @@ def parse_junit(text, top, base, runner) -> list:
     if root is None:
         return []
     out = []
+    home = _pytest_rootdir(top, base) if runner == "pytest" else ""  # the folder its names start from
     for tc in root.iter("testcase"):
         name = tc.get("name") or ""
         cls = tc.get("classname") or tc.get("class") or ""
@@ -2022,10 +2113,11 @@ def parse_junit(text, top, base, runner) -> list:
         body = (bad.text or "") if bad is not None else ""
         msg = _first_line(bad.get("message") or "") if bad is not None else ""
         line = None
-        if runner == "pytest" and not cls and bad is not None and name and \
-                os.path.isfile(os.path.join(base, name.replace(".", "/") + ".py")):
+        module = _pytest_file(name.split("."), base, top, home) if runner == "pytest" and not cls and bad is not None \
+            and name else None
+        if module and module[1] == len(name.split(".")):
             # a module pytest could not collect: no class, named by its dotted module; the error is in the body
-            file = _relto(top, os.path.join(base, name.replace(".", "/") + ".py"))
+            file = _relto(top, os.path.join(base, module[0]))
             id_ = file
             hits = re.findall(r"(?m)^(\S+?\.py):(\d+):", body)
             pick = [h for h in hits if file.endswith(re.sub(r"^(?:\./)+", "", h[0]))]
@@ -2033,9 +2125,9 @@ def parse_junit(text, top, base, runner) -> list:
             errs = re.findall(r"(?m)^E\s+(\S.*)$", body)
             msg = errs[-1].strip() if errs else msg
         elif runner == "pytest":
-            id_, file = _pytest_id(cls, name, base, top)
+            id_, file = _pytest_id(cls, name, base, top, home)
             if tc.get("file"):
-                file = _relto(top, os.path.join(base, tc.get("file")))
+                file = _relto(top, os.path.join(home, tc.get("file")))
             hits = re.findall(r"(?m)^(\S+?\.py):(\d+):", body)
             pick = [h for h in hits if file.endswith(re.sub(r"^(?:\./)+", "", h[0]))] or hits
             line = int(pick[-1][1]) if pick else (int(tc.get("line")) + 1 if tc.get("line", "").isdigit() else None)
@@ -3132,15 +3224,18 @@ def _failed_groups(top, runners, st):
 def _run_step(top, groups, stream, json_out, kind, header):
     if not json_out:
         print(ui.section(header))
-    results = []
+    results, empty = [], []
     for r, sel in groups:
         with _run_log(top, r) as log:
             res = run_tests(top, r, files=sel.get("files", ()), ids=sel.get("ids", ()), related=sel.get("related", ()),
                             all_=sel.get("all", False), stream=stream, log=log)
+            if res["zero"] and sel.get("empty"):
+                empty.append(res)  # every test under its folder is a nested project's, which its own runner runs
+                continue
             results.append(res)
             if not json_out:
                 _show(res, top)
-    return {"kind": kind, "runs": results}
+    return {"kind": kind, "runs": results or empty}
 
 
 _LOGS_KEPT = 10  # per worktree, runner and root
@@ -3289,7 +3384,9 @@ def _flow(a, top, runners):
     paths = list(getattr(a, "paths", None) or [])
     if paths or a.all:
         if a.all:
-            groups = [(r, {"all": True}) for r in runners]
+            held = [owner(runners, t) for t in _Repo(top).tests]
+            groups = [(r, {"all": True, "empty": bool(r.get("nested")) and not any(o is r for o in held)})
+                      for r in runners]
             kind, header = "all", f"All tests · {len(groups)} runner(s)"
         else:
             groups, bad = _explicit(top, runners, paths)
