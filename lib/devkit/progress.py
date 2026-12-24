@@ -2631,8 +2631,34 @@ def _refuse_exclusions_alone(globs: list):
 
 
 def _scopes_overlap(a, b, top: str = "") -> list:
-    """coord.scopes_overlap by the rules of checkout `top` (_globs_overlap)."""
-    return coord.scopes_overlap(a, b, lambda x, y: _globs_overlap(x, y, top))
+    """coord.scopes_overlap by the rules of checkout `top` (_globs_overlap), each glob as written and, when its fixed
+    folder is or goes through a link, as the folder it leads to: two names of one folder hold the same files. An
+    exclusion written through a link leaves out only that name, so it keeps nothing apart (assign refuses new ones)."""
+    def both(x, y):
+        return _globs_overlap(x, y, top)
+    out = coord.scopes_overlap(a, b, both)
+    if not top:
+        return out
+    real = [{g: _through_link(g, top) for g in coord.split_scope(s)[0]} for s in (a, b)]
+    if not any(real[0].values()) and not any(real[1].values()):
+        return out
+    gone = ["!" + e for s in (a, b) for e in coord.split_scope(s)[1] if not _through_link(e, top)]
+    return out + [(x, y) for x, rx in real[0].items() for y, ry in real[1].items() if (x, y) not in out
+                  and (rx or ry) and coord.scopes_overlap([rx or x] + gone, [ry or y], both)]
+
+
+def _through_link(glob: str, top: str) -> str:
+    """A repository-relative glob whose fixed part (before the first wildcard) is or goes through a link in checkout
+    `top`: the same glob from the folder or file it leads to, absolute when that lies outside the checkout. '' when no
+    link is on the way."""
+    parts = [p for p in str(glob).split("/") if p not in ("", ".")]
+    k = next((i for i, p in enumerate(parts) if re.search(r"[*?\[]", p)), len(parts))
+    if str(glob).startswith(("/", "~")) or not k or not any(
+            os.path.islink(os.path.join(top, *parts[:i])) for i in range(1, k + 1)):
+        return ""
+    lands, home = core.real(os.path.join(top, *parts[:k])), core.real(top)
+    fixed = os.path.relpath(lands, home) if core.is_under(lands, home) else lands
+    return "/".join([fixed] + parts[k:]) + ("/" if str(glob).endswith("/") else "")
 
 
 def _tell_own_overlap(run: dict, s: dict, label: str, globs: list, checkout: str, top: str, now: float):

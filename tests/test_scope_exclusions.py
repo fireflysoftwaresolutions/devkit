@@ -169,6 +169,29 @@ class ReaderTests(Lanes):
         self.assertEqual(pg._scope_checkout([f"{self.repo}/lib/**", "!lib/old.py"], "", str(self.repo)),
                          str(self.repo))
 
+    def test_an_exclusion_through_a_link_is_refused_and_names_the_real_folder(self):
+        (self.repo / "lib" / "gen").mkdir()
+        (self.repo / "alias").symlink_to("lib/gen")
+        (self.repo / "out").symlink_to(self.root)
+        for scope, real in ((["**", "!alias/**"], "!lib/gen/**"), (["**", "!out/**"], "outside")):
+            with self.subTest(scope=scope):
+                with self.assertRaises(pg.StepError) as e:
+                    dispatch._repository_globs(scope, "", str(self.repo))
+                self.assertIn(real, str(e.exception))
+        self.assertEqual(dispatch._repository_globs(["**", "!lib/gen/**"], "", str(self.repo))[0],
+                         ["**", "!lib/gen/**"])
+
+    def test_two_scopes_that_reach_one_folder_through_a_link_overlap(self):
+        (self.repo / "lib" / "gen").mkdir()
+        (self.repo / "alias").symlink_to("lib/gen")
+        top = str(self.repo)
+        for a, b in ((["**", "!alias/**"], ["alias/**"]), (["lib/gen/**"], ["alias/**"]), (["lib/**"], ["alias/x.py"])):
+            with self.subTest(a=a, b=b):
+                self.assertTrue(pg._scopes_overlap(a, b, top))
+                self.assertTrue(pg._scopes_overlap(b, a, top))
+        self.assertEqual(pg._scopes_overlap(["lib/**", "!lib/gen/**"], ["alias/**"], top), [])
+        self.assertEqual(pg._scopes_overlap(["lib/*.py"], ["alias/**"], top), [])
+
     def test_a_lane_with_two_scoped_steps_claims_what_either_holds(self):
         # one step excludes the file another step of the lane names: the lane holds it, so nobody else may
         f = pg.RUNS / f"claude-{SID}.json"
