@@ -1118,6 +1118,29 @@ def _stub_gate(data: dict, sess: dict):
     return msg
 
 
+def _dead_findings(data: dict, sess: dict) -> tuple:
+    """(repository, the code the session's change added to the files the turn edited that surely nothing uses or that
+    can never run, or None). dead.stop_gate stops reading after dead.GATE_SECONDS. Fails open."""
+    try:
+        top, files = _turn_files(data, sess)
+        if not files:
+            return top, None
+        from . import dead
+        return top, dead.stop_gate(top, files, sess.get("head") or "", budget.wait(dead.GATE_SECONDS))
+    except Exception:
+        _log(f"stop dead code: {traceback.format_exc()[-300:]}")
+        return None, None
+
+
+def _dead_gate(data: dict, sess: dict):
+    """Dead code the turn added sends it back once: use it, delete it, or accept it with a reason. Fails open."""
+    top, msg = _dead_findings(data, sess)
+    if msg:
+        from . import audit
+        audit.record("dead.gate", top, msg[:300], "blocked")
+    return msg
+
+
 def _test_findings(data: dict, sess: dict) -> tuple:
     """(repository, the findings on the tests the turn edited that cannot fail, or None). Fails open."""
     try:
@@ -1225,7 +1248,7 @@ def turn_checklist(agent: str, data: dict, sess: dict) -> list:
     """What the Stop gate would ask at this point of the turn, so it reaches the agent before the end
     -> [(rule, text)] still open: handoff (the developer's commits newer than the project's note),
     skills (required skills not loaded for the files changed), tests (tests the turn edited that cannot fail), stubs
-    (unfinished work without a task). The Stop gate's own functions; nothing is marked as asked, each fails open.
+    (unfinished work without a task), dead (code the turn added that nothing uses). The Stop gate's own functions; nothing is marked as asked, each fails open.
     The status block is in every closing reminder."""
     items = []
     try:
@@ -1242,7 +1265,7 @@ def turn_checklist(agent: str, data: dict, sess: dict) -> list:
             items.append(("skills", why.replace("devkit: ", "", 1)))
     except Exception:
         _log(f"checklist skills: {traceback.format_exc()[-300:]}")
-    for rule, find in (("tests", _test_findings), ("stubs", _stub_findings)):
+    for rule, find in (("tests", _test_findings), ("stubs", _stub_findings), ("dead", _dead_findings)):
         msg = find(data, sess)[1]
         if msg:
             items.append((rule, msg))
@@ -1346,7 +1369,7 @@ def stop(agent: str):
         except Exception:
             _log(f"stop skills {agent}: {traceback.format_exc()[-300:]}")
         if dev_turn and not data.get("stop_hook_active"):
-            for rule, gate in (("stubs", _stub_gate), ("tests", _test_gate)):
+            for rule, gate in (("stubs", _stub_gate), ("tests", _test_gate), ("dead", _dead_gate)):
                 why = gate(data, sess)
                 if why:
                     reasons.append((rule, why))
@@ -1798,8 +1821,8 @@ def _check_writes(agent: str, data: dict):
         before = {k: tuple(v) if isinstance(v, list) else v for k, v in e["wt_before"].items()}  # JSON keeps lists
         paths = lanescope.written_paths(before, lanescope.worktree_state(e["wt_base"]))
         if paths:
-            progress.scope_written(agent, data.get("session_id") or "-", data["agent_id"], paths,
-                                   call=data if agent == "codex" else None)
+            progress.scope_written(agent, data.get("session_id") or "-", data["agent_id"], paths, call=data,
+                                   base=str(e["wt_base"]))
     except Exception as ex:
         _swallowed("scope-write", ex)
 
@@ -5004,7 +5027,7 @@ def subagent_stop(agent: str):
                 _patch_quietly(sf, before, sess)
                 out = {"decision": "block", "reason": f"devkit · {_who(name)}, your report {canary.roles_reason(roles)} "
                                                       f"Then end with the same report, fixed."}
-            if out is None and (lane or meta) and not stopped:  # the crew gates: proofs, skills, stubs, tests, lessons; once
+            if out is None and (lane or meta) and not stopped:  # the crew gates (gates.RULES), once
                 ref = copy.deepcopy(sess)
                 try:  # the name devkit's records give the member; an error there never skips the crew gates
                     lead = _lead_name(sess, run, lane, meta, aid, name, by_main)

@@ -73,7 +73,6 @@ COMPACTIONS = 20
 COUNTED = 50  # boundary uuids remembered, so the same bytes read again never count twice
 LANES = 8
 DECISIONS = 6
-MESSAGES = 6
 STEPS = 30
 IDS = 12  # decision and message ids a brief lists
 STATUS_MAX = 1200

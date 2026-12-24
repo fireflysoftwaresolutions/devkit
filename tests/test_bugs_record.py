@@ -5,7 +5,6 @@ detour, the payload schema, the bot-written record and its escaping, detour trus
 into a record."""
 import json
 import random
-import re
 import sys
 import unittest
 from pathlib import Path

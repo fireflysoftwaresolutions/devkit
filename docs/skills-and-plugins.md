@@ -93,9 +93,10 @@ its description and 28 of the 136 skills had none. **It costs about 15,000 more 
 | Claude Code's own limit, and the shorter session | `"skillListingBudgetFraction": 0.01` |
 | Nearly every description (2 of 136 without one), for 15,000 characters more again | `"skillListingBudgetFraction": 0.02` |
 
-Your value always wins, and so does a fixed size in `SLASH_COMMAND_TOOL_CHAR_BUDGET` under `env`. Removing the key
-brings devkit's value back at the next `dev install` or `dev config repair`. `dev doctor` shows the value in use in the
-row `skill list budget`, and `dev config diff` names it when it is missing. To see your own list, run `/context` for
+Your value always wins, and so does a fixed size in `SLASH_COMMAND_TOOL_CHAR_BUDGET` under `env`. Deleting the key after
+devkit wrote it is a choice too: `dev install` and `dev config repair` do not put it back, and Claude Code's own limit
+applies. To have devkit's value again, set `0.015` yourself. `dev doctor` shows what applies in the row
+`skill list budget`, and `dev config diff` names the key only before devkit has written it. To see your own list, run `/context` for
 its size and `/skill-doctor` for the skills you never use.
 
 Codex has a list of its own: names and locations within 2% of the context window, and from Codex CLI 0.176 no
@@ -548,7 +549,8 @@ Whatever changes outside devkit anyway shows as drift: at the session start, in 
 The session start tells each change in full once on this Mac. Later sessions only count it, with the command that lists
 it: "8 extensions still differ from what you accepted, as an earlier session said: `dev ext ls` lists them." Telling a
 change accepts nothing: it stays drift until you accept it. Another version, other files at the same version, or
-another extension is a new change, told in full again. A required extension that is off is told in full every time.
+another extension is a new change, told in full again. A session that does not see the extension, such as one in
+another project, changes nothing about what was told. A required extension that is off is told in full every time.
 
 | Drift | What it means | What to do |
 | --- | --- | --- |

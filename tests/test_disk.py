@@ -363,9 +363,14 @@ class ColimaTests(Sandbox):
         self.fake_colima()
         self.tool("colima", COLIMA.format(log=self.log, dir=self.root).replace("75359216", str(free_kb)))
         (self.root / "volumes.json").write_text(json.dumps(list(volumes)))
+        (self.root / "endpoint").write_text("unix:///Users/ada/.colima/default/docker.sock")
         self.tool("docker", f"""#!/bin/sh
 echo "docker $*" >> "{self.log}"
-case "$*" in "system df -v "*) cat "{self.root}/volumes.json" ;; esac
+echo "$1 $2 $DOCKER_HOST" >> "{self.root}/hosts"
+case "$*" in
+  "system df -v "*) cat "{self.root}/volumes.json" ;;
+  "context inspect "*) cat "{self.root}/endpoint" ;;
+esac
 """)
 
     # A full Docker disk fails every container write, and `docker system df` does not say how much is left.
@@ -449,6 +454,37 @@ case "$*" in "list --json") cat "{self.root}/colima.jsonl" ;; status) exit 0 ;; 
                 self.assertIn("the developer", out)
         self.assertEqual(self.volumes(developer=False, delete=False)[0], 0)  # anyone may read the list
 
+    # the docker command can talk to another machine (DOCKER_HOST, or its current context): nothing is deleted there,
+    # and the list names the machine it is about
+    def test_volumes_of_another_machine_are_listed_with_its_name_and_never_deleted(self):
+        self.leftovers()
+        for endpoint in ("ssh://ada@parcels.example.com", "tcp://10.0.0.7:2376", "tcp://127.0.0.1:2375", ""):
+            with self.subTest(endpoint):
+                (self.root / "endpoint").write_text(endpoint)
+                rc, out, asked, removed = self.volumes("delete 2")
+                self.assertEqual((rc, asked, removed), (1, [], []))
+                self.assertIn("nothing was deleted", out)
+                self.assertIn(endpoint or "did not say", out)
+                rc, out, _, _ = self.volumes(delete=False)
+                self.assertEqual(rc, 0)
+                self.assertIn(endpoint or "did not say", out)
+
+    # a terminal that switches the context while the question waits changes nothing: every call goes to the Docker the
+    # list named, and the question names it too
+    def test_what_is_deleted_is_on_the_local_docker_the_list_named(self):
+        for socket in ("unix:///Users/ada/.colima/default/docker.sock", "unix:///Users/ada/.docker/run/docker.sock"):
+            with self.subTest(socket):
+                self.log.write_text("")
+                self.leftovers()
+                (self.root / "endpoint").write_text(socket)
+                (self.root / "hosts").write_text("")
+                rc, out, asked, removed = self.volumes("delete 2")
+                self.assertEqual((rc, len(removed)), (0, 2), out)
+                self.assertIn(socket, out)
+                self.assertIn(socket, asked[0])
+                sent = {ln for ln in (self.root / "hosts").read_text().splitlines() if ln.startswith("volume rm")}
+                self.assertEqual(sent, {f"volume rm {socket}"})
+
     def test_delete_goes_with_volumes_only(self):
         self.leftovers()
         rc, _, err = run(cli.cmd_docker, argparse.Namespace(action="prune", delete=True))
@@ -462,6 +498,7 @@ case "$*" in "list --json") cat "{self.root}/colima.jsonl" ;; status) exit 0 ;; 
 echo "docker $*" >> "{self.log}"
 case "$*" in
   "system df -v "*) cat "{self.root}/volumes.json" ;;
+  "context inspect "*) cat "{self.root}/endpoint" ;;
   "volume rm {'a' * 64}") echo "Error response from daemon: remove a: volume is in use - [f00]" >&2; exit 1 ;;
 esac
 """)

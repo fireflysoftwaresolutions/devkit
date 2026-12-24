@@ -164,7 +164,9 @@ def independent(run: dict, step: dict, reviewer, who=None, review=None) -> bool:
 
 def scope(run: dict, aid: str) -> list:
     """The globs lane `aid` may write: the union of the scopes of the steps it holds, sorted. [] when it holds no
-    step, or only steps without a scope; progress.lane_scope tells those two apart for the edit check."""
+    step, or only steps without a scope; progress.lane_scope tells those two apart for the edit check. An exclusion
+    of one step counts for all of them here, so a lane never writes more than its steps say; what a lane keeps from
+    others is read step by step (scopes_overlap, progress._scoped_steps)."""
     return sorted({g for s in held(run, aid) for g in s.get("scope") or [] if isinstance(g, str) and g})
 
 
@@ -403,8 +405,8 @@ def check(run: dict, now: float, review=None, who=None) -> list:
     for i, a in enumerate(ids):
         for b in ids[i + 1:]:
             ga, gb = _scoped(run, a), _scoped(run, b)
-            clash = [(x, y) for x, ca in ga for y, cb in gb if (not ca or not cb or ca == cb)
-                     and not x.startswith(("/", "~")) and globs_overlap(x, y)]
+            clash = [pair for x, ca in ga for y, cb in gb if not ca or not cb or ca == cb
+                     for pair in scopes_overlap([g for g in x if not bare(g).startswith(("/", "~"))], y)]
             if clash:
                 out.append(f"I-separate: lanes {a} and {b} both hold {clash[0][0]} / {clash[0][1]}")
     count = sum(1 for s in plan if s.get("state") in DONE)
@@ -421,7 +423,9 @@ def check(run: dict, now: float, review=None, who=None) -> list:
 
 
 def _scoped(run: dict, aid: str) -> list:
-    return [(g, s.get("checkout") or "") for s in held(run, aid) for g in s.get("scope") or [] if isinstance(g, str)]
+    """[(scope, checkout)], one per step the lane holds: a step's exclusions count for its own globs only."""
+    return [([g for g in s["scope"] if isinstance(g, str)], s.get("checkout") or "") for s in held(run, aid)
+            if s.get("scope")]
 
 
 # --------------------------------------------------------------------------- scope globs
@@ -429,7 +433,51 @@ def _scoped(run: dict, aid: str) -> list:
 # as a whole segment matches any number of segments, none included. A glob that names a folder holds everything
 # under it: one that ends with `/` or `**`, one whose last segment has a wildcard (`src/*` matches the folder
 # src/studio), and a literal name that is a folder. A literal name that is a file (`docs/crew.md`) holds only
-# itself, so no other glob can reach a path under it.
+# itself, so no other glob can reach a path under it. A glob that starts with `!` is an exclusion: a path it matches
+# is not the scope's, wherever it stands in the list.
+
+EXCLUDES = "!"
+
+
+def bare(glob: str) -> str:
+    """A scope entry without the `!` that makes it an exclusion."""
+    return str(glob)[1:] if str(glob).startswith(EXCLUDES) else str(glob)
+
+
+def split_scope(globs) -> tuple:
+    """A scope's (globs it holds, globs it excludes, without their `!`)."""
+    entries = [g for g in globs or [] if isinstance(g, str) and g]
+    return [g for g in entries if not g.startswith(EXCLUDES)], [g[1:] for g in entries if g.startswith(EXCLUDES)]
+
+
+def scope_has(globs, hit, out=None) -> bool:
+    """Does a scope hold a path? `hit(glob)` says whether one glob matches it; `out(glob)`, the same for an exclusion
+    (default `hit`). The one rule every reader of a scope uses: some glob matches it, and no exclusion does."""
+    holds, excludes = split_scope(globs)
+    return any(hit(g) for g in holds) and not any((out or hit)(g) for g in excludes)
+
+
+def _covers(e: str, g: str) -> bool:
+    """Does glob `e` match every path glob `g` does? True only when that is certain, so a doubt reads as an overlap."""
+    e, g = str(e).casefold(), str(g).casefold()
+    if e == g:
+        return True
+    pat, segs = segments(e)[:-1], [s for s in g.split("/") if s not in ("", ".")]  # without the "**" for what lies under
+    if not any(_wild(s) for s in segs):
+        return any(segments_match(segs[:k], pat) for k in range(len(segs) + 1))
+    return "**" not in pat and len(pat) <= len(segs) and all(
+        s != "**" and (p in ("*", s) or not _wild(s) and fnmatch.fnmatchcase(s, p)) for p, s in zip(pat, segs))
+
+
+def scopes_overlap(a, b, overlap=None) -> list:
+    """The pairs of globs (one of scope `a`, one of `b`) that could hold one file, [] when the two scopes share none:
+    globs that overlap (`overlap(x, y)`, default globs_overlap), unless an exclusion of either scope covers all of one
+    of them. A pair whose shared files are excluded only in part, or in a way devkit cannot show, still counts."""
+    (held_a, out_a), (held_b, out_b) = split_scope(a), split_scope(b)
+    gone = out_a + out_b
+    return [(x, y) for x in held_a for y in held_b if (overlap or globs_overlap)(x, y)
+            and not any(_covers(e, x) or _covers(e, y) for e in gone)]
+
 
 def _wild(seg: str) -> bool:
     return any(c in seg for c in "*?[")

@@ -8,7 +8,6 @@ tests/test_codex_launch.py drives them. The Claude Code variants are in tests/te
 tests/test_coordination_identity.py. Run: python3 -m unittest tests.test_coordination_codex"""
 import json
 import os
-import shlex
 import sys
 import unittest
 from pathlib import Path

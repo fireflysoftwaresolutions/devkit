@@ -84,6 +84,7 @@ COMMANDS = [
         ("issue ls|view|create", "Issues, compact"),
         ("git … · gh …", "Escape hatches to git and gh, with the same policy checks"),
         ("stubs [--staged|--all]", "Unfinished work: stubs, placeholders, TODOs without a task (also checked on commit)"),
+        ("dead [--all] [--duplicates]", "Dead code: unused, unreachable, or copied; accept with a reason; never deletes"),
         ("test [run|plan|prove|audit]", "Tests: last failures first, then what your changes can affect; prove and "
                                         "audit check that tests can fail"),
         ("crew [show|brief|route|delegate|next|owner|ask|mode|decide|graph|rules|raci]",
@@ -5412,7 +5413,8 @@ def build_parser(only: str = None):
     x.add_argument("which", help="step number or part of its name")
     x.add_argument("--to", nargs="+", required=True, help="the subagent's description or name, e.g. Neo")
     x.add_argument("--scope", help="the files it owns, comma-separated globs; an edit outside them gets advice. "
-                                      "\"+a/**\" adds to the scope the step has, \"-a/**\" takes from it")
+                                      "\"!a/b.py\" leaves a file out; \"+a/**\" adds to the scope the step has, "
+                                      "\"-a/**\" takes from it")
     x.add_argument("--why", help="assign a member the crew's RACI does not make Responsible (recorded)")
     x.add_argument("--activity", help="the step's kind of work, an id from dev crew raci (backend, ux, …): it decides "
                                       "the RACI check and the approver, in any language")
@@ -5603,6 +5605,9 @@ def build_parser(only: str = None):
     if wanted("stubs"):
         from . import stubs as _stubs
         _stubs.register(add)
+    if wanted("dead"):
+        from . import dead as _dead
+        _dead.register(add)
     add("team", cmd_team, "Who is working on what, across machines and developers").add_argument(
         "--hours", type=float, default=24)
     p = add("initiative", cmd_initiative, "Cross-project initiatives (integrations, platforms, programmes)")
@@ -5962,8 +5967,10 @@ def main(argv=None) -> int:
     from . import audit
     track = audit.audited(argv)
     from .progress import CodexSessionError
+    from . import proofrun
     start = time.time()
     rc = 1
+    run = proofrun.recording(argv).__enter__()  # a proof's own result, for a call whose exit code is not its own
     try:
         rc = a.fn(a) or 0
         sys.stdout.flush()  # a reader that closed the pipe shows here, where it is handled, not in the flush at exit
@@ -5985,6 +5992,8 @@ def main(argv=None) -> int:
         rc = _crashed(argv, e)
         return rc
     finally:
+        run.rc = rc
+        run.__exit__(None, None, None)
         if track:
             try:
                 here = core.tilde(os.getcwd())

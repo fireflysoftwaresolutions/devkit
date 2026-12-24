@@ -31,6 +31,7 @@ import copy
 import errno
 import hashlib
 import json
+import marshal
 import os
 import re
 import shlex
@@ -706,7 +707,7 @@ def _ran_in_background(entry: dict, data: dict) -> bool:
 def call_closed(data: dict, ended: str = ""):
     """PostToolUse or PostToolUseFailure of a shell call, or the hook refused it: its entry leaves the ledger. A call
     that ran stays in the record of closed shell calls for SHELL_KEEP, {tool_use_id, caller, opened, closed,
-    cmd_sha256, background, ended, exited, reads (when it writes no file, call_reads)}, so write detection knows who
+    cmd_sha256, background, ended, exited, reads (when it writes no file, call_reads), else cmd (its start)}, so write detection knows who
     else had a writing shell call during a reading lane's call even when it closed first (scope_written), and the
     text pin knows which closed call may still have a running shell (identity._later_calls). `ended`: how the call
     ended when it got no clean result ("failed"; "" when it did); `exited`: a Claude Code foreground call that got its
@@ -738,7 +739,8 @@ def call_closed(data: dict, ended: str = ""):
                                  "background": background, "ended": ended,
                                  "exited": e.get("agent") == "claude" and not ended and not background
                                  and not interrupted,
-                                 **({"reads": True} if e.get("reads") else {}),
+                                 # what it ran, so a file it names is its write (scope_written)
+                                 **({"reads": True} if e.get("reads") else {"cmd": str(e.get("cmd") or "")[:2000]}),
                                  **({"edit_paths": e["edit_paths"]} if e.get("agent") == "codex" and
                                     e.get("edit_paths") else {})}])[-SHELL_MAX:]
     try:
@@ -1178,9 +1180,18 @@ def load_run(agent: str, sid: str):
     p = run_path(agent, sid)
     kept = _cached(p)
     if kept is not None:
-        return copy.deepcopy(kept)
+        return _own_copy(kept)
     run = _load_run(p)
-    return copy.deepcopy(run) if isinstance(run, dict) else run
+    return _own_copy(run) if isinstance(run, dict) else run
+
+
+def _own_copy(doc: dict) -> dict:
+    """A copy of a record its caller may change. A parsed record holds only what marshal takes, which copies it in a
+    fraction of deepcopy's time; every writer makes one inside its session's lock."""
+    try:
+        return marshal.loads(marshal.dumps(doc))
+    except ValueError:
+        return copy.deepcopy(doc)
 
 
 def peek_run(agent: str, sid: str):
@@ -1207,6 +1218,7 @@ def _load_run(p):
     mpath = _message_path(messaging.run_id(run))
     msig = _signature(mpath)
     canonical = state.load_bounded(mpath, messaging.STORE_MAX)
+    stored = {k: canonical.get(k) for k in _STORED_FIELDS} if canonical else None
     if canonical:
         if canonical.get("messaging_schema") != 2:
             raise messaging.MessageError("corrupt_state", "upgrade and restart for this messaging schema")
@@ -1217,8 +1229,14 @@ def _load_run(p):
             run[field] = canonical.get(field)
     if len(_READ) >= _READ_MAX:
         _READ.clear()
-    _READ[str(p)] = (sig, mpath, msig, run)
+    _READ[str(p)] = (sig, mpath, msig, run, stored)
     return run
+
+
+# what readers take from a run's message store (_load_run, run_of_prefix, _readable_message, crew_ack): the store is
+# written again only when one of them changed (_save)
+_STORED_FIELDS = ("messages", "decisions", "outbox", "settled", "run_id", "messaging_schema", "agent", "session",
+                  "started", "state")
 
 
 # what an older devkit's hooks turn on in the run file (a session not restarted after an upgrade knows no canonical
@@ -1398,18 +1416,23 @@ def _settle(run: dict):
 
 def _save(run: dict, touch_session: bool = True):
     """Write the run atomically through state, settled first (_settle) and in the coordination shape (_coord_shape).
-    The caller loaded it inside the same _tx."""
+    The caller loaded it inside the same _tx. The message store, first, and only when what it is read for changed
+    (_STORED_FIELDS) since this process read that very file: most saves change a step or a lane, and a second durable
+    copy of the run kept every other lane waiting."""
     _coord_shape(run)
     _settle(run)
     p = run_path(run["agent"], run["session"])
-    _READ.pop(str(p), None)
+    read = _READ.pop(str(p), None)
     with state.hold(p):
         _archive_settled(run, time.time())
         from . import messaging
-        canonical = messaging.migrate(run)
+        mpath = _message_path(messaging.run_id(run))
+        same = read is not None and read[4] is not None and read[1] == mpath and _signature(mpath) == read[2] \
+            and read[4] == {k: run.get(k) for k in _STORED_FIELDS}
+        canonical = dict(run) if same else messaging.migrate(run)  # the same messages were checked when they were read
         try:
-            state.replace(_message_path(canonical["run_id"]), canonical,
-                          durable=True, max_bytes=messaging.STORE_MAX)
+            if not same:
+                state.replace(mpath, canonical, durable=True, max_bytes=messaging.STORE_MAX)
         except (OSError, state.StateBusy) as error:
             raise messaging.MessageError("persistence_uncertain", "retry the same request key; " + str(error)) from error
         run.update(canonical)
@@ -2534,11 +2557,13 @@ def assign(which, label: str, cwd: str | None = None, now: float | None = None, 
             unknown = [g for g in gone if g not in had]
             if unknown:
                 raise StepError(f"“{s['name']}” has no {', '.join(unknown)} in its scope ({', '.join(had) or 'none'}): "
-                                f"take a glob out as it is written there")
+                                f"take a glob out as it is written there, or leave a file out of one with an "
+                                f"exclusion: --scope \"+!{coord.bare(unknown[0])}\"")
             globs = list(dict.fromkeys([g for g in had if g not in gone] + globs))
-            if not globs:
+            if not coord.split_scope(globs)[0]:
                 raise StepError(f"that leaves “{s['name']}” with no scope, so its lane could write any file: give the "
                                 f"scope it should have")
+        _refuse_exclusions_alone(globs)
         _tell_rewrites(run, s["name"], rewrites, now, checkout)
         _raci_assign(run, s, label, why, now, activity=activity, files=globs or None)
         _refuse_own_review(run, s, label)
@@ -2561,9 +2586,10 @@ def assign(which, label: str, cwd: str | None = None, now: float | None = None, 
             top = checkout or _scope_top(run, cwd)
             _tell_own_overlap(run, s, label, globs, checkout, top, now)
             for aid, lane in live:
-                held = coord.scope(run, aid)  # the files of the steps it runs, never a stored copy
                 if not _label_matches(label, lane) and _same_checkout(checkout, _lane_checkout(run, aid)):
-                    clash = list(dict.fromkeys(g for g in globs for h in held if _globs_overlap(g, h, top)))
+                    # the scopes of the steps it runs, never a stored copy
+                    clash = list(dict.fromkeys(g for x in coord.held(run, aid)
+                                               for g, _ in _scopes_overlap(globs, x.get("scope"), top)))
                     if clash:
                         raise StepError(_scope_clash(run, aid, lane, clash, globs, checkout, top))
             s["scope"] = globs
@@ -2597,6 +2623,44 @@ def _scope_change(scope: str) -> tuple:
     return tuple(dispatch._scope_entries(",".join(x[1:] for x in signed if x[0] == sign)) for sign in "+-")
 
 
+def _refuse_exclusions_alone(globs: list):
+    """A scope of exclusions only holds no file, and reads as if it held all the others."""
+    if globs and not coord.split_scope(globs)[0]:
+        raise StepError(f"--scope {', '.join(globs)} only leaves files out: name the files the step owns too, such as "
+                        f"--scope \"lib/**,{globs[0]}\"")
+
+
+def _scopes_overlap(a, b, top: str = "") -> list:
+    """coord.scopes_overlap by the rules of checkout `top` (_globs_overlap), each glob as written and, when its fixed
+    folder is or goes through a link, as the folder it leads to: two names of one folder hold the same files. An
+    exclusion written through a link leaves out only that name, so it keeps nothing apart (assign refuses new ones)."""
+    def both(x, y):
+        return _globs_overlap(x, y, top)
+    out = coord.scopes_overlap(a, b, both)
+    if not top:
+        return out
+    real = [{g: _through_link(g, top) for g in coord.split_scope(s)[0]} for s in (a, b)]
+    if not any(real[0].values()) and not any(real[1].values()):
+        return out
+    gone = ["!" + e for s in (a, b) for e in coord.split_scope(s)[1] if not _through_link(e, top)]
+    return out + [(x, y) for x, rx in real[0].items() for y, ry in real[1].items() if (x, y) not in out
+                  and (rx or ry) and coord.scopes_overlap([rx or x] + gone, [ry or y], both)]
+
+
+def _through_link(glob: str, top: str) -> str:
+    """A repository-relative glob whose fixed part (before the first wildcard) is or goes through a link in checkout
+    `top`: the same glob from the folder or file it leads to, absolute when that lies outside the checkout. '' when no
+    link is on the way."""
+    parts = [p for p in str(glob).split("/") if p not in ("", ".")]
+    k = next((i for i, p in enumerate(parts) if re.search(r"[*?\[]", p)), len(parts))
+    if str(glob).startswith(("/", "~")) or not k or not any(
+            os.path.islink(os.path.join(top, *parts[:i])) for i in range(1, k + 1)):
+        return ""
+    lands, home = core.real(os.path.join(top, *parts[:k])), core.real(top)
+    fixed = os.path.relpath(lands, home) if core.is_under(lands, home) else lands
+    return "/".join([fixed] + parts[k:]) + ("/" if str(glob).endswith("/") else "")
+
+
 def _tell_own_overlap(run: dict, s: dict, label: str, globs: list, checkout: str, top: str, now: float):
     """Tell the tech lead when the scope `globs` that step `s` gets overlaps the scope of another step of the same
     member (`label`) that a lane runs now, or that is done while a review of it is at work: one lane may run both, and
@@ -2614,8 +2678,7 @@ def _tell_own_overlap(run: dict, s: dict, label: str, globs: list, checkout: str
     me = member(label)
     mine = [x for x in run.get("plan") or [] if x is not s and x.get("label") and member(x["label"]) == me
             and _same_checkout(checkout, x.get("checkout") or "") and unsettled(x)]
-    both = [x["name"] for x in mine if any(_globs_overlap(g, h, top) for g in globs for h in x.get("scope") or []
-                                           if isinstance(h, str) and h)]
+    both = [x["name"] for x in mine if _scopes_overlap(globs, x.get("scope"), top)]
     if both:
         from . import crew
         _post(run, "devkit", "main", f"the scope of “{s['name']}” overlaps the scope of {_quoted_and(both)}, which "
@@ -2706,9 +2769,8 @@ def _scope_clash(run: dict, aid: str, lane: dict, clash: list, globs: list, chec
                     f"this member works in another worktree, give its paths there (--scope "
                     f"\"{_in_worktree(globs)}\"); else give each member different files, or wait until "
                     "they finish.")
-    step = next((x for x in coord.held(run, aid) if any(_globs_overlap(g, h, top) for g in clash
-                                                        for h in x.get("scope") or [])), None)
-    bind = ",".join(g if g.startswith(("/", "~")) else f"<their worktree>/{g}" for g in (step or {}).get("scope") or [])
+    step = next((x for x in coord.held(run, aid) if _scopes_overlap(globs, x.get("scope"), top)), None)
+    bind = _in_worktree((step or {}).get("scope") or [], "<their worktree>")
     if checkout:
         where = f"{who}'s scope names no checkout, so it holds {', '.join(held)} in every checkout, " \
                 f"{core.tilde(checkout)} too"
@@ -2725,10 +2787,12 @@ def _scope_clash(run: dict, aid: str, lane: dict, clash: list, globs: list, chec
            f"different worktrees, bind each scope to its own: {fix}."
 
 
-def _in_worktree(globs: list) -> str:
+def _in_worktree(globs: list, where: str = "<worktree>") -> str:
     """Each repository-relative glob as a path in the member's worktree, for an assign it can run: "<worktree>/a,
     <worktree>/b" (one placeholder for the first glob only left the others counting in every checkout)."""
-    return ",".join(f"<worktree>/{g}" for g in globs)
+    def put(g):
+        return g if g.startswith(("/", "~")) else f"{where}/{g}"
+    return ",".join("!" + put(coord.bare(g)) if g.startswith(coord.EXCLUDES) else put(g) for g in globs)
 
 
 def _tell_unqueued(run: dict, s: dict, lanes: list, label: str, now: float):
@@ -2964,6 +3028,7 @@ def _claim_lane(run: dict, aid: str, now: float, member_wide: bool = True, told=
         coord.claim(run, aid, now, why, named, member_wide, review=is_review_step, who=member_id)
         _remember_step(lane, s)
         _pass_on_unread(run, aid, s, now)
+        _tell_records(run, aid, s, now)
         lane.pop("unnamed", None)
         lane.pop("handed_over", None)
         _audit("crew.claim", s["name"], why, project=run.get("project") or "", agent_id=aid[:16])
@@ -3147,6 +3212,7 @@ def _take_step(run: dict, aid: str, s: dict, now: float) -> bool:
     coord.drop_intent(s)
     _remember_step(lane, s)
     _pass_on_unread(run, aid, s, now)
+    _tell_records(run, aid, s, now)
     lane.pop("handed_over", None)
     lane.pop("unnamed", None)
     return True
@@ -3235,9 +3301,18 @@ def _scope_checkout(globs: list, project: str, cwd: str | None) -> str:
     an absolute or ~ path inside it (`<worktree>/lib/**`); '' otherwise (a repository-relative glob, globs of two
     checkouts, or none). A repository-relative scope matches in every checkout, so it overlaps another member's in
     any of them; one that names its checkout overlaps only a scope of the same checkout or of none (_same_checkout):
-    the same files of two worktrees are merge work, not two members writing one file."""
+    the same files of two worktrees are merge work, not two members writing one file. Its exclusions follow: one given
+    as a path of another checkout is refused, since it would leave out nothing the scope holds."""
+    globs, excludes = coord.split_scope(globs)
     if not globs or not all(str(g).startswith(("/", "~")) for g in globs):
         return ""
+    if any(g.startswith(("/", "~")) for g in excludes):
+        home, theirs = (_scope_checkout(x, project, cwd) for x in (
+            globs, [g for g in excludes if g.startswith(("/", "~"))]))
+        if home and theirs != home:
+            raise StepError(f"the scope counts in {core.tilde(home)}, and an exclusion names files outside it: give it "
+                            f"relative to the repository, or in that checkout")
+        return home
     from . import lanescope
     tops = _checkouts(lanescope.scope_base(project, cwd or os.getcwd()))
     held = set()
@@ -3289,11 +3364,6 @@ def _tell_rewrites(run: dict, step: str, rewrites: list, now: float, checkout: s
 #   - a relative glob counts from its repository and holds no path outside it (a `..` segment), `**` included; an
 #     absolute or ~ glob names a folder anywhere (a scratch folder, the project's plans) and holds absolute paths;
 #   - on a volume that ignores case (macOS's default), `Readme.md` and `README.md` are one file to both checks.
-
-def _glob_segments(glob: str) -> list:
-    """A scope glob as its segments, ending with the "**" that holds what lies under a folder it matches."""
-    return coord.segments(glob)
-
 
 _FOLDS = {}
 
@@ -3358,8 +3428,9 @@ def _globs_overlap(a: str, b: str, top: str = "") -> bool:
 
 
 def _in_globs(rel_path: str, globs) -> bool:
-    """A repo-relative path is held by one of a scope's globs ("lib/parser/**", "docs/", "README.md"): scope_match."""
-    return any(scope_match(rel_path, g) for g in globs or [] if isinstance(g, str))
+    """A repo-relative path is held by a scope: one of its globs ("lib/parser/**", "docs/", "README.md") matches it,
+    and none of its exclusions ("!lib/parser/generated/**") does (coord.scope_has, scope_match)."""
+    return coord.scope_has(globs, lambda g: scope_match(rel_path, g))
 
 
 def running_agents(run) -> list:
@@ -6719,6 +6790,9 @@ def plan_lines(run: dict, now: float, only=None) -> list:
         if changed:
             parts.append("changed by another lane: " + ", ".join(f"{p} ({by}, {c})" for p, by, c in changed[:5])
                          + (f" and {len(changed) - 5} more" if len(changed) > 5 else ""))
+        proven = _records_of(run, s) if s.get("state") not in DONE else []
+        if proven:
+            parts.append("proof by record: " + "; ".join(f"{', '.join(p)} ({n})" for n, p in proven))
         who = "".join(f" · {p}" for p in parts)
         if s.get("state") in ("done", "running"):
             tm = f" · {fmt_min(step_minutes(run, s, now))} of ~{fmt_about(s.get('est') or 0)}"
@@ -7308,10 +7382,12 @@ def _run_event(agent, sid, fn):
             run = load_run(agent, sid)
             if not run or run.get("state") == "done":
                 return
+            was = _own_copy(run)
             run = normalize(run)
             expire_stale(run)
             fn(run)
-            _save(run, touch_session=False)
+            if run != was:  # most hooks change nothing: a write would only keep the other lanes waiting
+                _save(run, touch_session=False)
     except Exception:
         pass
 
@@ -7694,6 +7770,10 @@ def bind(agent: str, data: dict, now: float | None = None, resume: bool = True):
             lane.get("parent", "main") != "main":
         return
     f = session_path(agent, sid)
+    if lane.get("state") == "running" and lane.get("binding") == "exact" and "assigned_steps" in lane and \
+            coord.claimable(run, aid, _launch_named(run, aid, lane), review=is_review_step, who=member_id) is None \
+            and (((state.read(f) or {}).get("subagents") or {}).get(aid) or {}).get("launch"):
+        return  # at work, bound, and nothing waits for it: no lock, which every other lane's hooks need
     if not lane and ((state.read(f) or {}).get("subagents") or {}).get(aid, {}).get("launch"):
         return  # bound, in a session without a run
     with state.hold(f):
@@ -8670,6 +8750,7 @@ def _on_subagent(agent: str, data: dict, started: bool, now: float | None = None
         token = tokens.get(aid) if isinstance(tokens, dict) else None
         judged = (s.get(gates.HEARD) or {}).get(aid) if isinstance(s.get(gates.HEARD), dict) else None
         judged = judged if isinstance(judged, dict) else {}
+        records = (s.get(gates.RECORDS) or {}).get(aid) if isinstance(s.get(gates.RECORDS), dict) else None
         spent = []
 
         def finish(run, rsid=sid):
@@ -8698,6 +8779,7 @@ def _on_subagent(agent: str, data: dict, started: bool, now: float | None = None
             spent.append(passed)
             heard = judged if not passed and _passed_now(judged.get("ts"), lane or {}, now) else None
             why = "" if passed else _unpassed_why(report, heard, findings)
+            _keep_records(run, aid, records, now)
             _end_lane_steps(run, lane or {}, aid, report, now, agent, rsid, passed=passed, heard=heard, unpassed=why)
             _lane_verdicts(run, lane or {}, aid, passed, now, agent, rsid, heard, why)
             # what the gates still found goes in the session's own run, once
@@ -8712,6 +8794,10 @@ def _on_subagent(agent: str, data: dict, started: bool, now: float | None = None
             tokens.pop(aid, None)
             if not tokens:
                 s.pop(gates.PASSED, None)
+        if records:
+            s[gates.RECORDS].pop(aid, None)
+            if not s[gates.RECORDS]:
+                s.pop(gates.RECORDS)
         if judged:  # spent on this stop, as a pass is
             s[gates.HEARD].pop(aid, None)
             if not s[gates.HEARD]:
@@ -8755,20 +8841,8 @@ def _shown(paths: list) -> str:
     return ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
 
 
-def _shell_writers(run: dict, calls: list, chain: set) -> set:
-    """Of the callers of these shell calls (ledger entries or closed records), those whose shell may write files:
-    main (the tech lead), and each lane outside the reading lane's chain that works with build or all tools, a
-    helper's call counting for the lanes above it. A call that reads (call_reads) counts for nobody."""
-    callers = {str(e.get("caller") or "") for e in calls if not e.get("reads") and
-               not (run.get("agent") == "codex" and "edit_paths" in e)}
-    out = {"main"} if "main" in callers else set()
-    for c in callers - {"main", ""}:
-        out.update(k for k in lane_chain(run, c) if k not in chain and lane_tools(run, k) in ("build", "all"))
-    return out
-
-
 def _certain_writes(writes: dict) -> list:
-    """The files of a lane's scope_writes that nobody else could have written (a record from before the certain list
+    """The files of a lane's scope_writes that its own command names and no other call does (a record from before the certain list
     names its paths when its certainty is certain)."""
     if "certain" in writes:
         return list(writes.get("certain") or [])
@@ -8786,70 +8860,75 @@ POSSIBLE_WRITES_S = 15 * 60  # seconds between two notices that a reading lane m
 
 
 def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None = None,
-                  call: dict | None = None) -> dict | None:
-    """A review or read-only lane's shell call wrote these files (write detection). A file is credited to whoever's
-    own edit call (Write, Edit, MultiEdit, Codex apply_patch) touched that path during the call (note_edit: a build
-    lane, its helper or the tech lead, never the reading lane itself): devkit audits it as attributed and flags
-    nothing, since the edit record is exact. An edit tool's temporary file (<file>.tmp.<pid>.<hex>) counts as its
-    file. Every other file is held against the reading lane in `scope_writes`. It is "possible" when another writer
-    was at work on it: an edit call of that file still in flight (edits_open: the tool writes before its result is
-    recorded), or a shell call that overlapped the reading lane's call, still open or already closed (open_calls,
-    shells_since), whose caller, for a file in a working build lane's scope, must be that lane or the tech lead.
-    Codex also keeps accepted patch calls pending or closed, as possible writers only of their declared paths. A call
-    that writes no file (call_reads: `git status`, `dev watch --wait`) makes nobody a writer. With no such writer it
-    is "certain": a script of the reading lane can write into a working member's scope, so a scope alone is no alibi.
-    Only a certain file makes the lane's report unverified (_end_member_step). An open step whose scope holds a held
-    file keeps it (`other_writes`), which the review step after it lists; Morpheus gets one short crew notice naming
-    the files and the possible writers; and the audit trail a scope.write record per certainty. -> the lane's
-    scope_writes, or None without a lane or when it has none."""
+                  call: dict | None = None, base: str = "") -> dict | None:
+    """Files changed in the checkout `base` during a review or read-only lane's shell call (write detection). Each is
+    credited to the tool call that names it as its own change, never to whoever is left when the others are ruled out:
+    - an edit call (Write, Edit, MultiEdit, Codex apply_patch) of any other caller for that file, done during the call
+      (edits_since) or still in flight (edits_open: the tool writes before its result is recorded). An edit tool's
+      temporary file (<file>.tmp.<pid>.<hex>) counts as its file;
+    - a shell call that overlapped the reading lane's, open or closed (open_calls, shells_since), whose command names
+      the file and may write it (_names_write).
+    A file only other callers' calls name is theirs: audited as attributed, and nothing is flagged. One the reading
+    lane's own command names is held against it in `scope_writes`: "certain" when no other call names it, "possible"
+    when one does. A file no call names is the reading lane's too, certain, when nobody else could have written it
+    (_nobody_else); else it has an unknown writer (a script, a test that writes, a program outside the session): nobody
+    is accused, and the tech lead hears of it once (_tell_unknown_writes). Only a certain file makes the lane's report
+    unverified (_end_member_step). An open step whose scope holds a held or unknown file keeps it
+    (`other_writes`), which the review step after it lists; the audit trail gets a scope.write record per kind. -> the
+    lane's scope_writes, or None without a lane or when it has none."""
     from . import crew
     now = now or time.time()
     paths = sorted({str(p) for p in paths or [] if p})
     if not paths:
         return None
-    states = lane_states(load_run(agent, sid) or {}, now, own=True)  # read before the lock: it reads other runs
+    # every call is read before the lock: commands are parsed, and the other lanes' hooks wait for that lock
+    calls = open_calls(sid, now)
+    current = call_entry(call) if call else {}
+    base = base or current.get("wt_base") or ""
+    start = current.get("ts") or min((e.get("ts") or now for e in calls if e.get("caller") == aid),
+                                    default=now - CALL_TTL)
+    shells = [e for e in calls + shells_since(sid, start, now) if not e.get("reads")]
+    edits = edits_since(sid, start, now) + edits_open(sid, now)
+
+    def matches(path, rel):
+        return core.real(path) == core.real(os.path.join(base, rel)) if base else _edited(path, rel)
+
+    def naming(p):  # [(caller, by an edit tool)] of the tool calls that name file `p` as changed
+        names = {p, _EDIT_TEMP.sub("", p)}  # an edit tool writes <file>.tmp.<pid>.<hex>, then renames it
+        out = [(str(e.get("caller")), True) for e in edits if any(matches(e.get("path"), n) for n in names)]
+        for e in shells:
+            if e.get("edit_paths"):  # a Codex patch call names its files, never a command
+                hit = any(matches(x, n) for x in e["edit_paths"] for n in names)
+            else:
+                hit = any(_names_write(base, n, str(e.get("cmd") or "")) for n in names)
+            if hit:
+                out.append((str(e.get("caller") or ""), False))
+        return out
+    named = {p: naming(p) for p in paths}
+    alone = not all(named.values()) and _nobody_else(agent, sid, aid, base, start, now, calls, edits)
     with _tx(agent, sid):
         run = load_run(agent, sid)
         lane = ((run or {}).get("agents") or {}).get(aid)
         if not lane:
             return None
         chain = set(lane_chain(run, aid))
-        builders = [k for k, v in run["agents"].items() if k not in chain and v.get("state") == "running"
-                    and (states.get(k) or {}).get("state", "working") == "working"
-                    and lane_tools(run, k) in ("build", "all")]
-        layers = {k: lane_scope(run, k) for k in builders}
-        calls = open_calls(sid, now)
-        current = call_entry(call) if agent == "codex" and call else {}
-        start = current.get("ts") or min((e.get("ts") or now for e in calls if e.get("caller") == aid),
-                                        default=now - CALL_TTL)
-        overlap = calls + shells_since(sid, start, now)
-        shells = _shell_writers(run, overlap, chain)  # who else had a writing shell call
-        edits = [e for e in edits_since(sid, start, now) if str(e.get("caller") or "") not in chain]
-        inflight = [e for e in edits_open(sid, now) if str(e.get("caller") or "") not in chain]
-        base = current.get("wt_base")
-
-        def matches(path, rel):
-            return core.real(path) == core.real(os.path.join(base, rel)) if base else _edited(path, rel)
-
-        owned, held, maybe_by = {}, {}, {}  # credited by edit; held against the reading lane; possible files by writers
+        alone = alone and not any(k != aid for k, _ in running_agents(run))  # a lane may have started meanwhile
+        owned, held, maybe_by, unknown, by_exclusion = {}, {}, {}, [], []
         for p in paths:
-            names = {p, _EDIT_TEMP.sub("", p)}  # an edit tool writes <file>.tmp.<pid>.<hex>, then renames it
-            by = next((str(e.get("caller")) for e in edits for n in names if matches(e.get("path"), n)), None)
-            if by:
-                owned.setdefault(by, []).append(p)
-                continue
-            holders = {k for k in builders for n in names if layers[k] and in_scope(n, layers[k])}
-            editing = {str(e.get("caller")) for e in inflight for n in names if matches(e.get("path"), n)}
-            pending = _shell_writers(run, [{k: v for k, v in e.items() if k != "edit_paths"} for e in overlap
-                                          if agent == "codex" and base and
-                                          any(matches(path, p) for path in e.get("edit_paths") or [])], chain)
-            candidates = shells | pending
-            by_shell = ((candidates & holders) if holders else candidates - {"main"}) | (candidates & {"main"})
-            writers = sorted((by_shell | editing) - {"main"}) + sorted((by_shell | editing) & {"main"})
-            held.setdefault("possible" if writers else "certain", []).append(p)
-            if writers:
-                how = "the shell call of" if set(writers) <= by_shell else "written by"
-                maybe_by.setdefault((tuple(writers), how), []).append(p)
+            # the reading lane's own edit call is advice's to judge, never evidence here
+            who_ = list(dict.fromkeys(k for k, edit in named[p] if not (edit and k in chain)))
+            others = [k for k in who_ if k not in chain]
+            if not who_ and alone:
+                held.setdefault("certain", []).append(p)
+                by_exclusion.append(p)
+            elif not who_:
+                unknown.append(p)
+            elif len(others) == len(who_):
+                owned.setdefault(others[0], []).append(p)
+            else:
+                held.setdefault("possible" if others else "certain", []).append(p)
+                if others:
+                    maybe_by.setdefault(tuple(sorted(others)), []).append(p)
         who = lane.get("persona") or lane.get("label") or aid
         name = crew.who(who)
         loose = sorted(p for files in held.values() for p in files)
@@ -8862,12 +8941,16 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
             for c, files in held.items():
                 marked += [n for n in _mark_other_writes(run, files, chain, aid, name, c, now) if n not in marked]
             level = "review-only" if lane_tools(run, aid) == "review" else "read-only"
-            maybe = [f"{_shown(files)} (possibly {how} {_or_names(run, list(ks))})"
-                     for (ks, how), files in maybe_by.items()]
+            maybe = [f"{_shown(files)} (possibly the shell call of {_or_names(run, list(ks))})"
+                     for ks, files in maybe_by.items()]
             if held.get("certain"):
-                text = (f"devkit: {name} works {level}, and its shell call wrote {_shown(held['certain'])} while no "
-                        "other writer was at work. Its report counts as unverified: check the change (git diff), keep "
-                        "or revert it, then close its step with evidence." +
+                by_name = [p for p in held["certain"] if p not in by_exclusion]
+                why = "; ".join(x for x in (
+                    f"its command names {_shown(by_name)}, and no other call does" if by_name else "",
+                    f"no call names {_shown(by_exclusion)}, and {NOBODY_ELSE}" if by_exclusion else "") if x)
+                text = (f"devkit: {name} works {level}, and its shell call wrote {_shown(held['certain'])}: {why}. Its "
+                        "report counts as unverified: check the change (git diff), keep or revert it, then close its "
+                        "step with evidence." +
                         (f" Also changed during it: {'; '.join(maybe)}." if maybe else ""))
             else:
                 text = (f"devkit: during a shell call of {name}, which works {level}, {' and '.join(maybe)} changed; "
@@ -8878,18 +8961,133 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
             if held.get("certain") or now - (lane.get("writes_told") or 0) >= POSSIBLE_WRITES_S:
                 lane["writes_told"] = now
                 _post(run, aid, "main", text + listed, now, from_name="devkit", kind="notice")
+        if unknown:
+            _mark_other_writes(run, unknown, chain, "", "unknown writer", "unknown", now)
+            _tell_unknown_writes(run, unknown, now)
+        if loose or unknown:
             _save(run)
         writes = dict(lane.get("scope_writes") or {}) or None
     for k, mine in owned.items():
         _audit("scope.write", _name_of(run, k), f"attributed: {', '.join(mine[:20])}"[:600], "attributed",
                lane=k[:16], paths=mine[:20], count=len(mine), project=run.get("project") or "",
-               why=f"edited by {_name_of(run, k)} with its own edit tool during {who}'s shell call")
+               why=f"a tool call of {_name_of(run, k)} during {who}'s shell call names it")
     for c, files in held.items():
-        extra = {"severity": "warning"} if c == "certain" else \
-            {"writers": sorted({_name_of(run, k) for ks, _ in maybe_by for k in ks})}
+        extra = {"severity": "warning", **({"why": f"no call names {_shown(by_exclusion)}, and {NOBODY_ELSE}"}
+                                           if by_exclusion else {})} if c == "certain" else \
+            {"writers": sorted({_name_of(run, k) for ks in maybe_by for k in ks})}
         _audit("scope.write", who, f"{c}: {', '.join(files[:20])}"[:600], "detected", lane=aid[:16],
                paths=files[:20], certainty=c, count=len(files), project=run.get("project") or "", **extra)
+    if unknown:
+        _audit("scope.write", "unknown writer", f"unknown: {', '.join(unknown[:20])}"[:600], "detected",
+               paths=unknown[:20], certainty="unknown", count=len(unknown), project=run.get("project") or "",
+               why=f"changed during {who}'s shell call, and no tool call names it")
     return writes
+
+
+NOBODY_ELSE = ("nobody else could have written it: no other crew member works or left a command running, the tech lead "
+               "had no call that writes, and no other agent session is open in this checkout")
+# a command that may leave a process of its own behind when its call ends: `… &`, nohup, setsid, disown
+_DETACHES = re.compile(r"(?<![&>|])&(?![&>\d])|\b(?:nohup|setsid|disown)\b")
+
+
+def _nobody_else(agent: str, sid: str, aid: str, base: str, start: float, now: float, calls: list, edits: list) -> bool:
+    """Is lane `aid` the only one that could have written into checkout `base` since `start`? True only when devkit can
+    read all of it and finds nobody else; anything it cannot read makes it False, so a doubt accuses nobody:
+    - no other lane of the run, a helper's or its member's included, works or ended since `start`, and no launch waits
+      for its agent; none of the ended ones left a command running in the background;
+    - no other caller has a call open that may write, ran one or an edit since `start`, or ran one whose process may
+      still live (it failed, was cut off, or detached a process). A call that only reads (call_reads), such as the
+      tech lead's `dev watch --wait`, writes nothing;
+    - the tech lead has no command in the background but one that only reads;
+    - no other agent session is live in that checkout (_other_session_in).
+    Codex keeps no record devkit can read of the commands that run on after their result, so there it is False."""
+    from . import continuity, gates
+    try:
+        if agent != "claude" or not base:
+            return False
+        sess, run = state.read(session_path(agent, sid)), load_run(agent, sid)
+        if not isinstance(sess, dict) or not isinstance(run, dict):
+            return False
+        lanes_ = {k: v for k, v in (run.get("agents") or {}).items() if k != aid}
+        if any(v.get("state") == "running" or not isinstance(v.get("finished"), (int, float)) or v["finished"] >= start
+               for v in lanes_.values()) or any(k != aid for k in sess.get("subagents") or {}):
+            return False
+        if any(v.get("state") == "pending" and now - (v.get("ts") or now) < LAUNCH_TTL
+               for v in (sess.get("launches") or {}).values() if isinstance(v, dict)):
+            return False
+        if any(str(e.get("caller")) != aid for e in edits) or \
+                any(str(e.get("caller")) != aid and not e.get("reads") for e in calls):
+            return False
+        for c in shells_since(sid, 0, now, strict=True):
+            if str(c.get("caller")) == aid or c.get("reads"):
+                continue
+            left = not c.get("exited") and not c.get("background")  # the transcript says how a background one ended
+            if (c.get("closed") or now) >= start or left or _DETACHES.search(str(c.get("cmd") or "")):
+                return False
+        main = str(sess.get("transcript") or "")
+        for path in [main] + [continuity.member_transcript(main, k) for k in lanes_]:
+            if not path or not 0 < os.path.getsize(path) <= gates.MAX_BYTES:  # past it, only the end would be read
+                return False
+            for job in gates.background_work(path):
+                if job["id"] != aid and not call_reads(job["command"], base):
+                    return False
+        return not _other_session_in(base, agent, sid)
+    except Exception:  # noqa: BLE001 - what cannot be read rules nobody out
+        return False
+
+
+def _other_session_in(base: str, agent: str, sid: str) -> bool:
+    """May another agent session of this Mac be at work in checkout `base`: one whose record names it, a folder in it or
+    one that holds it (a session started in ~), or whose run has a working lane there? A session that ended, whose
+    process is gone, or whose conversation goes on under a newer id is none; one whose record or process devkit cannot
+    read may be."""
+    from . import approvals
+    here = core.real(base)
+    for f in SESSIONS.glob("*.json"):
+        rec = state.read(f)
+        if not isinstance(rec, dict):
+            return True
+        if (rec.get("agent"), str(rec.get("session"))) == (agent, str(sid)) or rec.get("ended") or \
+                rec.get("superseded_by") or rec.get("run_moved_to"):
+            continue
+        if approvals.pid_alive(rec.get("pid"), rec.get("pid_start")) is False:
+            continue
+        run = load_run(str(rec.get("agent") or ""), str(rec.get("session") or ""))
+        places = [rec.get("top") or rec.get("cwd") or here] + [
+            v.get("checkout") for _, v in running_agents(run or {}) if v.get("checkout")]
+        if any(core.is_under(here, core.real(str(p))) or core.is_under(core.real(str(p)), here) for p in places):
+            return True
+    return False
+
+
+def _names_write(base: str, rel: str, cmd: str) -> bool:
+    """Does shell command `cmd` name file `rel` of checkout `base` and write it, or run a program that may
+    (gates._shell_write: a redirection into it, sed -i, cp, a script that names it)? A command that only reads it, or a
+    test run of it, does not. Without a checkout the path is taken as the command writes it."""
+    from . import gates
+    top = base or os.sep
+    try:
+        return bool(gates._shell_write(top, os.path.realpath(os.path.join(top, rel)), cmd))
+    except Exception:
+        return False  # a command the reader cannot take ties nothing
+
+
+def _tell_unknown_writes(run: dict, paths: list, now: float):
+    """Files whose writer no tool call names: the tech lead hears of each once in the run, the new ones of
+    POSSIBLE_WRITES_S together, by file and never by member. `unknown_writes` keeps them ({path: told})."""
+    kept = run.setdefault("unknown_writes", {})
+    for p in paths:
+        kept.setdefault(p, False)
+    while len(kept) > 200:
+        kept.pop(next(iter(kept)))
+    new = [p for p, told in kept.items() if not told]
+    if not new or now - (run.get("unknown_told") or 0) < POSSIBLE_WRITES_S:
+        return
+    run["unknown_told"] = now
+    kept.update({p: True for p in new})
+    _post(run, "devkit", "main", f"devkit: {_shown(new)} changed, and no tool call of the session names "
+          f"{'it' if len(new) == 1 else 'them'}: unknown writer (a script or a test that writes, or a program outside "
+          f"the session). Nobody's report changes; check with git diff", now, from_name="devkit", kind="notice")
 
 
 def _mark_other_writes(run: dict, files: list, chain: set, by: str, by_name: str, certainty: str, now: float) -> list:
@@ -9096,6 +9294,35 @@ def _tell_reviewed_already(run: dict, st: dict, now: float):
               f"\"{r['name']}\" --why \"reviewed in {st['name']}\")", now, from_name="devkit")
 
 
+def _keep_records(run: dict, aid: str, proofs, now: float):
+    """Lane `aid` ended with proofs that rest on devkit's own record of a wrapped call (gates.RECORDS): its steps keep
+    them (`by_record`), the plan's lines of their reviews name them, and a reviewer at work on one hears it now; one
+    that starts later hears it when it takes the review (_tell_records)."""
+    proofs = [str(p) for p in proofs or [] if p]
+    mine = [s for s in run.get("plan") or [] if proofs and s.get("owner") == aid and not is_review_step(s)]
+    for s in mine:
+        s["by_record"] = proofs
+    for r in run.get("plan") or []:
+        if mine and r.get("state") == "running" and (r.get("owner") or "main") != "main":
+            _tell_records(run, r["owner"], r, now, {s["name"] for s in mine})
+
+
+def _records_of(run: dict, r: dict, only=None) -> list:
+    """[(step, its proofs by record)] of the work review `r` follows; `only`: those step names."""
+    steps = _by_name(run.get("plan") or [])
+    return [(n, steps[n]["by_record"]) for n in r.get("after") or [] if (steps.get(n) or {}).get("by_record")
+            and (only is None or n in only)] if is_review_step(r) else []
+
+
+def _tell_records(run: dict, aid: str, r: dict, now: float, only=None):
+    """The lane that reviews `r` hears which proofs of the work it follows rest on a record."""
+    got = _records_of(run, r, only)
+    if got:
+        _post(run, "devkit", aid, "devkit: " + "; ".join(f"{', '.join(p)} of “{_short(n)}”" for n, p in got) + " passed "
+              "by devkit's own record of a wrapped call (a pipe, a redirect): run it yourself", now, from_name="devkit",
+              kind="notice")
+
+
 def _closer(run: dict, st: dict) -> str:
     """Who last closed done step `st`: a lane's id (its own, an approval's or a review's), or "main" for the tech
     lead, as the close kept it (`closed_by`, _finish_step); for a step closed before steps kept it, the run's history,
@@ -9149,7 +9376,7 @@ def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now
     state_, why, check = approvals.ending(lane, report)
     sure = _certain_writes(lane.get("scope_writes") or {})
     if state_ == "done" and sure:
-        state_, why = "unverified", f"its shell call wrote {', '.join(sure[:3])} while no other writer was at work"
+        state_, why = "unverified", f"its shell call wrote {', '.join(sure[:3])}, which no other call names"
     own = _review_check(lane, st) if approvals.is_review(st) else ""
     if state_ == "done" and own and approvals.glyph(own) != "✓":
         state_, why = "unverified", (f"its last record of this review is “{_short(own, 90)}”, not ✓, whatever its "
@@ -9277,7 +9504,7 @@ def _worked_on_since(run: dict, st: dict, since: float, sid: str) -> str:
             return True
         if who == "main" or scope:
             return False
-        return not held(path, [g for x in others(who) for g in x.get("scope") or []], rel)
+        return not any(held(path, x["scope"], rel) for x in others(who) if x.get("scope"))
 
     for k, a in lanes.items():
         lane = agents.get(k) or {}
@@ -9355,8 +9582,8 @@ def _edit_in_scope(path: str, globs: list, tops: list) -> bool:
         ap = core.real(p)
         top = next((t for t in tops if core.is_under(ap, t)), "")
         rel = os.path.relpath(ap, top) if top else ""
-    return any(scope_match(p, g) if g.startswith(("/", "~")) else bool(rel) and scope_match(rel, g)
-               for g in globs if isinstance(g, str) and g)
+    return coord.scope_has(globs, lambda g: scope_match(p, g) if g.startswith(("/", "~")) else
+                           bool(rel) and scope_match(rel, g))
 
 
 def _review_check(lane: dict, st: dict) -> str:

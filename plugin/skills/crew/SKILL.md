@@ -462,11 +462,11 @@ them).
    member's own helpers, and agents devkit has no launch record of, get no line.
 2. **The step ends on evidence.** It ends done only with a Check ✓ in the report or the member's own
    `dev progress step --check`; otherwise it shows as unverified, for you to close with evidence or reopen
-   (`dev progress reopen <step> --why "…"`). A review or read-only member whose shell call wrote files ends
-   unverified too, until you check the diff. Write detection credits a file to another writer only while that writer
-   was at work on it: an edit of the file still in flight (yours included), or a writing shell call that overlapped
-   (when a builder's scope holds the file, only that builder's or yours). A scope alone credits nobody. The review
-   step after it lists the files another lane changed there.
+   (`dev progress reopen <step> --why "…"`). A review or read-only member whose shell command wrote a file it names
+   ends unverified too, until you check the diff. Write detection credits a changed file to the caller whose edit or
+   shell command names it (yours included). A file no call names is the read-only member's when nobody else
+   could have written it: no other lane, call of yours, or agent session was at work in that checkout. Otherwise its
+   writer is unknown: you hear of it once, nobody's report changes, and you check it with `git diff`. The review step after it lists the files changed there.
    Reopening a step flags the finished steps that used it for a recheck: the flag clears when they finish again, or
    with `dev progress confirm <step> --why "…"` once you checked that their work still holds.
 3. **Review steps start on unverified work.** A review step (its kind of work is review, or its member works

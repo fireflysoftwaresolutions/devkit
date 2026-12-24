@@ -1902,6 +1902,7 @@
       "devkit": [
         "dev crew ask",
         "dev crew graph",
+        "dev dead",
         "dev pr diff",
         "dev progress step",
         "dev sec scan",
@@ -1930,7 +1931,7 @@
         },
         {
           "phase": "Check",
-          "do": "Correctness first, then the acceptance criteria (each has a test, and its red run is recorded: `dev test red --show`), tests, security, performance and fit with the codebase. Read a fix as strictly as a feature: what does it open, and how would somebody go around it?",
+          "do": "Correctness first, then the acceptance criteria (each has a test, and its red run is recorded: `dev test red --show`), tests, security, performance and fit with the codebase. Read a fix as strictly as a feature: what does it open, and how would somebody go around it? Read what `dev dead` finds, reasons included.",
           "skills": [
             "testing",
             "sharp-edges"
@@ -1938,7 +1939,8 @@
           "devkit": [
             "dev test audit",
             "dev test red",
-            "dev stubs"
+            "dev stubs",
+            "dev dead"
           ],
           "gate": "each dimension is checked"
         },

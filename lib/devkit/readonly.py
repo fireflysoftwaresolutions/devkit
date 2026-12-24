@@ -164,7 +164,7 @@ _RO_GIT_GLOBAL = frozenset({"--no-pager", "-P", "--no-optional-locks", "--litera
 _RO_GH_READ = frozenset({"view", "list", "diff", "checks", "status"})
 # the work-management reads (overview, standup, report, team, initiatives, plans) change no record: they refresh only
 # devkit's own caches of pull requests and agent providers, as `dev status` does (`dev report -o` writes, refused)
-_RO_DEV = {"status": None, "grep": None, "find": None, "files": None, "diff": None, "stubs": None, "help": None,
+_RO_DEV = {"status": None, "grep": None, "find": None, "files": None, "diff": None, "stubs": None, "dead": None, "help": None,
            "version": None, "sec": ("scan",), "test": ("", "run", "plan", "audit", "prove"),
            "pr": ("diff",), "docs": ("check",),
            "plan": ("", "ls", "show"), "overview": None, "standup": None, "report": None, "team": None,
@@ -787,6 +787,8 @@ def _dev_reason(args) -> str | None:
             return "`dev audit --publish` commits the audit trail to the handoff repository, and `-o` writes a file"
         if sub == "report" and dev_sets(args, "-o", "--out"):
             return "`dev report -o` writes a file"
+        if sub == "dead" and dev_sets(args, "--accept", "--baseline", "--prune"):
+            return "`dev dead --accept`, `--baseline` and `--prune` write the list of accepted findings"
         return None
     return f"{code_span('dev ' + (' '.join(pos[:2]) or '…'))} changes devkit's records or the repository"
 

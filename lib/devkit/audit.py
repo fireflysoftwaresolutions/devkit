@@ -468,6 +468,7 @@ COMMAND_ARGS = {
     "crew route": "task:text*", "crew rules": "", "crew set": "name:name field:name value:text+",
     "crew show": "name:name+", "crew sync": "",
     "dashboard": "action:name?",
+    "dead": "paths:name*",
     "delivery": "", "delivery apply": "",
     "desktop": "action:name",
     "diagram": "rest:text...",
@@ -629,15 +630,15 @@ NAME_TEXT = {
 # dev's options that take no value: with TEXT_OPTIONS and NAME_OPTIONS, every option name dev's parser knows
 FLAG_OPTIONS = frozenset((
     "--abort --accept-ci --affected --age --all --all-branches --all-jobs --all-projects --allow-behind --amend "
-    "--apply --as-pinned --ast --auto --auto-only --cached --case-sensitive --changed --ci-passed --claim --commands "
-    "--comment --comments --continue --count --cross --delete --discard --draft --dry-run --edit --fail-fast "
+    "--apply --as-pinned --ast --auto --auto-only --baseline --cached --case-sensitive --changed --ci-passed --claim --commands "
+    "--comment --comments --continue --count --cross --delete --discard --draft --dry-run --duplicates --edit --fail-fast "
     "--failed --fill --final --finish --fixed --for-chat --force --force-in-use --force-with-lease --forced-colors --full-path "
     "--github --global --help --history --ignore-case --include-heavy --interactive --isolated-imports --json "
     "--keep-branch --keep-going --later --latest --lift --list --listed --local --mark-passed --markdown --md --members "
     "--merge --mermaid --mine --move --name-only --names --new --no-check --no-copy --no-deps --no-git --no-index "
     "--no-open --no-prose --no-push --no-template --no-validate --now --offline --old-format --online --open --outline "
     "--outside "
-    "--patch --pending --pending-launch --prerelease --preview --public --publish --queue --quiet --ready --rebase "
+    "--patch --pending --pending-launch --prerelease --preview --prune --public --publish --queue --quiet --ready --rebase "
     "--record --recursive --refresh --regex --regions --remote --remove --replace --request-changes --resume --run "
     "--safe --scheduled --security --show --sign --skip --skip-heavy --skip-packages --squash --staged --standby --stat "
     "--stdin --stop --strict --syntax --tab --tasks --team --tracked --untraced --untriaged --unverified --unwip --urgent "
@@ -2150,6 +2151,7 @@ ACTIONS = {
     "git.backup": ("data", "info"), "git.backup-skipped": ("data", "notice"), "git.embargo": ("decision", "notice"),
     "branch": ("data", "notice"),  # branch.pruned: a merged branch deleted (remote, local, its worktree) and how merged
     "stubs.gate": ("refusal", "warning"), "tests.gate": ("refusal", "warning"),
+    "dead.gate": ("refusal", "warning"),
     "stop": ("refusal", "notice"), "stop.prevented": ("lifecycle", "info"),
     "config": ("config", "notice"), "config.blocked": ("security", "warning"),
     "canary": ("lifecycle", "notice"),
@@ -2926,6 +2928,8 @@ def _changes(argv: list) -> bool:
         return False
     if cmd in ("free", "gc"):  # the plan only reads; item numbers, --safe and --apply delete
         return any(x in ("--apply", "--safe") or x.isdigit() for x in argv[1:])
+    if cmd == "dead":  # a finding is accepted, or an acceptance ends
+        return any(x.split("=")[0] in ("--accept", "--baseline", "--prune") for x in argv[1:])
     if cmd == "branch" and sub == "prune":  # the listing only reads; --apply deletes
         return "--apply" in argv
     if cmd == "crew" and sub == "route":

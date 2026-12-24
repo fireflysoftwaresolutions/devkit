@@ -8,7 +8,6 @@ import io
 import json
 import time
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from test_lessons_base import A, DAY, LessonCase

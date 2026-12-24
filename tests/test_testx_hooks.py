@@ -208,6 +208,53 @@ class UnittestAroundTests(unittest.TestCase):
         self.assertEqual(self.ROUND, proven({"tests/test_fee.py": AROUND}, base=base))
 
 
+GROUPS = """
+    import asyncio
+    import unittest
+    import fee
+
+
+    async def costs_two():
+        assert fee.fee(1) == 2
+
+
+    async def together():
+        async with asyncio.TaskGroup() as group:
+            group.create_task(costs_two())
+
+
+    class T(unittest.IsolatedAsyncioTestCase):
+        async def test_body(self):
+            async with asyncio.TaskGroup() as group:
+                group.create_task(costs_two())
+
+        async def test_cleanup(self):
+            self.addAsyncCleanup(together)
+
+
+    class S(unittest.TestCase):
+        def setUp(self):
+            asyncio.run(together())
+
+        def test_set_up(self):
+            self.assertTrue(fee)
+    """
+
+
+@unittest.skipIf(sys.version_info < (3, 11), "asyncio.TaskGroup and exception groups need Python 3.11")
+class ExceptionGroupTests(unittest.TestCase):
+    # a task group raises its tasks' failures as a group, whose traceback is printed as a tree: `  |   File …`
+    ROUND = {"test_body": "proves the change", "test_cleanup": testx._SETUP_STOPPED, "test_set_up": testx._SETUP_STOPPED}
+
+    def test_a_task_that_fails_in_the_body_fails_the_body(self):
+        self.assertEqual(self.ROUND, proven({"tests/test_fee.py": GROUPS}))
+
+    @unittest.skipUnless(importlib.util.find_spec("pytest"), "the Python that runs this suite has no pytest")
+    def test_pytest_tells_them_apart_too(self):
+        base = dict(FEE, **{"pytest.ini": "[pytest]\npythonpath = .\n"})
+        self.assertEqual(self.ROUND, proven({"tests/test_fee.py": GROUPS}, base=base))
+
+
 class PytestAroundTests(Folder):
     def stopped(self, body):
         top = self.folder({"tests/test_fee.py": AROUND})

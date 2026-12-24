@@ -555,6 +555,8 @@ ENFORCEMENT = (
      "devkit.gates.crew_gates", "enforced"),
     ("E-tests-fail", "A member's new tests can fail", "SubagentStop: the crew gates", "devkit.gates.crew_gates",
      "enforced"),
+    ("E-dead", "A member's change adds no code that surely nothing uses, without a reason", "SubagentStop: the crew gates",
+     "devkit.gates.crew_gates", "enforced"),
     ("E-lessons", "A member records a lesson after a repeated refusal", "SubagentStop: the crew gates",
      "devkit.gates.crew_gates", "enforced"),
     ("E-background", "A member's background commands have ended before it reports (Claude Code; the tech lead is "
@@ -1102,8 +1104,9 @@ def brief_skills(m: dict, task: str = "", globs=None, agent: str = "claude", act
     one does not. Never from the task's words. -> (skills, [why])."""
     out, why = list(m.get("skills") or []), []
     try:
-        from . import skillguard
-        rules = skillguard.rules_for_activity(activity) + [r for r, _ in skillguard.rules_for_files(list(globs or []))]
+        from . import coord, skillguard
+        rules = skillguard.rules_for_activity(activity) + [
+            r for r, _ in skillguard.rules_for_files(coord.split_scope(globs)[0])]
         for r in rules:
             add = [s for s in skillguard.required(r, agent) if s not in out]
             if add:
@@ -1118,7 +1121,7 @@ def _skill_lines(m: dict, skills: list, why: list, globs, roster) -> list:
     """The brief's skills, the ones the crew gates check first: the skills of the member's procedure phases
     (gates.gated_skills, each with its phases) and those the skill rules require for the files of its scope; then the
     rest its role or kind of work lists. A brief never calls a gated skill optional."""
-    from . import gates, skillguard
+    from . import coord, gates, skillguard
     path = lambda s: f": `{core.tilde(p)}`" if (p := skillguard.skill_path(s)) else ""  # noqa: E731
     phases = {}
     try:
@@ -1126,7 +1129,7 @@ def _skill_lines(m: dict, skills: list, why: list, globs, roster) -> list:
             phases.setdefault(g["skill"], [])
             if g.get("phase") and g["phase"] not in phases[g["skill"]]:
                 phases[g["skill"]].append(g["phase"])
-        for r, _ in skillguard.rules_for_files(list(globs or [])):
+        for r, _ in skillguard.rules_for_files(coord.split_scope(globs)[0]):
             for s in skillguard.required(r, "claude"):
                 phases.setdefault(s, [])
     except Exception:

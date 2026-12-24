@@ -113,17 +113,22 @@ BUNDLES_KEPT = 3  # the newest bundles that stay, as many as the pinned copies (
 _BUNDLE = re.compile(r"devkit-(\d+\.\d+\.\d+)\.mcpb")
 
 
-def prune_bundles(keep: int = BUNDLES_KEPT) -> list:
+def prune_bundles(keep: int = BUNDLES_KEPT) -> tuple:
     """Remove the bundles devkit packed for older versions: the newest `keep` by version stay, and this version's.
     Only regular files named as pack() names them; Claude Desktop keeps its own unpacked copy of what it installed.
-    -> the names removed, oldest first."""
-    folder = dist_dir()
-    found = [(core.version_key(m.group(1)), f) for f in (folder.iterdir() if folder.is_dir() else ())
-             for m in [_BUNDLE.fullmatch(f.name)] if m and f.is_file() and not f.is_symlink()]
-    old = [f for _, f in sorted(found)[:-keep] if f.name != f"devkit-{core.VERSION}.mcpb"]
-    for f in old:
-        f.unlink(missing_ok=True)
-    return [f.name for f in old]
+    -> (the names removed, oldest first; why the others could not be, or ""): old bundles harm nothing, so a folder
+    that cannot be written never stops an install."""
+    folder, removed = dist_dir(), []
+    try:
+        found = [(core.version_key(m.group(1)), f) for f in (folder.iterdir() if folder.is_dir() else ())
+                 for m in [_BUNDLE.fullmatch(f.name)] if m and f.is_file() and not f.is_symlink()]
+        for _, f in sorted(found)[:-keep]:
+            if f.name != f"devkit-{core.VERSION}.mcpb":
+                f.unlink(missing_ok=True)
+                removed.append(f.name)
+    except OSError as e:
+        return removed, f"{e.strerror or e}: {tilde(e.filename or folder)}"
+    return removed, ""
 
 
 def _mcpb(*args, timeout=300):

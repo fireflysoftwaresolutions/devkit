@@ -242,7 +242,7 @@ def file_activities(files, roster=None, text: str = "") -> list:
     counts, order = {}, []
     for f in files or []:
         f = str(f or "").strip()
-        if not f:
+        if not f or f.startswith("!"):  # a file the scope leaves out says nothing about the work
             continue
         own = next((a for a in acts if _glob_hit(f, a.get("files") or [])), None)
         who = next((w for globs, w in FILE_HINTS if _glob_hit(f, globs)), None)

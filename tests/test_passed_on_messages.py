@@ -8,6 +8,7 @@
 import contextlib
 import io
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -90,15 +91,15 @@ class DecisionReasonTests(Scenario):
 
 class PossibleWriteNoticeTests(Scenario):
     def test_the_tech_lead_hears_of_possible_writes_of_one_lane_once_in_a_while(self):
+        self.t0 = time.time() - 20 * 60  # the last call opens now: an expired one's audit reads the ledger at that time
         pg.start("Invoices", plan=["export=20m"], now=self.m(0))
         launch("a_ser", "devkit:seraph", "Seraph: read the export", at=self.m(1))
         launch("a_tank", "devkit:tank", "Tank: export", at=self.m(1))
-        pg.call_opened("claude", {"session_id": "s1", "tool_use_id": "t1", "agent_id": "a_tank", "tool_name": "Bash",
-                                  "tool_input": {"command": "make export"}, "cwd": "/"}, now=self.m(2))
         for minute, name in ((2.1, "a.csv"), (3, "b.csv"), (4, "c.csv"), (20, "d.csv")):
-            pg.call_opened("claude", {"session_id": "s1", "tool_use_id": f"t{name}", "agent_id": "a_tank",
-                                      "tool_name": "Bash", "tool_input": {"command": "make export"}, "cwd": "/"},
-                           now=self.m(minute))
+            for aid in ("a_tank", "a_ser"):  # both lanes' commands name the file
+                pg.call_opened("claude", {"session_id": "s1", "tool_use_id": f"{aid}{name}", "agent_id": aid,
+                                          "tool_name": "Bash", "tool_input": {"command": f"cp seed.csv {name}"},
+                                          "cwd": "/"}, now=self.m(minute))
             pg.scope_written("claude", "s1", "a_ser", [name], now=self.m(minute))
         told = [m["text"] for m in self.run_()["messages"] if "during a shell call" in m["text"]]
         self.assertEqual(["a.csv" in t or "d.csv" in t for t in told], [True, True])

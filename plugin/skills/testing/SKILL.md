@@ -172,11 +172,19 @@ be flaky, and the flaky test goes in the handoff note.
 
 Record the findings as tasks (`dev task add`) and lessons when a mistake could repeat (`learning-loop`).
 
+## 8. Leave no dead code
+
+`dev dead` lists what your change adds or leaves that nothing uses, or that can never run; the end of a turn sends sure
+findings back. Use it, or delete it with its tests. Code that something outside the repository calls stays with its
+reason: `dev dead --accept "<id>: <why>"`, and commit `.devkit/dead-code.json`. Do not add a call, a mention, or a test
+only to silence it. A `likely` finding is a question: look for who uses the name before you delete it. In an old
+project, start with `dev dead --baseline --why "…"`, so that only new dead code fails.
+
 ## Done when
 
 - Every new test was red before the code (`dev test red`), fails without your change (`dev test prove`), and passes with
   it. In a run with a risk, no planted fault survives without a reason (`dev test mutants`).
-- `dev test audit --changed` reports no high findings.
+- `dev test audit --changed` reports no high findings, and `dev dead` no sure ones.
 - The affected tests pass (`dev test`), and the full suite passed once before the push (`dev ci --run`).
 
 For lesson-prevention evidence, ordinary `dev test prove` is causal output only. Use

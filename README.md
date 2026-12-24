@@ -177,6 +177,7 @@ stage's guide is in [Concepts › From plan to operate](docs/concepts.md#from-pl
 | Local CI | `dev ci --run` runs what GitHub CI runs, on your Mac, before the one push: it skips what only makes sense on a runner, says why for each step, resumes after a fix, and records the evidence `dev push` needs | [Run CI on your Mac](docs/local-ci.md) |
 | Testing | `dev test` runs the last failures first, then only what your changes can break; `dev test red` records that new tests failed before the code, `dev test prove` checks that they fail without the change, `dev test audit` finds tests that cannot fail, and `dev test mutants` plants faults where a mistake costs most; `dev ci --run --resume` repeats only what a fix affects | [Testing](docs/testing.md) |
 | Unfinished work | `dev stubs` finds TODOs, placeholders, and stubs without a task; the end of a turn sends them back, and a commit that would take them gets a warning | [Commands › Quality](docs/commands.md#quality) |
+| Dead code | `dev dead` finds code nothing uses, code that can never run, and copied blocks; a change that adds some goes back, unless a reason the team shares keeps it | [Dead and duplicated code](docs/dead-code.md) |
 | Files | `dev files`, `find`, `grep`, and `diff` with compact, capped output; `dev rm`, `mv`, and `cp` with the Trash, undo, and refusals instead of lost work | [Commands › Files](docs/commands.md#files) |
 | Lessons | Blameless lessons from mistakes, recalled before the work they apply to, measured by exposure and observed repeats, screened before any agent sees them, turned into tests and lesson rules when they repeat, and consolidated every night by `dev sleep` without losing any that still matter | [Lessons](docs/lessons.md) |
 | Bug registry | When devkit itself fails, agents get the known detour from a public registry in GitHub Issues, share the ones they find under trust rules, and report what nobody solved, with devkit facts only; votes rank the bugs for hotfixes | [The bug registry](docs/bug-registry.md) |
@@ -289,7 +290,7 @@ follows one change through them.
 | [Continuity](docs/continuity.md) | What a session keeps through compaction, resume, and `/clear`, and `dev session brief` |
 | [Sessions on one Mac](docs/sessions.md) | Agent sessions on this Mac: see the others, talk, claim a shared resource, escalate to you |
 | [Progress and communication](docs/progress-and-communication.md) | `dev progress`, the time model and ETA, notifications, waiting and waking, `dev time`, message templates, status reports |
-| [Commands](docs/commands.md) | Every `dev` command and option, including git and GitHub, `dev progress`, `dev crew`, `dev test`, `dev stubs`, lessons, jobs, the file commands, and `dev ci` |
+| [Commands](docs/commands.md) | Every `dev` command and option, including git and GitHub, `dev progress`, `dev crew`, `dev test`, `dev stubs`, `dev dead`, lessons, jobs, the file commands, and `dev ci` |
 | [Dashboard](docs/dashboard.md) | The live command center: the server, Now, the views, Background work, the crew, drawers, shortcuts, routes |
 | [Configuration](docs/configuration.md) | Every key of `~/.config/devkit/config.json`, personal rules, environment variables |
 | [Agent setup](docs/agent-setup.md) | What is configured in Claude Code and Codex, hooks, devkit always on |

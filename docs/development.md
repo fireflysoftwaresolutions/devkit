@@ -55,11 +55,13 @@ lib/devkit/
   raci.py               the crew's RACI: who does, approves, is consulted on, and is informed about each kind of work
   dispatch.py           routing work to a crew member, delegation between members, dispatch of ready work
   gates.py              what a crew member owes before it stops (SubagentStop)
+  proofrun.py           what a proof command records of its own run, for the gates
   selfcheck.py          the consistency checks: the parts of devkit that describe each other, compared
   completion.py         dev completion: zsh and bash completion generated from the parser, and its live values
   state.py              serialized, atomic writes of the session and run records
   scope.py              whether a turn is development work
   stubs.py              dev stubs: unfinished work in delivered code
+  dead.py · deadread.py     dev dead: dead and copied code, what the team accepts; what each language defines and uses
   testx.py · testaudit.py   dev test: failed first, then the blast radius, dev test prove; dev test audit
   delivery.py           dev delivery: detect, recommend, and record a delivery policy; the tag check
   fs.py                 dev files, find, grep, diff, rm, mv, and cp: token-light and recoverable

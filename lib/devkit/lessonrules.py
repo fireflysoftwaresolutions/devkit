@@ -656,11 +656,6 @@ def scopes_for(project: str = "", initiatives=()) -> list:
     return [s for s in [project] + [f"initiatives/{i}" for i in initiatives or ()] + ["global"] if s]
 
 
-def problems_text(limit: int = 3) -> str:
-    """PROBLEMS as one line, for a log or a listing."""
-    return "; ".join(PROBLEMS[:limit]) + (f" (+{len(PROBLEMS) - limit} more)" if len(PROBLEMS) > limit else "")
-
-
 # --------------------------------------------------------------------------- devkit's own shell rules
 
 _KEYWORDS = frozenset(("while", "until", "do", "if", "then", "elif", "else", "!", "time", "{", "for"))
