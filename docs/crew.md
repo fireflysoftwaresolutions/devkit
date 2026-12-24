@@ -849,8 +849,22 @@ stop is judged again: a clean report with Check ✓ passes, so a review it finis
 findings approves nothing; it is audited as `crew.gate` let through, and its findings reach the tech lead in one
 notice. On Codex, the gates read a member's executed command without devkit's own stamps in front of it.
 
+A stop the gates give no pass is told with its reason, in the tech lead's notice and in the history of each step it
+touches: the missing item, the report's own Check when it is not ✓, or that the gates did not judge the stop (they ran
+out of time, or the transcript could not be read).
+
+**A verdict and the report's Check are two things.** A reviewer whose report says ✗ or ⚠ still gives verdicts:
+
+- A request for changes counts whenever the gates judged the stop clean, and it takes back an approval the same member
+  gave earlier.
+- A ✓ on one step (`dev progress step "…" --check "✓ …" --approves "<step>"`) counts under such a report only when
+  every proof would also hold for a positive one. Record one verdict per step when they differ.
+- The review's own last record (`--step "<review>" --check "⚠ on hold …"`) decides over a report's ✓, and so does a ✗
+  the member gave a step by name.
+
 A completed failed check can support an honest failure report, but cannot approve the work. A positive verdict
-requires successful execution evidence. `dev test plan`, help output, `dev ci --run --dry-run`, and
+requires successful execution evidence. `dev test run <test files>` is a `dev test` proof. On a branch so wide that
+plain `dev test` does not start, that refusal is neither a pass nor a failure: the last run that did start decides. `dev test plan`, help output, `dev ci --run --dry-run`, and
 `dev ci --run --evidence` inspect or describe checks; they do not prove that checks ran. An explicit project override
 must establish that the command checked the same checkout as the reviewed change.
 
@@ -866,8 +880,10 @@ the full suite, and a project can have runner preparation that must not run twic
 the proofs gate for the member, with either of these:
 
 - A line in the brief, on a line of its own: `Waived proof: dev ci --run — <why>`. The reason is a sentence of at
-  least 15 characters; a colon, a hyphen, or "because" can stand for the dash. Only a brief the main session
-  launched counts, never one a member wrote for its helper, and no other proof can be waived.
+  least 15 characters; a colon, a hyphen, or "because" can stand for the dash, and the line can be a list item with
+  bold text. Only a brief the main session launched counts, never one a member wrote for its helper, and no other
+  proof can be waived. The same line in a message the tech lead sends that member (`dev crew answer`,
+  `dev crew ask --to`) counts too; one the member writes does not.
 - A passed `dev ci --run` or `dev ci --run --resume` on exactly the tree the member leaves, such as the tech lead's
   run after integration. devkit writes that record only after every step passed.
 
@@ -875,7 +891,7 @@ The member's own `dev ci --mark-passed` does not meet the proof: it attests a ru
 own proof. Each waiver or run the gate accepts goes to the audit trail as `crew.gate` with the outcome `ok`, and
 `dev audit --action crew.gate` lists them. Without either, the gate sends the member back as before, and its message
 names both. A brief cannot change after the launch: when the tech lead forgot the waiver, the member asks with
-`dev crew ask`, and the tech lead runs `dev ci --run` on the tree the member leaves.
+`dev crew ask`, and the tech lead answers with the waiver line or runs `dev ci --run` on the tree the member leaves.
 
 Members with read-only tools have no shell, so they skip the proofs and lessons gates. The unfinished-work and test
 gates count only what the member wrote itself: another member's uncommitted lines in a shared file are not its

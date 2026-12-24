@@ -5830,20 +5830,24 @@ def _approve_later(run: dict, lane: dict, by: str, approves: str, check: str, no
         (f", and then closes {closes}" if closes else "")
 
 
-def _lane_verdicts(run: dict, lane: dict, aid: str, passed: bool, now: float, agent: str = "", sid: str = ""):
+def _lane_verdicts(run: dict, lane: dict, aid: str, passed: bool, now: float, agent: str = "", sid: str = "",
+                   heard=None, unpassed: str = ""):
     """At a lane's end, the `--approves` verdicts its member gave (_approve_later): each is recorded as given, at the
     time it was given (approvals.record), when the crew gates passed this stop cleanly (`passed`), and is not counted
     otherwise, with the reason in the history of each step it named and in the audit trail, so that work stays owed
-    until a verdict the gates pass. A verdict the run no longer takes (the step was reopened since) is audited."""
+    until a verdict the gates pass. `heard`: the gates judged this stop clean while its report's Check is not ✓
+    (gates.HEARD): a request for changes counts then too, and a ✓ when that record says it `approves`. `unpassed`: why
+    the gates gave this stop no pass (_unpassed_why). A verdict the run no longer takes (the step was reopened since)
+    is audited."""
     from . import approvals
     held = lane.pop("verdicts", None) or []
     who = lane.get("persona") or "the member"
     steps = {s.get("name"): s for s in run.get("plan") or []}
     for v in held:
         names = [n for n in v.get("steps") or [] if n in steps]
-        if not passed:
+        if not passed and not (heard and (heard.get("approves") or approvals.glyph(v.get("check")) != "✓")):
             why = (f"{who}'s verdict on it (dev progress step --approves) is not counted: the crew gates did not pass "
-                   f"its report (sent back, only recorded, or not judged)")
+                   f"its report ({unpassed or 'not judged'})")[:300]
             run.setdefault("_uncounted", []).extend(f"its verdict on “{n}”" for n in names)
             for n in names:
                 st = steps[n]
@@ -5868,11 +5872,25 @@ def _lane_verdicts(run: dict, lane: dict, aid: str, passed: bool, now: float, ag
                    project=run.get("project") or "")
 
 
-def _tell_uncounted(run: dict, lane: dict, now: float, findings: str = ""):
+def _unpassed_why(report: str, heard=None, findings: str = "") -> str:
+    """Why the crew gates gave a stop no pass, in words that tell its member and the tech lead what to fix: what they
+    still found (`findings`), a report whose Check is not ✓ (with the proofs a ✓ would need, `heard`), or that they
+    did not judge it at all."""
+    from . import canary
+    if findings:
+        return f"still missing: {findings}"
+    if heard:
+        said = str((canary.parse_status(report or "") or {}).get("check") or "").strip()
+        need = f", and a ✓ needs a successful {heard['missing']}" if heard.get("missing") else ""
+        return (f"its Check is “{_short(said, 90)}”, not ✓" if said else "its report has no Check ✓") + need
+    return "they did not judge it: they ran out of time or failed, or its transcript could not be read"
+
+
+def _tell_uncounted(run: dict, lane: dict, now: float, findings: str = "", unpassed: str = ""):
     """At a lane's end, one devkit notice to the tech lead: what the crew gates still found in the stop they let
     through (`findings`, the hook's summary, hooks._findings_told), and the reviews and verdicts its member gave that
-    do not count (_end_member_step, _lane_verdicts), since the gates did not pass its report. Nothing when there is
-    neither."""
+    do not count (_end_member_step, _lane_verdicts), since the gates did not pass its report (`unpassed`: why).
+    Nothing when there is neither."""
     held = list(dict.fromkeys(run.pop("_uncounted", None) or []))
     if not held and not findings:
         return
@@ -5882,11 +5900,11 @@ def _tell_uncounted(run: dict, lane: dict, now: float, findings: str = ""):
     if findings:
         text = (f"devkit: {who} stopped, and the crew gates let it through with what is still missing: {findings}. "
                 + (f"So {owed}: check its work, or send it back with the fix (resume the member, or launch the review "
-                   f"again)." if held else "A review or verdict of that stop counts for nothing: check its work, or "
-                   "send it back with the fix."))
+                   f"again)." if held else "It gave no review or verdict, so no approval is lost, and its steps ended on their "
+                   "own evidence: check what is missing, or send it back with the fix."))
     else:
-        text = (f"devkit: {who}'s report did not pass the crew gates, so {owed}: the work stays owed until a report "
-                f"the gates pass (resume the member, or launch the review again)")
+        text = (f"devkit: {who}'s report did not pass the crew gates ({unpassed or 'not judged'}), so {owed}: the work "
+                f"stays owed until a report the gates pass (resume the member, or launch the review again)")
     _post(run, "devkit", "main", text, now, from_name="devkit", kind="notice")
 
 
@@ -5948,6 +5966,8 @@ def step(text: str, nxt: str = "", cwd: str | None = None, kind: str = "step", c
             u = {"ts": round(now), "at": now, "kind": kind, "text": text, "check": check}  # `at`: _after
             if named:  # the step this evidence is about: the lane's end closes it (_steps_about)
                 u["step"] = named["name"]
+                if approves and implicit:  # a verdict on the steps it names, not on the lane's whole review
+                    u["approves"] = True
             lane["updates"] = (lane.get("updates") or [])[-19:] + [u]
             if kind == "step":
                 lane["done"] = (lane.get("done") or 0) + 1
@@ -8056,6 +8076,8 @@ def _on_subagent(agent: str, data: dict, started: bool, now: float | None = None
         from . import gates
         tokens = s.get(gates.PASSED)
         token = tokens.get(aid) if isinstance(tokens, dict) else None
+        judged = (s.get(gates.HEARD) or {}).get(aid) if isinstance(s.get(gates.HEARD), dict) else None
+        judged = judged if isinstance(judged, dict) else {}
         spent = []
 
         def finish(run, rsid=sid):
@@ -8079,11 +8101,13 @@ def _on_subagent(agent: str, data: dict, started: bool, now: float | None = None
                        project=run.get("project") or "", agent_id=aid[:16])
             passed = _passed_now(token, lane or {}, now)
             spent.append(passed)
-            _end_lane_steps(run, lane or {}, aid, report, now, agent, rsid, passed=passed)
-            _lane_verdicts(run, lane or {}, aid, passed, now, agent, rsid)
+            heard = judged if not passed and _passed_now(judged.get("ts"), lane or {}, now) else None
+            why = "" if passed else _unpassed_why(report, heard, findings)
+            _end_lane_steps(run, lane or {}, aid, report, now, agent, rsid, passed=passed, heard=heard, unpassed=why)
+            _lane_verdicts(run, lane or {}, aid, passed, now, agent, rsid, heard, why)
             # what the gates still found goes in the session's own run, once
             # a run that does not list the lane names the member from the stop's own agent type
-            _tell_uncounted(run, lane or {"persona": kind}, now, findings if rsid == sid else "")
+            _tell_uncounted(run, lane or {"persona": kind}, now, findings if rsid == sid else "", why)
             run["step"] = sum(1 for x in run.get("plan") or [] if x.get("state") in ("done", "skipped"))
             _advance_main(run, now)
         _run_event(agent, sid, finish)
@@ -8093,6 +8117,10 @@ def _on_subagent(agent: str, data: dict, started: bool, now: float | None = None
             tokens.pop(aid, None)
             if not tokens:
                 s.pop(gates.PASSED, None)
+        if judged:  # spent on this stop, as a pass is
+            s[gates.HEARD].pop(aid, None)
+            if not s[gates.HEARD]:
+                s.pop(gates.HEARD)
     state.replace(f, s)
 
 
@@ -8294,13 +8322,23 @@ def other_writes_for(run: dict, st: dict) -> list:
     return out
 
 
-def _verified_by_review(run: dict, st: dict, check: str, now: float, agent: str, sid: str, aid: str) -> tuple:
+def _sent_back_by(lane: dict) -> set:
+    """The steps a member's last `--approves` verdict in this lane asks changes of (_approve_later): the ✓ of a review
+    that follows them speaks for the rest, never against that verdict."""
+    from . import approvals
+    last = {n: approvals.glyph(v.get("check")) for v in lane.get("verdicts") or [] for n in v.get("steps") or []}
+    return {n for n, g in last.items() if g != "✓"}
+
+
+def _verified_by_review(run: dict, st: dict, check: str, now: float, agent: str, sid: str, aid: str,
+                        against=()) -> tuple:
     """A review step (approvals.is_review, the rule deps_open and from_review use too) that ended done with Check ✓:
     the unverified steps it comes after whose approver is its member (approvals.approver, never their own work) end
     done, the review being their evidence, so from_review records the approval on them. Any other unverified step
     stays so, for Morpheus to close with evidence (and its own approver to approve), and so does one whose work ended
     after the review began (approvals.saw) or got work since it began (_worked_on_since): Morpheus is told to have that
-    new work reviewed, and the review approves no done step it did not see either. -> (the names of the steps it
+    new work reviewed, and the review approves no done step it did not see either. `against`: the steps the same
+    member asked changes of by name (_sent_back_by), which it closes neither. -> (the names of the steps it
     closed, the names of those it did not see), which from_review takes."""
     from . import approvals, raci
     if not approvals.is_review(st):
@@ -8317,7 +8355,7 @@ def _verified_by_review(run: dict, st: dict, check: str, now: float, agent: str,
     began = approvals.began(run, st)
     for n in st.get("after") or []:
         x = steps.get(n)
-        if not x or x.get("state") not in ("unverified", "done"):
+        if not x or x.get("state") not in ("unverified", "done") or n in against:
             continue
         did = approvals.doers(run, x)  # every member who did it, kept across a reopen: none of them approves it
         if who in did or approvals.approver(raci.step_activity(x), did) != who:
@@ -8399,14 +8437,14 @@ def _recorded_before(lane: dict, ts: float) -> bool:
 
 
 def _end_lane_steps(run: dict, lane: dict, aid: str, report: str, now: float, agent: str, sid: str,
-                    passed: bool = False):
+                    passed: bool = False, heard=None, unpassed: str = ""):
     """A lane's end at its SubagentStop: the steps its evidence is about end as its report or its last Check says
     (_end_member_step); any other step it holds goes back to pending, still its member's, with the reason in its
     history, so a lane's ✓ never closes work it did not do. A done step of the lane that got work after its close
     (_worked_on_since: after a close by an approval, a review or the tech lead, the work of the lanes that ran it or
     his on its files; after the lane's own close, only work on its scope or that names it) ends unverified again
     (_unverify_reworked). `passed`: the crew gates passed this stop cleanly (their token, _passed_now); without it,
-    its review steps approve nothing (_end_member_step)."""
+    its review steps approve nothing (_end_member_step), for the reason `unpassed`. `heard`: see _lane_verdicts."""
     mine = [st for st in run.get("plan") or [] if st.get("owner") == aid and st.get("state") not in DONE]
     for st in [x for x in run.get("plan") or [] if x.get("owner") == aid and x.get("state") == "done"]:
         by = _closer(run, st)
@@ -8422,7 +8460,8 @@ def _end_lane_steps(run: dict, lane: dict, aid: str, report: str, now: float, ag
                                              or approvals.ending(lane, report)[0] != "done"):
             continue  # it waits for its decision: the answer gives it to its member's next lane (coord.unblock)
         if any(st is x for x in about):
-            _end_member_step(run, st, lane, aid, report, now, agent, sid, passed=passed)
+            _end_member_step(run, st, lane, aid, report, now, agent, sid, passed=passed, heard=heard,
+                             unpassed=unpassed)
             continue
         old = st.get("state")
         st.update(owner="main", state="pending", started=None)
@@ -8465,7 +8504,7 @@ def _unverify_reworked(run: dict, st: dict, worker: str, by: str, now: float):
 
 
 def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now: float, agent: str, sid: str,
-                     closing: bool = False, passed: bool = False):
+                     closing: bool = False, passed: bool = False, heard=None, unpassed: str = ""):
     """A member's step at its SubagentStop: done with the evidence of its report's Check or its last
     `dev progress step --check` (approvals.ending), and a review step's Check is its verdict on the work it follows
     (approvals.from_review), whose ✓ also ends done the unverified work it approves (_verified_by_review);
@@ -8478,22 +8517,34 @@ def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now
     by its report's ✓ or its own `dev progress step` ✓, ends its work at this close (decision D46), so a review begun
     before neither closes nor approves it (approvals.saw); a stop that leaves it unverified keeps when its work ended,
     unless it got work since (_worked_on_since). `closing`: the member closes it itself while it works on
-    (_member_close), which never happens to a review step."""
-    from . import approvals
+    (_member_close), which never happens to a review step. A review's own last record (`dev progress step --step`) that
+    is not ✓ decides over a report's ✓: a verdict on hold, or changes asked for on one of several reviews, approves
+    nothing. A review that asks for changes in a stop the gates judged (`passed` or `heard`) records that on the work
+    it saw, which takes back an earlier approval of its member (approvals.from_review)."""
+    from . import approvals, canary
     old = st.get("state")
     state_, why, check = approvals.ending(lane, report)
     sure = _certain_writes(lane.get("scope_writes") or {})
     if state_ == "done" and sure:
         state_, why = "unverified", f"its shell call wrote {', '.join(sure[:3])} while no other writer was at work"
-    if state_ == "done" and not passed and approvals.is_review(st):
+    own = _review_check(lane, st) if approvals.is_review(st) else ""
+    if state_ == "done" and own and approvals.glyph(own) != "✓":
+        state_, why = "unverified", (f"its last record of this review is “{_short(own, 90)}”, not ✓, whatever its "
+                                     f"report's Check says")
+    elif state_ == "done" and not passed and approvals.is_review(st):
         run.setdefault("_uncounted", []).append(f"the review “{st['name']}”")
-        state_, why = "unverified", ("the crew gates did not pass its report (sent back, only recorded, or not "
-                                     "judged), so its Check approves nothing: launch the review again for a verdict "
-                                     "the gates pass")
+        state_, why = "unverified", (f"the crew gates did not pass its report ({unpassed or 'not judged'}), so its "
+                                     f"Check approves nothing: launch the review again for a verdict the gates pass")
     who = lane.get("persona") or "subagent"
     if state_ != "done":
         if approvals.is_review(st) and _review_verdict(lane, st, report) == "changes":
             st["verdict"] = "changes"  # finished, changes requested: the fix after it may start (coord.deps_open)
+            if passed or heard:
+                said = own or (canary.parse_status(report or "") or {}).get("check") or ""
+                try:
+                    approvals.from_review(run, st, said, now, doer_of=lambda s_: member_of_step(run, s_))
+                except approvals.ApprovalError as e:
+                    _audit("crew.approval-refused", st["name"], str(e)[:300], "refused", project=run.get("project") or "")
         if old == "unverified" and not _worked_on_since(run, st, st.get("unverified_at") or 0, sid):
             st["unverified_why"] = str(why or "")[:300]  # its work is the one a verdict since saw: it keeps its time
         else:
@@ -8506,9 +8557,10 @@ def _end_member_step(run: dict, st: dict, lane: dict, aid: str, report: str, now
     _finish_step(run, st, now, agent, sid, aid)
     _log_change(run, st, old, "done", aid, f"{who} {'closed it' if closing else 'finished'}; {why}", now)
     try:
-        closed, unseen = _verified_by_review(run, st, check, now, agent, sid, aid)
+        against = _sent_back_by(lane)
+        closed, unseen = _verified_by_review(run, st, check, now, agent, sid, aid, against)
         approvals.from_review(run, st, check, now, doer_of=lambda s_: member_of_step(run, s_), closed=closed,
-                              unseen=unseen)
+                              unseen=[*unseen, *against])
     except approvals.ApprovalError as e:  # a review that may approve nothing: its step still ends
         _audit("crew.approval-refused", st.get("name") or "", str(e)[:300], "refused", project=run.get("project") or "")
 
@@ -8669,12 +8721,20 @@ def _edit_in_scope(path: str, globs: list, tops: list) -> bool:
                for g in globs if isinstance(g, str) and g)
 
 
+def _review_check(lane: dict, st: dict) -> str:
+    """The Check of the last `dev progress step --step` record a member gave of review step `st` since its lane took
+    it; '' for none. A record that gave an `--approves` verdict without --step is about the steps it approves."""
+    since = _took_at(st)
+    return next((str(u["check"]).strip() for u in reversed(lane.get("updates") or []) if u.get("kind") == "step"
+                 and u.get("step") == st.get("name") and not u.get("approves") and str(u.get("check") or "").strip()
+                 and _after(u, since)), "")
+
+
 def _review_verdict(lane: dict, st: dict, report: str) -> str:
     """The verdict of a review step's member (approvals.verdict_of): from its last `dev progress step --step` record
-    of that step, else its report's Check. '' when it gave none."""
+    of that step (_review_check), else its report's Check. '' when it gave none."""
     from . import approvals, canary
-    ups = [u for u in lane.get("updates") or [] if u.get("kind") == "step" and u.get("step") == st.get("name")]
-    check = (ups[-1].get("check") if ups else "") or (canary.parse_status(report or "") or {}).get("check") or ""
+    check = _review_check(lane, st) or (canary.parse_status(report or "") or {}).get("check") or ""
     try:
         return approvals.verdict_of(check)
     except approvals.ApprovalError:
