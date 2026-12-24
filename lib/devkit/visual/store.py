@@ -908,6 +908,79 @@ def description(project: str, capture_rec: dict):
         return None
 
 
+# --------------------------------------------------------------------------- a capture in the wrong audit
+
+def _rests_on(project: str, cid: str) -> list:
+    """The records that rest on a capture: findings (their capture, evidence, or verification), later captures of its
+    recipe, and journey walks."""
+    out = [f["id"] for f in _all(project, "VF") if cid in (
+        f.get("capture"), (f.get("verification") or {}).get("capture"), *(f.get("evidence_captures") or ()))]
+    return out + [c["id"] for c in _all(project, "VC") if c.get("again_of") == cid] + _walked(project, cid)
+
+
+def _walked(project: str, cid: str) -> list:
+    return [f"the walk of {w['journey']}" for w in _walks(project, load(project, cid).get("audit") or "")
+            if any(cid in (s.get("captures") or ()) for s in w.get("steps") or () if isinstance(s, dict))]
+
+
+def _of_capture(project: str, cid) -> dict:
+    if not str(cid).startswith("VC-"):
+        raise VisualError(f"{cid} is not a capture (VC-…).")
+    return load(project, cid)
+
+
+def remove_capture(project: str, cid: str, why) -> dict:
+    """`dev visual capture VC-… --remove`: take a stray capture out of its audit. Refused when another record rests on it, so
+    no finding loses its evidence. The audit's history keeps who, why, and how many untriaged signals went with it;
+    the picture stays in the local store until the nightly cleanup. -> the audit"""
+    c = _of_capture(project, cid)
+    reason = _clean([_text(why, "--why")])[0]
+    uses = _rests_on(project, cid)
+    if uses:
+        raise VisualError(f"{cid} is not removed: {', '.join(uses[:5])} rests on it. To put it into another audit: dev "
+                          f"visual capture {cid} --move --audit VA-… --why \"…\"")
+    left = sum(1 for s in (c.get("checks") or {}).get("signals") or () if isinstance(s, dict) and not s.get("triage"))
+    path = _path(project, cid)
+    audit = _update(project, c["audit"], lambda doc: _history(
+        doc, f"capture {cid} removed, with {left} untriaged signal{'' if left == 1 else 's'}", reason))
+    with core.file_lock(path) as held:
+        if not held:
+            raise VisualError(f"Another devkit command is changing {cid}. Run this one again when it ends.")
+        path.unlink()
+    return audit
+
+
+def move_capture(project: str, cid: str, audit, why) -> list:
+    """`dev visual capture VC-… --move`: put a capture, with its signals, passes, and the findings on it, into another audit.
+    Refused for a step of a journey's walk, and when a pass covered by a finding would end up in another audit than
+    that finding. Both audits' histories say it. -> the findings that moved with it"""
+    c = _of_capture(project, cid)
+    reason = _clean([_text(why, "--why")])[0]
+    if not str(audit or "").startswith("VA-"):
+        raise VisualError("Name the audit the capture moves to: --audit VA-…")
+    load(project, audit)
+    if c.get("audit") == audit:
+        raise VisualError(f"{cid} is in {audit} already.")
+    walked = _walked(project, cid)
+    if walked:
+        raise VisualError(f"{cid} is not moved: {walked[0]} rests on it, and a walk stays with its audit.")
+    mine = [f["id"] for f in _all(project, "VF") if f.get("capture") == cid]
+    passes = [p for p in (c.get("passes") or {}).values() if isinstance(p, dict)]
+    covers = [p["covered_by"] for p in passes if p.get("covered_by")]
+    covers += [f"{x['id']}'s {name} pass" for x in _all(project, "VC") if x["id"] != cid
+               for name, p in (x.get("passes") or {}).items() if isinstance(p, dict) and p.get("covered_by") in mine]
+    if covers:
+        raise VisualError(f"{cid} is not moved: a pass is covered across captures of its audit "
+                          f"({', '.join(covers[:3])}), and a finding covers passes of its own audit only. Record that "
+                          "pass on its own first.")
+    was = c.get("audit")
+    for rid in (cid, *mine):
+        _update(project, rid, lambda doc: doc.__setitem__("audit", audit))
+    for rid, change_ in ((was, f"capture {cid} moved to {audit}"), (audit, f"capture {cid} moved here from {was}")):
+        _update(project, rid, lambda doc: _history(doc, change_, reason))
+    return mine
+
+
 # --------------------------------------------------------------------------- passes (R19)
 
 def _pass_of(rid: str, pass_: str) -> str:
@@ -1247,7 +1320,8 @@ def findings(project: str, *, status=None, severity=None, pass_=None, audit=None
                                       f["id"]))
 
 
-_MOVES = {"fixing": ("open", "reopened"), "fixed": ("open", "fixing", "reopened"), "open": CLOSED}
+_MOVES = {"fixing": ("open", "reopened"), "fixed": ("open", "fixing", "reopened"),
+          "open": (*CLOSED, "fixed", "verified")}
 
 
 def _history(doc: dict, change: str, why, **extra) -> None:
@@ -1258,7 +1332,9 @@ def _history(doc: dict, change: str, why, **extra) -> None:
 
 def set_finding(project: str, fid: str, *, status=None, why=None, commit=None, severity=None, root=None) -> dict:
     """`dev visual finding set`: move a finding to fixing or fixed, reopen a closed one, change its severity, or
-    name its root (R23, R24); every change goes into its history (R25)."""
+    name its root (R23, R24); every change goes into its history (R25). `open` also sends a fixed or verified finding
+    back (a reviewer's no, or a regression). A finding sent back loses its verification: the pictures of a fix that
+    did not hold must never let the next one be accepted; the history keeps which capture they were."""
     if not str(fid).startswith("VF-"):
         raise VisualError(f"{fid} is not a finding (VF-…).")
     given = [x for x in (status, severity, root) if x is not None]
@@ -1268,7 +1344,7 @@ def set_finding(project: str, fid: str, *, status=None, why=None, commit=None, s
         raise VisualError("Only dev visual verify marks a finding verified")
     if status is not None and status not in _MOVES:
         raise VisualError(f"{status} is not a status finding set gives: fixing, fixed, or open (to reopen a closed "
-                          "finding). Close one with dev visual finding close.")
+                          "finding, or send a fixed or verified one back). Close one with dev visual finding close.")
     if commit is not None and not COMMIT.fullmatch(str(commit)):
         raise VisualError(f"{commit} is not a commit (a hexadecimal SHA).")
     if severity is not None and severity not in SEVERITIES:
@@ -1292,7 +1368,10 @@ def set_finding(project: str, fid: str, *, status=None, why=None, commit=None, s
                                   f"{', '.join(_MOVES[status])}.")
             new = "reopened" if status == "open" else status
             doc["status"] = new
-            _history(doc, new, reason, commit=commit)
+            _history(doc, new, reason, commit=commit,
+                     capture=(doc.get("verification") or {}).get("capture") if status == "open" else None)
+            if status == "open":
+                doc["verification"] = None
         elif severity is not None:
             _history(doc, f"severity {doc.get('severity')} to {severity}", reason)
             doc["severity"] = severity

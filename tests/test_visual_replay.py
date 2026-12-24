@@ -207,6 +207,30 @@ class SyncedAddressTest(verify.VerifyCase):
         self.assertIn("lockers.example is not on this Mac", out["message"])
 
 
+class SendBackTest(verify.VerifyCase):
+    def judged(self, capture):
+        return store.add_finding(P, capture["id"], region=[16, 80, 300, 60], pass_="hierarchy", rules=["nielsen:8"],
+                                 severity="P2", title="The bar reads before the title", impact="The task is lost.",
+                                 evidence="The bar pulls the eye first.", fix="Quieter bar.")
+
+    def test_a_fixed_and_a_verified_finding_can_be_sent_back_and_need_new_evidence_to_be_accepted(self):
+        f = self.fixed(self.judged(self.shot()))
+        store.verify(P, f["id"])
+        rc, out, err = self.dev("finding", "set", f["id"], "--status", "open", "--why", "the bar is still louder")
+        self.assertEqual((rc, self.record(f["id"])["status"]), (0, "reopened"), err)
+        self.fixed(f)
+        with self.assertRaises(store.VisualError) as e:  # the pictures of the fix that was sent back prove nothing
+            store.verify(P, f["id"], accept=True, why="quieter now")
+        self.assertIn("no before and after", str(e.exception))
+        store.verify(P, f["id"])
+        store.verify(P, f["id"], accept=True, why="quieter now")
+        self.assertEqual(self.record(f["id"])["status"], "verified")
+        store.set_finding(P, f["id"], status="open", why="the bar is loud again since the new theme")
+        doc = self.record(f["id"])
+        self.assertEqual((doc["status"], doc["history"][-1]["why"]),
+                         ("reopened", "the bar is loud again since the new theme"))
+
+
 # the same page with Export gone, and the one that took its place
 GONE = base.PAGE.replace('<button id="export" data-testid="export">', '<button id="share" data-testid="share">')
 
@@ -266,6 +290,80 @@ class AcceptOnAnotherCaptureTest(verify.VerifyCase):
         with self.assertRaises(store.VisualError) as e:
             store.verify(P, f["id"], accept=True, on=still["id"], why="looks fine")
         self.assertIn("can still run", str(e.exception))
+
+
+@unittest.skipUnless(base.NODE and base.GITLEAKS, "node and gitleaks redact the text a record holds")
+class StrayCaptureTest(base.RecordsCase):
+    dev = verify.VerifyCase.dev
+
+    def setUp(self):
+        super().setUp()
+        self.patched(verify.commands, "_project", new=lambda a: P)
+        self.right = store.start(P, "screen", "The parcel list")["id"]
+        self.wrong = store.start(P, "screen", "The locker map")["id"]
+
+    def stray(self, **fields):
+        doc = {"id": store.new_id("VC"), "audit": self.wrong, "kind": "web", "state": None, "taken": store._now(),
+               "source": {"url": "http://127.0.0.1:9/parcels", "origin": "local", "route": "/parcels"},
+               "recipe": {"viewport": [390, 844], "theme": "light"}, "passes": {},
+               "image": {"sha256": "0" * 64, "width": 390, "height": 844},
+               "checks": {"ran": ["devkit"], "skipped": {}, "signals": [
+                   {"n": 1, "check": "overlap", "rule": ["nielsen:8"], "anchor": {"region": [0, 0, 9, 9]},
+                    "triage": None}]},
+               **fields}
+        store.save(P, doc)
+        return doc
+
+    def finding(self, capture, **fields):
+        doc = {"id": store.new_id("VF"), "audit": self.wrong, "capture": capture, "status": "open", "severity": "P2",
+               "pass": "layout", "title": "Two labels touch", "history": [], "verification": None, **fields}
+        store.save(P, doc)
+        return doc
+
+    def test_a_stray_capture_is_removed_and_its_audit_says_who_took_it_out_and_why(self):
+        c = self.stray()
+        rc, out, err = self.dev("capture", c["id"], "--remove", "--why", "taken of the wrong page")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(store.captures_of(P, self.wrong), [])
+        last = self.record(self.wrong)["history"][-1]
+        self.assertEqual((last["by"], last["why"]), ("devuser", "taken of the wrong page"))
+        self.assertIn(c["id"], last["change"])
+        self.assertIn("1 untriaged signal", last["change"])
+
+    def test_a_capture_a_finding_a_walk_or_a_later_capture_rests_on_is_not_removed(self):
+        used = [self.stray() for _ in range(5)]
+        self.finding(used[0]["id"])
+        self.finding(None, evidence_captures=[used[1]["id"]])
+        self.finding(None, verification={"capture": used[2]["id"]}, status="verified")
+        self.stray(again_of=used[3]["id"])
+        from devkit.visual import walk
+        walk.save(P, self.wrong, {"journey": "J:collect", "steps": [{"step": 1, "captures": [used[4]["id"]]}]})
+        for c in used:
+            with self.subTest(c=used.index(c)):
+                rc, out, err = self.dev("capture", c["id"], "--remove", "--why", "stray")
+                self.assertEqual(rc, 1)
+                self.assertIn("rests on it", err)
+                self.assertEqual(self.record(c["id"])["id"], c["id"])
+
+    def test_a_capture_moves_to_another_audit_with_its_findings_and_signals(self):
+        c = self.stray()
+        f = self.finding(c["id"])
+        rc, out, err = self.dev("capture", c["id"], "--move", "--audit", self.right, "--why", "the parcel list")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((self.record(c["id"])["audit"], self.record(f["id"])["audit"]), (self.right, self.right))
+        self.assertEqual(self.record(c["id"])["checks"], c["checks"])
+        for audit in (self.wrong, self.right):
+            self.assertIn(c["id"], self.record(audit)["history"][-1]["change"])
+
+    def test_a_capture_whose_pass_rests_on_a_finding_of_its_audit_does_not_move(self):
+        cover = self.finding(self.stray()["id"])
+        c = self.stray(passes={"layout": {"result": "findings", "covered_by": cover["id"]}})
+        for cid in (c["id"], cover["capture"]):
+            rc, out, err = self.dev("capture", cid, "--move", "--audit", self.right, "--why", "stray")
+            self.assertEqual((rc, self.record(cid)["audit"]), (1, self.wrong))
+            self.assertIn("covered", err)
+        for more in ([], ["--why", "stray"], ["--audit", self.right]):
+            self.assertEqual(self.dev("capture", c["id"], "--move", *more)[0], 1, more)
 
 
 if __name__ == "__main__":

@@ -187,8 +187,22 @@ def cmd_screen(a):
 
 @_refusing
 def cmd_capture(a):
-    """dev visual capture: captures in the session's audit, or the same recipe again."""
+    """dev visual capture: captures in the session's audit, or the same recipe again; or a capture taken into the wrong
+    audit removed from it, or moved to another."""
     pid = _project(a)
+    if a.remove or a.move:
+        if not a.source or a.again or a.remove and a.move:
+            raise store.VisualError("Name the capture to take out or to move: dev visual capture VC-… --remove --why "
+                                    '"…", or VC-… --move --audit VA-… --why "…".')
+        if a.remove:
+            audit = store.remove_capture(pid, a.source, a.why)
+            print(f"{ui.OK} {a.source} removed from {audit['id']}: {audit['history'][-1]['why']}")
+            return
+        moved = store.move_capture(pid, a.source, a.audit, a.why)
+        print(f"{ui.OK} {a.source} moved to {a.audit}" + (f" with {_count(len(moved), 'finding')}" if moved else ""))
+        return
+    if a.why:
+        raise store.VisualError("--why goes with --remove or --move.")
     if a.again:
         if a.source:
             raise store.VisualError("--again takes the recipe of the capture it names: give no URL or file with it.")
@@ -1012,8 +1026,13 @@ def register(add):
     p.add_argument("--section", help="only the section under this route prefix")
 
     p = cmd(sub, "capture", cmd_capture, "Capture a URL, a PDF, or a picture into the audit, or a recipe again")
-    p.add_argument("source", nargs="?", help="a URL, a PDF, or a picture file")
+    p.add_argument("source", nargs="?", help="a URL, a PDF, or a picture file; or, with --remove or --move, VC-…")
     p.add_argument("--again", metavar="VC", help="the same recipe as this capture, now, on the working tree")
+    p.add_argument("--remove", action="store_true", help="take a stray capture out of its audit (with --why); refused "
+                                                         "when a finding, a walk, or a later capture rests on it")
+    p.add_argument("--move", action="store_true", help="put a capture and its findings into the audit --audit names "
+                                                       "(with --why)")
+    p.add_argument("--why", help="with --remove or --move: the reason, which the audit's history keeps")
     _capture_args(p)
 
     p = cmd(sub, "check", cmd_check, "Run the checks again on a capture's recipe, or on each of an audit's")
@@ -1100,7 +1119,8 @@ def register(add):
     p.add_argument("--json", action="store_true", help="the record as JSON")
     p = cmd(fsub, "set", cmd_finding_set, "Fixing or fixed, a new severity, or a root")
     p.add_argument("finding", help="VF-…")
-    p.add_argument("--status", help="fixing, fixed, or open (reopens a closed finding)")
+    p.add_argument("--status", help="fixing, fixed, or open (reopens a closed finding, or sends a fixed or "
+                                      "verified one back)")
     p.add_argument("--why", help="why it changes")
     p.add_argument("--commit", help="the commit that fixes it")
     p.add_argument("--severity", help="the new severity")

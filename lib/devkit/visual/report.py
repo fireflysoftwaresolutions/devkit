@@ -640,6 +640,10 @@ def _finding_state(r: Report, f: dict) -> Markup | None:
             return _el("p", {"class": "state"}, f"Fixed by {who}. Not verified yet: ", _cmd(f"dev visual verify {f['id']}"))
         if v.get("check") == "none":
             return _el("p", {"class": "state"}, f"Fixed by {who}. Waiting for a reviewer to accept it.")
+    if st == "reopened" and not v and last("reopened"):  # sent back, or reopened after it was closed
+        h = last("reopened")
+        return _el("p", {"class": "state alert"}, f"Reopened by {r.person(h.get('by'))} on {_when(h.get('at'))}: "
+                                                  f"{h.get('why') or 'no reason given'}")
     if st == "reopened" and v.get("check") == "fail":
         h = last("reopened")
         why = f": {r.macs_named(h['why'])}" if h.get("why") else ""
