@@ -102,5 +102,8 @@ def command(a, top, runners) -> int:
     core.write_if_changed(record_file(top), json.dumps(
         (records(top) + [{"ts": round(time.time()), "head": core.gitout(top, "rev-parse", "HEAD") or "",
                           "tests": [n for n, _ in red]}])[-KEEP:], indent=1))
+    bare = [n for n, _ in red if not re.search(r"(?i)\bac[-_ ]?\d+|_ac_?\d+", n)]
+    if bare:  # said, not refused: a small feature may have no numbered criteria
+        print(ui.dim(f"  {len(bare)} name no criterion (AC-1 …): {bare[0]}"))
     print(f"{len(red)} test(s) red for the right reason, recorded. Write the code now")
     return 0

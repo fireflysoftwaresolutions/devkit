@@ -46,7 +46,8 @@ Then follow one request the whole way:
 | [Dashboard](dashboard.md) | The live command center: `dev dashboard` and its server, Now (the view it opens on: does anything need you), the views, Background work, the crew, drawers, live and honest states, search, shortcuts, routes |
 | [Git and GitHub](git-and-github.md) | `dev branch`, `commit`, `rebase`, `push`, `pr`, `run`, `release`, and `issue`: local CI evidence, the PR template, safe merges, releases by the policy |
 | [Run CI on your Mac](local-ci.md) | `dev ci --run`: run what GitHub CI runs before the one push, read what is skipped and why, resume after a failure, and record a suite on other hosts |
-| [Testing](testing.md) | `dev test`: failed first, then the blast radius of your changes; `dev test audit` and `dev test prove`: tests that can fail; `dev ci --run --resume` |
+| [Choose an architecture style](architecture-styles.md) | From a script to microservices: when to choose each, when not to, and what the record of the decision holds |
+| [Testing](testing.md) | `dev test`: failed first, then the blast radius of your changes; `dev test red`, `dev test audit`, `dev test prove`, and `dev test mutants`: tests that come first and can fail; `dev ci --run --resume` |
 | [Visual diagnosis](visual-diagnosis.md) | `dev visual`: reviewing a screen, a flow, a product, a deck, or a PDF with captures that keep their recipe, the product map, structure and screen passes in a fixed order, findings verified on the same recipe, the checks, and what is never stored |
 | [CI/CD pipelines](ci-cd.md) | `dev ci audit` and `dev ci init` on GitHub Actions, GitLab, Bitbucket, and Azure; `dev ci watch`: every run followed to the end, each result reported once, failures diagnosed; `dev ci watch --wait` and `dev ci watches`: a wait that wakes the agent |
 | [Delivery](delivery.md) | The delivery policy, local-first GitOps (one integration branch, one push, one CI run), following CI with `dev ci status`, releases |

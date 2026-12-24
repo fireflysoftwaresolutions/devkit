@@ -5,8 +5,8 @@ description: Understand, recommend and put in place a project's or initiative's 
 
 # Release policy
 
-A release is a decision about risk: in guided mode, the developer answers it; in auto, the crew goes on with the
-recommended option and reports it. Either way the release needs the exact release target, the release claim, local
+Publishing is the developer's decision in either mode: a request that says to release is their yes; without one, ask
+(`--class mine`). Either way the release needs the exact release target, the release claim, local
 and remote verification, and the assigned technical approvals; `dev release` checks the tag, the policy, and the CI
 evidence.
 

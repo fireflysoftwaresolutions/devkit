@@ -113,6 +113,8 @@ class DocTests(unittest.TestCase):
         found = self.architecture(old="State: proposed", new="State: final", run=run)
         self.assertEqual(found, ["State: it says final, and the Frame stage is open"])
         self.assertEqual(self.architecture(old="State: proposed", new="State: final"), [])
+        self.assertEqual(self.check("spec", "- State: aligned", run),
+                         ["State: it says aligned, and the Frame stage is open"])
 
     def test_the_trace_covers_every_rule_with_a_part_or_a_reason(self):
         (self.dir / "spec.md").write_text("| ID | Requirement |\n| --- | --- |\n| R1 | opens |\n| R2 | logs |\n| R3 | bills |\n")

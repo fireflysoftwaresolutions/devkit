@@ -74,14 +74,11 @@ def _decisions(body: str) -> list:
     return out
 
 
-def _architecture(body: str, run) -> list:
+def _architecture(body: str) -> list:
     out = []
     style = _field(body, "Style").lower()
     if style not in STYLES:
         out.append(f"Style: name one of {', '.join(STYLES)}" + (f", not “{style}”" if style else ""))
-    state = _field(body, "State").lower()
-    if state in ("final", "aligned", "approved") and flow.missing(run):
-        out.append(f"State: it says {state}, and the {flow.NAMES[flow.stage(run)]} stage is open")
     forces = [r for r in _rows(_section(body, "Forces")) if _filled(r[0])]
     if not forces:
         out.append("Forces: none")
@@ -136,19 +133,32 @@ def _alignment(body: str, folder: Path) -> list:
     return out
 
 
+def _claims(body: str, run) -> list:
+    """No document is final, aligned or approved while a stage of its product is open."""
+    state = _field(body, "State").lower()
+    if state in ("final", "aligned", "approved") and flow.missing(run):
+        return [f"State: it says {state}, and the {flow.NAMES[flow.stage(run)]} stage is open"]
+    return []
+
+
 def check(file, run=None) -> list:
-    """What the document lacks, one line each; [] when nothing does, or when it is not one of KINDS."""
+    """What the document lacks, one line each; [] when nothing does. The rules of a kind hold for KINDS; what it says
+    of its own state (`- State:`) is checked in every document."""
     f = Path(file).expanduser()
     try:
         kind, body = _parts(f.read_text())
     except (OSError, UnicodeDecodeError) as e:
         return [f"cannot be read: {getattr(e, 'strerror', None) or 'it is no text'}"]
+    return _claims(body, run or {}) + _lacks(kind, body, f)
+
+
+def _lacks(kind: str, body: str, f: Path) -> list:
     if kind == "decisions":
         return _decisions(body)
     if kind in ("differences", "gate"):
         return _settled(body, "row")
     if kind == "architecture":
-        return _architecture(body, run or {})
+        return _architecture(body)
     if kind == "alignment":
         return _alignment(body, f.parent)
     if kind == "map":

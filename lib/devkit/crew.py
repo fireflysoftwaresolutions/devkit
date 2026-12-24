@@ -540,7 +540,8 @@ ENFORCEMENT = (
     ("E-call-token", "A state change whose call carries no valid token, in a session whose calls carry one, is "
      "refused, never taken as the tech lead's", "every state-changing dev command", "devkit.identity.speaker",
      "enforced"),
-    ("E-decisions", "A decision waits for the developer in guided mode; auto mode records the recommended option",
+    ("E-decisions", "A decision waits for the developer in guided mode; auto mode takes the technical ones, and leaves "
+     "taste and the developer's own (class show and mine) to them",
      "dev crew ask --decision", "devkit.progress.crew_decision", "enforced"),
     ("E-proofs", "A member runs the proofs its procedure names", "SubagentStop: the crew gates",
      "devkit.gates.crew_gates", "enforced"),
@@ -892,7 +893,7 @@ def mode_line(view: dict) -> str:
         return ("  Mode unknown: the configuration is invalid, so decisions wait for the developer as in guided mode; "
                 "run dev config validate")
     if view.get("mode") == "auto":
-        return f"  Mode auto ({source}) · the crew goes on with the recommended option and records it"
+        return f"  Mode auto ({source}) · the crew takes technical decisions and records them; taste and your own wait for you"
     return f"  Mode guided ({source}) · decisions wait for the developer"
 
 

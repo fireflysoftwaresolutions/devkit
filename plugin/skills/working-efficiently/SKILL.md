@@ -5,8 +5,8 @@ description: How to spend tokens, models, reasoning effort and parallelism witho
 
 # Working efficiently without losing quality
 
-In auto, go on with the recommended option and record it; do not wait. Guided decisions still wait for the
-developer. Preserve role and scope restrictions, independent review, and checks.
+In auto, take technical decisions, record them, and go on; do not wait. Taste, what only the developer may decide, and
+guided decisions wait for them. Preserve role and scope restrictions, independent review, and checks.
 
 Quality is the constraint; tokens are the budget. The cheapest run is the one that is right the first time: a wrong
 fix, a missed edge case or a red CI run costs more than any tokens you saved getting there. Save on context and on

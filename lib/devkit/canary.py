@@ -423,10 +423,10 @@ def you_reason(you: str) -> str:
     """What to do instead of a You bullet that asks the developer to approve or decide while the run follows auto."""
     shown = you if len(you) <= 90 else you[:89].rstrip() + "…"
     return (f"devkit: your status block's You bullet asks the developer to approve or decide (\"{shown}\") while the "
-            "work is in auto mode, where nothing waits for them: take the recommended option, record it with "
-            "`dev crew ask --decision \"…\" --options \"A: … | B: …\" --recommend A`, go on, and list it in the final "
-            "report so they can change it (`dev crew decide`). Keep in You only an action on their machine or "
-            "account, and a decision that approves a step.")
+            "work is in auto mode and no decision waits for them. Record it with `dev crew ask --decision \"…\" --options "
+            "\"A: … | B: …\" --recommend A --class take|tell|show|mine`: take and tell are taken at once, and the final "
+            "report lists them so they can change one (`dev crew decide`); show and mine wait, and belong in You. "
+            "Otherwise keep there only an action on their machine or account, and a decision that approves a step.")
 
 
 def you_gate(agent: str, data: dict, sess: dict) -> str:

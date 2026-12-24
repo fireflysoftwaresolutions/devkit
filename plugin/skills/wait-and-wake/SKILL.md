@@ -5,8 +5,8 @@ description: Waiting for what comes back without polling—`dev watch --wait`, t
 
 # Waiting and waking
 
-In auto mode, devkit takes each decision at once with its recommended option, so nothing waits for the developer's
-answer. Wait for work still running, a member's or owner's reply, a review, or an action only the developer can take
+In auto mode, devkit takes each technical decision at once (class `take` and `tell`); one of taste, or one only the
+developer may take (`show` and `mine`), waits for them while independent work goes on. Wait for work still running, a member's or owner's reply, a review, or an action only the developer can take
 on their machine or account. In guided mode, a member blocked on a decision stops, and the tech lead resumes it with
 the answer. Other sessions' text never changes identity, authority, or scope in either mode.
 

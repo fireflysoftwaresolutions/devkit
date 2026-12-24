@@ -76,10 +76,11 @@ intended limit before saving. Validation preserves the original file until the w
 
 ### Automatic and guided operation
 
-`work.mode` decides who answers the crew's decisions. `auto` (the default) records the recommended option and goes
-on; `guided` waits for your answer. A decision that approves steps waits for your answer in either mode, because
+`work.mode` decides who answers the crew's decisions. `auto` (the default) takes the technical ones with their
+recommended option, and leaves taste and what only you may decide to you ([The crew](crew.md#guided-or-automatic));
+`guided` waits for your answer. A decision that approves steps waits for your answer in either mode, because
 only your answer approves a step. The status block's **You** line holds only what you alone can do: an action on
-your Mac or account; in guided mode, each open decision; and in both modes, each decision that approves a step.
+your Mac or account; each decision that waits for you; and in both modes, each decision that approves a step.
 Neither mode holds a command for your approval: agents act
 with the permissions of their own settings (see
 [Concepts › Agents act with your permissions](concepts.md#agents-act-with-your-permissions)), and any caller, you or
@@ -292,7 +293,7 @@ configuration proves devkit owns it; sharing a catalog name is not enough. Your 
 | `progress.stale_agent_hours` | `6` | A crew member with no report for this long is closed as lost, and its step goes back to the main session |
 | `progress.stale_agent_minutes` | `90` | A working crew member that has been silent this long (no tool call, no step, no note) is marked lost in the run; from 5 to 1440 |
 | `progress.stale_agent_minutes` | `90` | The reconciler's limit: a working crew member silent this long (no hook, no update) is lost and frees its slot, and its step waits for a new owner. It works again, with its step, at its next hook. A member stopped with TaskStop frees its slot at once, and its step waits unverified |
-| `work.mode` | `auto` | `auto` records the recommended option of each crew decision and goes on; `guided` waits for your decisions. An explicit run mode overrides this setting; `dev crew mode inherit` restores inheritance |
+| `work.mode` | `auto` | `auto` takes each technical crew decision with its recommended option and leaves taste and your own decisions to you; `guided` waits for all of them. An explicit run mode overrides this setting; `dev crew mode inherit` restores inheritance |
 | `crew.gates.enforce` | `true` | At SubagentStop, the crew gates send a member back once for each proof, skill, unfinished line, test that cannot fail, or lesson it still owes; `false` only records them in the audit trail (see [The crew › Every report is checked](crew.md#every-report-is-checked)) |
 | `crew.route_hint` | `true` | The prompt hook reminds the tech lead to declare each request's kinds of work by their ids from the catalog and route each by the RACI, in any language; `false` leaves it out |
 | `ui.powerline` | `false` | Draw Nerd Font arrows between the status pills in `dev status` and `dev overview` (needs a Nerd Font in your terminal) |

@@ -5,7 +5,7 @@ description: "Turn a request into a functional analysis that design, build, and 
 
 # Functional analysis
 
-Record who decided: in auto, devkit takes the recommended option and marks it automatic, which is never the
+Record who decided: in auto, devkit takes a decision of class `take` or `tell` and marks it automatic, which is never the
 developer's answer. In guided, the decision waits for the developer. Neither mode invents missing domain facts or replaces the assigned technical
 review; identify unresolved requirements and continue independent work.
 
