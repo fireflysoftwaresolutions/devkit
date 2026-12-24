@@ -1,6 +1,6 @@
 ---
 name: work-state
-description: Keeping devkit's records of work in flight true—work items and their locks, progress runs, steps and crew lanes, decisions and crew messages, waits and CI watches, the pinned install, and merged branches—for the tech lead and crew members on Claude Code and Codex. Use before you end a turn that started, changed or finished work, right after a merge, before a release, when `dev doctor`'s work state check or the dashboard's Health view reports stale work, when an item stays doing, `dev progress done` refuses to end a run, a decision blocks nothing, a CI watch expired, or merged branches pile up.
+description: "Keep devkit's records of work true: items and locks, runs, steps, crew lanes, decisions, CI watches, merged branches. Use before ending a turn that started, changed or finished work, after a merge, before a release, when `dev progress done` refuses, and when `dev doctor` or the dashboard reports stale work."
 ---
 
 # Keeping work state true

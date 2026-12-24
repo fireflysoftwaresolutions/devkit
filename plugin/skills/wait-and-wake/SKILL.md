@@ -1,6 +1,6 @@
 ---
 name: wait-and-wake
-description: Waiting for what comes back without polling—`dev watch --wait`, the one wait for every devkit event (crew questions and answers, decisions for the developer, steps ready to launch, members that stopped or were lost, CI results, messages from other agent sessions on this Mac), armed the right way for each agent (the Claude Code main session in the background, a crew member or Codex in the foreground), with its exit codes, whose wait it is, `--standby`, re-arming after each wake, `dev watches`, and the Stop rule that sends back a turn with nothing armed. Use before you end a turn while crew members work, a launch is pending, a step waits for a crew slot, CI runs, or another session owes you an answer; when you are a crew member blocked on an answer; when the Stop hook sends a turn back for a wait; and when a wait ends.
+description: Wait without polling for crew answers, CI results, decisions and other sessions' messages with the one wait, `dev watch --wait`. Use before you end a turn while crew members work, CI runs or an answer is due, when you are blocked on an answer, when a wait ends, and when the Stop hook asks for one.
 ---
 
 # Waiting and waking

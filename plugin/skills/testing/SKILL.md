@@ -1,6 +1,6 @@
 ---
 name: testing
-description: "Tests that pay for themselves—a test strategy per kind of code, tests that can fail for a real bug (and how devkit checks it with `dev test audit` and `dev test prove`), TDD done right, and running only what a change can break (`dev test`: failed first, then the blast radius; the full suite once before the push). Also flaky tests, mutation testing and diff coverage, and diagnosing a slow or noisy suite in an old or external project. Use whenever you write, change, review, run or debug tests, plan a test strategy, or a suite is slow, flaky or failing."
+description: "Write tests that can fail for a real bug and run only those a change can break: strategy per kind of code, TDD, `dev test`, `dev test audit`, `dev test prove`, flaky and slow suites. Use whenever you write, change, review, run or debug tests, or plan a test strategy."
 ---
 
 # Testing

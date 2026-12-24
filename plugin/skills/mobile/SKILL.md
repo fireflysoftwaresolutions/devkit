@@ -1,6 +1,6 @@
 ---
 name: mobile
-description: Mobile app checklists for iOS (Swift, SwiftUI, UIKit) and Android (Kotlin, Jetpack Compose)—platform conventions, state and offline behavior, permissions and privacy declarations, security, tests on the smallest and largest devices, signing and store-ready builds. Use when building, changing, reviewing or releasing an iOS or Android app, when editing its manifest, Info.plist, entitlements or privacy manifest, or when a mobile build or signing step fails.
+description: "Checklists for iOS (Swift, SwiftUI, UIKit) and Android (Kotlin, Compose) apps: platform conventions, offline behavior, permissions, privacy, security, tests, signing. Use when building, changing, reviewing or releasing a mobile app, editing its manifest or entitlements, or when its build fails."
 ---
 
 # Mobile methodology

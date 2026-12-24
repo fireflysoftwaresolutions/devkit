@@ -1,6 +1,6 @@
 ---
 name: release-policy
-description: Understand, recommend and put in place a project's or initiative's delivery policy—versioning (CalVer or SemVer), version bumps, test gate, changelog, release flow, publishing and deployment—using `dev delivery` (detect, recommend, gaps) and `dev delivery apply` (record it in the handoff repository, open tasks for the gaps). Use before a project's first release, when a release, tag, version bump or publish is requested, when a repository has no clear release procedure, and when projects must release together (release trains).
+description: Decide and record how a project versions, tests, releases and publishes (CalVer or SemVer, bump rule, changelog, release trains) with `dev delivery`. Use before a first release, when a release, tag, version bump or publish is requested, and when a repository has no clear release procedure.
 ---
 
 # Release policy

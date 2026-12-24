@@ -1,6 +1,6 @@
 ---
 name: devsecops
-description: Security across the delivery lifecycle—threat modeling new features, secrets hygiene, dependency and supply chain checks (SCA, SBOM, signing), SAST, container and IaC scanning, least-privilege CI, OWASP ASVS / Top 10 checks, and `dev sec scan`. Use when designing a feature that touches auth, data, money, files, external input or infrastructure; before a release; when adding or updating dependencies, Dockerfiles, Terraform/Kubernetes or GitHub Actions; when reviewing security-sensitive code; and when a session runs an older devkit copy than the pinned install.
+description: Threat modeling, secrets, dependency and supply chain checks, SAST, container and IaC scanning, and `dev sec scan`. Use when work touches auth, data, money, files, external input, infrastructure, dependencies, Dockerfiles or GitHub Actions, before a release, and when a session runs an older devkit copy.
 ---
 
 # DevSecOps
