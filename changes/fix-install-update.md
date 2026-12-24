@@ -28,3 +28,10 @@
   answers in one line.
 - Claude Code's MCP servers that did not change are left alone at each update, and one whose new version cannot be added
   comes back as it was.
+
+### Changed
+
+- When a plugin was updated outside devkit, which Claude Code and Codex do on their own, `dev install` and
+  `dev update` in your terminal ask once, at the end, whether to accept it. Your yes is also the acknowledgment, so
+  session starts and `dev status` no longer ask for `dev ext ack` after every update. An agent's install is listed for
+  you as before.

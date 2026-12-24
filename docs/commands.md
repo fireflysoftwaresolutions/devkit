@@ -1880,7 +1880,12 @@ skill or MCP server that is not at its pin, a required extension that is off, a 
 plugin that a repository's `.claude/settings.json` enables outside the catalog. To accept a vendor change, run
 `dev install`, or `dev ext update <name> --apply --why "…"`.
 
-**Acceptances.** Each change `dev install` or `dev ext update --apply` accepts, and each entry that ships with the
+When you run `dev install` or `dev update` in your terminal, it lists those changes at its end and asks once whether
+to accept them, with `--yes` too. Press Return to accept: that is your acknowledgment as well, so no later session asks
+for `dev ext ack`. Type `n` to leave them as drift. A run without your terminal (an agent's, the setup wizard's) does
+not ask: it accepts and lists them, as described next.
+
+**Acceptances.** Each change `dev install` (without your terminal) or `dev ext update --apply` accepts, and each entry that ships with the
 Codex app that `dev install` records for the first time, writes one `ext.accept` audit record with the terminal and
 the parent processes, sends a desktop notification, and stays listed at the session start and in `dev status` until
 you run [`dev ext ack`](#dev-ext-ack). The notification is a security notice: `DEVKIT_NO_NOTIFY=1` and

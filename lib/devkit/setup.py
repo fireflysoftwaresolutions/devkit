@@ -2578,8 +2578,10 @@ def _extensions(agent: str):
     """Uninstall the agent's extensions retired from devkit's defaults (`retired` in its plugins.json), each audited
     as ext.retire (a user overlay that adds one back keeps it), then record what its vendor marketplace plugins are
     now (~/.local/state/devkit/ext-lock.json), so a later change outside devkit shows as drift (dev ext). A change
-    made outside devkit, and what ships with the agent's app, are accepted and named; each acceptance is audited and
-    listed until `dev ext ack`. Host failures propagate to the installer, which reports a nonzero status."""
+    made outside devkit, and what ships with the agent's app, are named: in the developer's terminal the install asks
+    once about them at its end (ask_extension_changes) and leaves them as drift until then; without one, each is
+    accepted, audited and listed until `dev ext ack`. Host failures propagate to the installer, which reports a
+    nonzero status."""
     from . import ext
     try:
         failures = []
@@ -2590,6 +2592,11 @@ def _extensions(agent: str):
         if failures:
             raise RuntimeError("extensions: " + "; ".join(failures))
         changes, new = ext.lock_changes(agent), ext.new_app_lines(agent)  # named before the record changes
+        if (changes or new) and _developer_here():
+            ext.record_lock(agent, accept=False)
+            EXT_CHANGED.append(agent)
+            note(f"{len(changes) + len(new)} change(s) made outside devkit: this install asks about them at its end")
+            return
         for line in changes:
             note(f"accepting a change made outside devkit: {line}")
         for line in new:
@@ -2602,6 +2609,48 @@ def _extensions(agent: str):
             done(f"{n} vendor plugin version(s) recorded: a change outside devkit now shows as drift (dev ext ls)")
     except ext.ExtError as e:
         raise RuntimeError(f"extensions: {e}") from e
+
+
+EXT_CHANGED = []  # the agents whose extensions changed outside devkit, for the question at the install's end
+
+
+def _developer_here() -> bool:
+    """Whether a question reaches the developer: they run this in their own terminal (never an agent), not quietly and
+    not from a scheduled job."""
+    return core.set_by_developer() and sys.stdin.isatty() and not _QUIET[0] and not os.environ.get("DEVKIT_JOB")
+
+
+def ask_extension_changes():
+    """The extensions that changed outside devkit (mostly the agents' own updates of their plugins), asked once, where
+    the developer runs the install: yes accepts them and is the acknowledgment too, so no session start asks for
+    `dev ext ack` again; no, or Ctrl+D, leaves each as drift. `--yes` does not answer it: what an agent's marketplace
+    changed is the developer's to accept. Only what was shown is acknowledged: a change that came in while the
+    question waited stays listed."""
+    from . import ext
+    agents = list(dict.fromkeys(EXT_CHANGED))
+    EXT_CHANGED.clear()
+    lines = {a: ext.lock_changes(a) + ext.new_app_lines(a) for a in agents}
+    shown = [ln for a in agents for ln in lines[a]]
+    if not shown:
+        return
+    step("Extensions changed outside devkit")
+    for ln in shown:
+        print(f"    {ext._shown(ln, 160)}")
+    try:
+        answer = input(f"  Accept {'it' if len(shown) == 1 else f'these {len(shown)}'}? [Y/n] ")
+    except EOFError:
+        answer = "n"
+        print()
+    if answer.strip().lower() in ("n", "no"):
+        note("left as they are: dev ext ls shows them, and dev install or dev ext update <name> --apply accepts them")
+        return
+    before = {p.get("record") for p in ext.pending_acceptances()}
+    for a in agents:
+        ext.record_lock(a)
+    mine = [p for p in ext.pending_acceptances() if p.get("record") not in before]
+    seen = [p for p in mine if any(str(p.get("what")).startswith(ln + ";") for ln in shown)]
+    if ext.acknowledge(seen):
+        done(f"{len(seen)} accepted, and recorded in the audit (dev audit --action ext)")
 
 
 def agent_on(agent: str) -> bool:
@@ -3515,7 +3564,7 @@ def offer_bug_consent(say=None) -> str:
     say = say or print
     later = (f"  {ui.WARN} devkit's consent text for bug reports changed: reports in your or an agent's own words wait "
              f"on this Mac until you agree. `dev bug share {c['share']}`, in your terminal, shows it and agrees.")
-    interactive = core.set_by_developer() and sys.stdin.isatty() and not _QUIET[0] and not os.environ.get("DEVKIT_JOB")
+    interactive = _developer_here()
     if not interactive or bugs.consent_asked() >= bugs.CONSENT_VERSION:
         say(later)
         return "asked before" if interactive else "no terminal"
@@ -3653,6 +3702,7 @@ def _run_install(only, unverified_why, version, as_pinned, commit_template, assu
              ("bugs", install_bug_consent)]
     failed, problems = "", False  # failed: why, for the first required step that failed
     FAILED.clear()
+    EXT_CHANGED.clear()
     PIN_MOVES.clear()  # this run's moves only (move_npm_pins), for the summary below
     for name, fn in steps:
         if only and name not in only:
@@ -3680,6 +3730,8 @@ def _run_install(only, unverified_why, version, as_pinned, commit_template, assu
                 problems = True
             else:
                 failed = failed or f"{name}: {e}"
+    if EXT_CHANGED:
+        ask_extension_changes()
     if not only:
         step("Pinned copies")
         removed = prune_pins()

@@ -2468,6 +2468,73 @@ class ContentDigestTests(unittest.TestCase):
         self.assertIn("files", d["detail"])
 
 
+class InstallAsksTests(unittest.TestCase):
+    # `dev install` in the developer's terminal, with a plugin that its marketplace updated since the last install: the
+    # agents update their plugins themselves, so every update accepted some without a question and then asked for
+    # `dev ext ack` at every session start. It asks once, at its end, and the answer is the acknowledgment.
+    PID = "plugin:claude:superpowers@claude-plugins-official"
+
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+    def setUp(self):
+        DriftWiringTests.setUp(self)
+
+    def install(self, typed, developer=True, while_it_waits=None):
+        """The extensions step, then the question at the install's end answered with `typed` -> what it printed."""
+        out, stdin = io.StringIO(), self.Terminal(typed)
+        if while_it_waits:
+            real = stdin.readline
+
+            def readline(*a):
+                while_it_waits()
+                return real(*a)
+            stdin.readline = readline
+        with mock.patch.object(ext, "homes", return_value=self.h), \
+                mock.patch.object(setup, "sh", lambda *a, **k: (0, "", "")), mock.patch("sys.stdin", stdin), \
+                mock.patch.object(core, "set_by_developer", return_value=developer), \
+                contextlib.redirect_stdout(out):
+            setup._extensions("claude")
+            setup.ask_extension_changes()
+        return plain(out.getvalue())
+
+    def locked(self):
+        return ext.read_lock()[self.PID]["version"]
+
+    def recorded(self, action):  # the audit is the whole run's: a test counts what it adds
+        return len([r for r in audit.records(1, action) if r["action"] == action and r.get("target") == self.PID])
+
+    def test_yes_accepts_the_change_and_nothing_asks_for_it_again(self):
+        before = {a: self.recorded(a) for a in ("ext.accept", "ext.ack")}
+        out = self.install("\n")
+        self.assertIn("superpowers (claude plugin) 7.0.0 bb92a77 → 7.0.1 414603b", out)
+        self.assertEqual((self.locked(), ext.pending_acceptances()), ("7.0.1", []))
+        with mock.patch.object(ext, "homes", return_value=self.h):
+            self.assertIsNone(ext.accepted_line())
+        self.assertEqual({a: self.recorded(a) - n for a, n in before.items()}, {"ext.accept": 1, "ext.ack": 1})
+
+    def test_no_leaves_the_change_as_drift(self):
+        for typed in ("n\n", ""):  # "" is Ctrl+D
+            with self.subTest(typed=typed):
+                self.install(typed)
+                self.assertEqual((self.locked(), ext.pending_acceptances()), ("7.0.0", []))
+                self.assertIn("7.0.0 bb92a77 → 7.0.1", ext.session_line(str(self.tmp.name), self.h))
+
+    # an agent's install, in a terminal or not, is never asked and never acknowledges: the developer still sees it
+    def test_an_agents_install_stays_listed_until_the_developer_acknowledges_it(self):
+        out = self.install("y\n", developer=False)
+        self.assertNotIn("[Y/n]", out)
+        self.assertEqual([p["id"] for p in ext.pending_acceptances()], [self.PID])
+
+    # the plugin changes again while the question waits: what is accepted then was not shown, so it stays listed
+    def test_a_change_that_came_in_after_the_question_stays_listed(self):
+        self.install("y\n", while_it_waits=lambda: install_claude_plugin(
+            self.h, "superpowers@claude-plugins-official", "7.0.9", SHA_B))
+        self.assertEqual([p["what"].split(";")[0] for p in ext.pending_acceptances()],
+                         ["superpowers (claude plugin) 7.0.0 bb92a77 → 7.0.9 bb92a77"])
+
+
 class InstallAcceptsTests(unittest.TestCase):
     """L3: `dev install` names each change it accepts before it records the lock."""
 

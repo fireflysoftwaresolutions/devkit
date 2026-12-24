@@ -2636,6 +2636,27 @@ def cmd_ls(a) -> int:
     return 0
 
 
+def acknowledge(items: list) -> bool:
+    """Acknowledge acceptances the developer answered for in the terminal that showed them (setup.ask_extension_changes):
+    they leave the list, each with its `ext.ack` record. Never for an agent: False, and nothing changes. False too
+    when the list could not be written, so they stay listed."""
+    from . import audit, state
+    if not items or not core.set_by_developer():
+        return False
+    done = {p.get("record") for p in items}
+
+    def drop(doc):
+        doc["pending"] = [p for p in doc.get("pending") or [] if not (isinstance(p, dict) and p.get("record") in done)]
+    try:
+        state.update(accepted_file(), drop, indent=1)
+    except (state.StateBusy, OSError):
+        return False
+    for p in items:
+        audit.record("ext.ack", p["id"], f"acknowledged: {p.get('what') or p['id']}; asked by dev install; tty "
+                                         f"{_tty() or 'none'}", "ok", id=p.get("record") or "")
+    return True
+
+
 def cmd_ack(a) -> int:
     """Acknowledge the listed acceptances; the audit trail keeps them. Outside the developer's terminal (an agent),
     it leaves the acceptances made outside a terminal listed: only the developer acknowledges what an agent

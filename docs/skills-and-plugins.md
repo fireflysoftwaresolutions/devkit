@@ -544,10 +544,11 @@ An acceptance never claims a person approved it. devkit keeps the acceptance lis
    record to the audit trail, with the entry, the terminal (`tty`), and the parent processes it ran from, and sends
    a desktop notification. The acceptance list is written first: when it is busy, does not parse, or cannot be
    written (a full disk), nothing is accepted and the change stays as drift.
-2. The next session start and `dev status` list them: `extensions accepted since your last session: …`, each entry
-   cut to one short line without control, bidirectional, or zero-width characters, or other characters that render
-   as nothing (variation selectors, Hangul fillers). In Claude Code, the session start
-   shows the list to you as a message, not only to the agent.
+2. In your own terminal, `dev install` and `dev update` ask about the changes at their end, and your yes is also the
+   acknowledgment (`ext.ack`). Otherwise the next session start and `dev status` list them:
+   `extensions accepted since your last session: …`, each entry cut to one short line without control,
+   bidirectional, or zero-width characters, or other characters that render as nothing (variation selectors, Hangul
+   fillers). In Claude Code, the session start shows the list to you as a message, not only to the agent.
 3. Acknowledge reviewed acceptances with `dev ext ack`. It clears the list and records `ext.ack`; acknowledgment
    does not satisfy missing trust evidence.
 4. If you did not, do not acknowledge it. Remove what it accepted (for a Codex MCP server, `codex mcp remove <name>`
