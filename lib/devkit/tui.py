@@ -4,8 +4,8 @@
 
 Stdlib only (termios, select and ANSI escapes), Python 3.9 compatible, no curses. Each prompt is a small state
 machine: `handle(key)` takes a key name and `lines(width)` returns what to draw, so prompts can be tested by
-feeding them keys. Two drivers draw them: `Screen` repaints a full screen in the alternate buffer, and
-`ask_inline` redraws one line in the normal buffer. `Checklist` shows long steps with a spinner and ✓/✗.
+feeding them keys. `Screen` repaints a full screen in the alternate buffer. `Checklist` shows long steps with a
+spinner and ✓/✗.
 
 Ctrl-C raises `Cancelled`, the terminal is always restored (try/finally), lines are cut to the terminal width so
 nothing wraps, and `available()` says whether this terminal can run it at all. Callers fall back to plain line
@@ -518,12 +518,6 @@ class Confirm(Prompt):
         return self.head(width) + ["  " + self.choices(), ""] + \
             self.keys_line(self.hints or ["y yes", "n no", "←→ switch", "enter confirm"], width)
 
-    def inline(self, width: int) -> str:
-        if self.finished:
-            return f"  {dim('›')} {dim(self.title)}  {self.yes if self.result else self.no}"
-        return f"  {accent('?')} {bold(self.title)}  {self.choices()}  {dim('y/n')}"
-
-
 class Text(Prompt):
     """A line of text with a default: typing replaces the default, Enter keeps it; `validate(value)` returns an
     error message (shown in red under the field) or None."""
@@ -858,21 +852,6 @@ class Screen:
         finally:
             stop.set()
             t.join(1)
-
-
-def ask_inline(term: Terminal, prompt: Confirm):
-    """A one-line prompt in the normal screen (used between apply steps)."""
-    with term.raw():
-        term.write("\x1b[?25l")
-        while True:
-            width = term.size()[0]
-            term.write("\r\x1b[2K" + fit(prompt.inline(width), width - 1))
-            if prompt.finished:
-                term.write("\r\n")
-                return prompt.result
-            key = term.key()
-            if key != "resize":
-                prompt.handle(key)
 
 
 def ask_block(term: Terminal, prompt: Prompt, above=()):

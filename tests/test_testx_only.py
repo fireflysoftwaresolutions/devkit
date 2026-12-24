@@ -77,9 +77,6 @@ class OnlyTests(unittest.TestCase):
                 self.assertIn(f"--only {name}: no changed file", text)
 
 
-WAITS = "import time\n\n\ndef fee(n):\n    {0}\n    return 2\n"
-
-
 class TimeLimitTests(unittest.TestCase):
     def test_a_run_without_the_change_that_hangs_is_stopped_and_names_the_test(self):
         base = dict(BASE, **{"fee.py": "import time\n\n\ndef fee(n):\n    while n > 5:\n        time.sleep(0.1)\n    return 0\n"})

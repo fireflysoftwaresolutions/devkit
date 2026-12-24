@@ -709,7 +709,6 @@ ledgers, and the crash files every night; the other files keep themselves small.
 | `bugs/votes-sent.json` | The bugs this Mac voted on today, so each gets at most one vote a day | 2 days |
 | `bugs/consent.json` | Your sharing setting, the consented login, when you gave it, and the version of the consent text you agreed to | Until you change it |
 | `bugs/consent-asked.json` | The consent text version `dev update` or `dev setup` last asked you about, so they ask once | Until a newer text is asked about |
-| `bugs/install-id` | A random id for this Mac, created once; no report or vote carries it | Always |
 
 The registry's settings are in [Configuration](configuration.md). `bugs.share: off` stops public posts and
 `bugs.sync: false` stops every send, while capture on this Mac goes on (see [Turn reporting off](#turn-reporting-off)).

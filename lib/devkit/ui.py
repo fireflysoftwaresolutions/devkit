@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import os
 import re
-from pathlib import Path
 import shutil
 import sys
 
@@ -27,14 +26,6 @@ gray = _c("90")
 OK, FAIL, WARN, INFO, ARROW = green("✓"), red("✗"), yellow("!"), cyan("•"), cyan("→")
 ACTIVE, IDLE = green("●"), gray("○")
 
-BANNER = [
-    "██████╗ ███████╗██╗   ██╗██╗  ██╗██╗████████╗",
-    "██╔══██╗██╔════╝██║   ██║██║ ██╔╝██║╚══██╔══╝",
-    "██║  ██║█████╗  ██║   ██║█████╔╝ ██║   ██║   ",
-    "██║  ██║██╔══╝  ╚██╗ ██╔╝██╔═██╗ ██║   ██║   ",
-    "██████╔╝███████╗ ╚████╔╝ ██║  ██╗██║   ██║   ",
-    "╚═════╝ ╚══════╝  ╚═══╝  ╚═╝  ╚═╝╚═╝   ╚═╝   ",
-]
 _PAL24 = {# Firefly brand: amber is the light (the spark), paper and charcoal the ink, stone the quiet text
           "amber": (255, 179, 74), "paper": (243, 241, 235), "charcoal": (16, 17, 15), "stone": (191, 184, 171),
           # the spark on light and unknown themes: 5.0:1 on white, 4.2:1 on black (the setup wizard's amber on light)
@@ -85,9 +76,6 @@ def logo_inline() -> str:
     if known_theme() == "dark":
         return bold(cyan(s))
     return _fg256(_PAL256["amber_deep"], "✦", True) + " " + bold("devkit")
-
-
-ART_DIR = Path(__file__).resolve().parent / "art"
 
 
 def known_theme() -> str:

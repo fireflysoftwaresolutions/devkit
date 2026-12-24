@@ -226,8 +226,8 @@ class SkillRuleTests(unittest.TestCase):
     def test_a_declared_kind_of_work_and_a_command_name_their_skills(self):
         self.assertIn("workflows", [r["id"] for r in skillguard.rules_for_activity("cicd")])
         self.assertIn("api", [r["id"] for r in skillguard.rules_for_activity("backend")])
-        self.assertEqual([r["id"] for r in skillguard.rules_for_command("gh workflow run ci.yml")], ["workflows"])
-        self.assertEqual(skillguard.rules_for_command('echo "gh workflow run"'), [])  # text, not the command
+        self.assertEqual([r["id"] for r, _ in skillguard.rules_for_commands(["gh workflow run ci.yml"])], ["workflows"])
+        self.assertEqual(skillguard.rules_for_commands(['echo "gh workflow run"']), [])  # text, not the command
 
     def test_a_brief_gets_the_skills_of_its_member_or_its_declared_kind_of_work_in_any_language(self):
         ux = skillguard.on_agent_brief("claude", {"prompt": "Diseña las pantallas de alta",

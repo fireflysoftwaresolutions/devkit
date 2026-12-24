@@ -278,15 +278,6 @@ def developer_here() -> bool:
     return tty and core.set_by_developer()
 
 
-def crew_member() -> str:
-    """The crew member whose lane runs this command, or "" (the developer, or the main session)."""
-    try:
-        from . import audit
-        return str(((audit.context() or {}).get("crew") or {}).get("member") or "")
-    except Exception:
-        return ""
-
-
 def set_policy(pid, policy, why, branch="", visibility=None) -> dict:
     """Record the project's backup policy in its handoff note, with the visibility of the repository it is decided
     for, audit it (`dev.policy`, target backup/<project>) and share it soon."""

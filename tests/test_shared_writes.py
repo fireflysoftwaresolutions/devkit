@@ -215,7 +215,7 @@ class SameFileWritersTests(unittest.TestCase):
             for i in range(200):  # each round devkit's value differs from the file's, so each round writes
                 policy.claude_desired = lambda i=i: ({{("env", "DEVKIT_RACE"): "{who}-%d" % i}}, {{}})
                 try:
-                    hooks._devkit_env_change({path!r}, {{"env": {{}}}})
+                    core.replace_text({path!r}, hooks._devkit_env_fix({path!r}, {{"env": {{}}}})[1])
                 except OSError:
                     errors += 1
             print(errors)

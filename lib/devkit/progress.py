@@ -3768,14 +3768,7 @@ def close_quiet_lanes(run: dict, why: str, now: float | None = None, alive=None)
     return approvals.apply(run, moves, now)
 
 
-def _label_matches(label: str, lane: dict) -> bool:
-    """A step assigned to "Neo" belongs to the lane launched as "Neo: build the parser", or as devkit:neo."""
-    lab = (label or "").strip().lower()
-    if not lab:
-        return False
-    names = [(lane.get("label") or "").lower(), (lane.get("persona") or "").lower(), (lane.get("type") or "").lower()]
-    return any(n and (n == lab or n.startswith(lab + ":") or n.startswith(lab + " ") or n.endswith(":" + lab)
-                      or lab in n.split(":")[0]) for n in names)
+_label_matches = coord.label_matches  # one rule decides whose lane a step is
 
 
 def persona(agent_type: str = "", label: str = "") -> str:
@@ -3925,8 +3918,8 @@ def crew_ask(text: str, to: str | None = None, from_agent: str | None = None, cw
     """A question or request between crew members (default: to Morpheus, the main session). It reaches the recipient
     with its next tool call (PostToolUse) or prompt. `kind`: "message" (a question, or a notice when CI watch or devkit
     sends it), "notice" (it tells, and waits for no answer) or "answer". The audit trail keeps its kind and length,
-    never its text (crew messages quote the developer's requests). A message longer than MESSAGE_MAX is refused whole,
-    never cut: the reader would get half a text without knowing it."""
+    never its text (crew messages quote the developer's requests). A message longer than messaging.BODY_MAX is
+    refused whole, never cut: the reader would get half a text without knowing it."""
     now = now or time.time()
     from . import messaging
     messaging.validate_body(text)
@@ -4032,7 +4025,6 @@ def _next_id(items: list, prefix: str) -> str:
 
 
 NOTICE_SENDERS = ("ci", "devkit")  # CI watch and devkit itself tell; they never ask
-MESSAGE_MAX = 65536  # UTF-8 bytes; accepted message bodies are never shortened
 
 
 def _post(run, frm: str, to: str, text: str, now: float, from_name: str = "", kind: str = "", request_id="",

@@ -674,10 +674,6 @@ def finding_disposition(finding: dict, qualified: Path):
     return security.disposition(finding, qualified, REVIEWED_DISPOSITIONS)
 
 
-def reviewed_finding(finding: dict, qualified: Path) -> bool:
-    return finding_disposition(finding, qualified) is not None
-
-
 def evaluate(report: dict, returncode: int, qualified: Path) -> dict:
     errors = scan_errors(report)
     reviewed, findings, dispositions = [], [], []

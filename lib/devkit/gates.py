@@ -154,25 +154,31 @@ def agent_of(path) -> str:
     return "claude"
 
 
+def _calls(path):
+    """The shell calls and the tool results of a Claude Code transcript, in order: ("call", its id, the command) and
+    ("result", the id of its call, the text)."""
+    for rec in _records(path):
+        content = (rec.get("message") or {}).get("content")
+        for c in content if isinstance(content, list) else ():
+            if not isinstance(c, dict):
+                continue
+            if rec.get("type") == "assistant" and c.get("type") == "tool_use" and c.get("name") in SHELL_TOOLS:
+                cmd = (c.get("input") or {}).get("command") or (c.get("input") or {}).get("cmd") or ""
+                yield "call", c.get("id"), " ".join(map(str, cmd)) if isinstance(cmd, list) else str(cmd)
+            elif rec.get("type") == "user" and c.get("type") == "tool_result":
+                yield "result", c.get("tool_use_id"), _text(c.get("content"))
+
+
 def _activity(path, agent: str = "claude") -> tuple:
     """-> (shell commands, hook denials) of a member, in order. A Codex member's denials are not in its rollout."""
     if agent == "codex":
         return skillguard.read("codex", path)[2], []
     commands, refusals = [], []
-    for rec in _records(path):
-        content = (rec.get("message") or {}).get("content")
-        if not isinstance(content, list):
-            continue
-        for c in content:
-            if not isinstance(c, dict):
-                continue
-            if rec.get("type") == "assistant" and c.get("type") == "tool_use" and c.get("name") in SHELL_TOOLS:
-                cmd = (c.get("input") or {}).get("command") or (c.get("input") or {}).get("cmd") or ""
-                commands.append(" ".join(map(str, cmd)) if isinstance(cmd, list) else str(cmd))
-            elif rec.get("type") == "user" and c.get("type") == "tool_result":
-                text = _text(c.get("content"))
-                if DENIAL_RE.match(text):
-                    refusals.append(text)
+    for what, _, text in _calls(path):
+        if what == "call":
+            commands.append(text)
+        elif DENIAL_RE.match(text):
+            refusals.append(text)
     return commands, refusals
 
 
@@ -1236,19 +1242,11 @@ def _lessons_done(path) -> list:
     """The shell commands of a member's transcript whose output shows a lesson recorded or counted (_LESSON_DONE), in
     order. Neither the exit code nor the command alone tells: `dev lesson add … | tail` exits 0 when it is refused."""
     shells, out = {}, []
-    for rec in _records(path):
-        content = (rec.get("message") or {}).get("content")
-        if not isinstance(content, list):
-            continue
-        for c in content:
-            if not isinstance(c, dict):
-                continue
-            if rec.get("type") == "assistant" and c.get("type") == "tool_use" and c.get("name") in SHELL_TOOLS:
-                cmd = (c.get("input") or {}).get("command") or (c.get("input") or {}).get("cmd") or ""
-                shells[c.get("id")] = " ".join(map(str, cmd)) if isinstance(cmd, list) else str(cmd)
-            elif rec.get("type") == "user" and c.get("type") == "tool_result" and c.get("tool_use_id") in shells:
-                if _LESSON_DONE.search(_ANSI.sub("", _text(c.get("content")))):
-                    out.append(shells[c["tool_use_id"]])
+    for what, call, text in _calls(path):
+        if what == "call":
+            shells[call] = text
+        elif call in shells and _LESSON_DONE.search(_ANSI.sub("", text)):
+            out.append(shells[call])
     return out
 
 

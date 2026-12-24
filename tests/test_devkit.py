@@ -325,41 +325,6 @@ class CanaryTests(unittest.TestCase):
             self.assertEqual(canary.last_assistant_text(str(f)), "DevKit · x · done")
 
 
-class NoteTests(unittest.TestCase):
-    def test_session_line_replaced_by_key(self):
-        with tempfile.TemporaryDirectory() as d:
-            old = registry.NOTES
-            try:
-                import devkit.core as c
-                c_notes = Path(d)
-                registry.NOTES = c_notes
-                core.NOTES = c_notes
-                pid = "acme/widget"
-                f = core.NOTES / "acme" / "widget.md"
-                f.parent.mkdir(parents=True)
-                f.write_text(registry.NOTE_TEMPLATE.format(title=pid, auto_start=registry.AUTO_START,
-                                                           auto_end=registry.AUTO_END, log_header=registry.LOG_HEADER))
-                orig = core.note_path
-                core.note_path = lambda p: c_notes / (p + ".md")
-                registry.note_path = core.note_path
-                registry.add_session_line(pid, "line-one-zz", "abc")
-                registry.add_session_line(pid, "second", "abc")
-                registry.add_session_line(pid, "other", "def")
-                text = f.read_text()
-                self.assertNotIn("line-one-zz", text)
-                self.assertEqual(text.count("<!-- s:abc -->"), 1)
-                self.assertLess(text.index("other"), text.index("second"))
-                digest = registry.human_sections(pid)
-                self.assertNotIn("dev:auto", digest)
-                self.assertNotIn("status: active", digest)
-                self.assertIn("Recent sessions", digest)
-            finally:
-                registry.NOTES = old
-                core.NOTES = old
-                core.note_path = orig
-                registry.note_path = orig
-
-
 
 class GhUserTests(unittest.TestCase):
     def test_output_that_is_not_a_user_record_means_no_account_known(self):

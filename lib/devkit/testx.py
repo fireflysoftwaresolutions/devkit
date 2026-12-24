@@ -4715,21 +4715,6 @@ def _helper_restore(top, base, f, functions=True) -> dict | None:
                             functions)
 
 
-def _support_text(top, base, f, functions=True):
-    """Test module `f` as the run without the change from `base` runs it (_rebuild_helpers): a fix inside the body of a
-    helper defined in a Python test module is part of the change, as a fix in a helper file is, so the module's tests
-    run against the base module. -> the rebuilt text, None when nothing outside the module's tests differs but blank
-    lines, or _SUPPORT_TANGLED when the module keeps its change (a JavaScript or TypeScript module that changed outside
-    its tests always does)."""
-    r = _helper_restore(top, base, f, functions)
-    return None if r is None else _SUPPORT_TANGLED if r["text"] is None else r["text"]
-
-
-# _support_text's answer for a test module that keeps its change: its text outside its tests differs from the base
-# outside its helpers' bodies, so the run without the change runs it as it is now
-_SUPPORT_TANGLED = object()
-
-
 # the test framework calls these members of a test class itself, these module-level helpers of a test module, and
 # these JavaScript hooks
 _CLASS_CALLED = {"run", "__init__", "__call__", "debug", "setUp", "tearDown", "setUpClass", "tearDownClass",
@@ -5112,6 +5097,20 @@ def _in_copy(top, dest, venvs, runner) -> dict:
             **({"python": mine(runner["python"])} if runner.get("python") else {})}
 
 
+def _local_builds(linked):
+    """The packages that these virtual environments (.venv, venv) hold as a build of a local folder, not editable: a
+    dist-info whose direct_url.json names it -> (the environment, the dist-info, the folder or file it names)."""
+    for link in linked:
+        if os.path.basename(link) not in (".venv", "venv"):
+            continue
+        for info in sorted(Path(link).glob("lib/python*/site-packages/*.dist-info")) + \
+                sorted(Path(link).glob("Lib/site-packages/*.dist-info")):
+            origin = core.read_json(info / "direct_url.json", {}) or {}
+            url = str(origin.get("url") or "") if isinstance(origin, dict) else ""
+            if url.startswith("file://") and not (origin.get("dir_info") or {}).get("editable"):
+                yield link, info, os.path.realpath(urllib.parse.unquote(urllib.parse.urlparse(url).path))
+
+
 def _built_installs(top, dest, linked, listed) -> tuple:
     """The checkout's own packages that a linked virtual environment holds as a built copy (not editable: `uv sync
     --no-editable`, `pip install .`): site-packages holds the files built from the changed source, and no .pth leads
@@ -5122,45 +5121,36 @@ def _built_installs(top, dest, linked, listed) -> tuple:
     real_top = os.path.realpath(top)
     have = set(listed)
     out, stuck = [], []
-    for link in linked:
-        if os.path.basename(link) not in (".venv", "venv"):
+    for link, info, src in _local_builds(linked):
+        if os.path.isfile(src):  # a wheel built into the checkout (dist/…whl): its sources are the project's
+            src = os.path.dirname(os.path.dirname(src))
+        if src != real_top and not src.startswith(real_top + os.sep):
             continue
-        for info in sorted(Path(link).glob("lib/python*/site-packages/*.dist-info")) + \
-                sorted(Path(link).glob("Lib/site-packages/*.dist-info")):
-            origin = core.read_json(info / "direct_url.json", {}) or {}
-            url = str(origin.get("url") or "") if isinstance(origin, dict) else ""
-            if not url.startswith("file://") or (origin.get("dir_info") or {}).get("editable"):
+        project = os.path.relpath(src, real_top).replace(os.sep, "/")
+        project = "" if project == "." else project + "/"
+        entries = {}  # top-level name -> its shortest installed module path
+        for line in _read(info / "RECORD").splitlines():
+            f = line.rsplit(",", 2)[0] if line.count(",") >= 2 else line
+            head = f.split("/", 1)[0]
+            if not f.endswith(".py") or f.startswith("../") or head.endswith((".dist-info", ".data")) or \
+                    "__pycache__" in f.split("/"):
                 continue
-            src = os.path.realpath(urllib.parse.unquote(urllib.parse.urlparse(url).path))
-            if os.path.isfile(src):  # a wheel built into the checkout (dist/…whl): its sources are the project's
-                src = os.path.dirname(os.path.dirname(src))
-            if src != real_top and not src.startswith(real_top + os.sep):
+            name = head[:-3] if head.endswith(".py") else head
+            if name not in entries or len(f) < len(entries[name]):
+                entries[name] = f
+        env = os.path.relpath(link, str(dest)).replace(os.sep, "/")
+        for name, f in sorted(entries.items()):
+            # the copy's file at <project><prefix><f>, the shallowest prefix
+            prefixes = sorted((h[len(project):-len(f)] for h in have
+                               if h.startswith(project) and (h[len(project):] == f or
+                                                             h[len(project):].endswith("/" + f))),
+                              key=lambda p: (p.count("/"), p))
+            if not prefixes:
+                stuck.append({"package": name, "environment": env})
                 continue
-            project = os.path.relpath(src, real_top).replace(os.sep, "/")
-            project = "" if project == "." else project + "/"
-            entries = {}  # top-level name -> its shortest installed module path
-            for line in _read(info / "RECORD").splitlines():
-                f = line.rsplit(",", 2)[0] if line.count(",") >= 2 else line
-                head = f.split("/", 1)[0]
-                if not f.endswith(".py") or f.startswith("../") or head.endswith((".dist-info", ".data")) or \
-                        "__pycache__" in f.split("/"):
-                    continue
-                name = head[:-3] if head.endswith(".py") else head
-                if name not in entries or len(f) < len(entries[name]):
-                    entries[name] = f
-            env = os.path.relpath(link, str(dest)).replace(os.sep, "/")
-            for name, f in sorted(entries.items()):
-                # the copy's file at <project><prefix><f>, the shallowest prefix
-                prefixes = sorted((h[len(project):-len(f)] for h in have
-                                   if h.startswith(project) and (h[len(project):] == f or
-                                                                 h[len(project):].endswith("/" + f))),
-                                  key=lambda p: (p.count("/"), p))
-                if not prefixes:
-                    stuck.append({"package": name, "environment": env})
-                    continue
-                mine = os.path.normpath(os.path.join(str(dest), project + prefixes[0]))
-                if mine not in out:
-                    out.append(mine)
+            mine = os.path.normpath(os.path.join(str(dest), project + prefixes[0]))
+            if mine not in out:
+                out.append(mine)
     return out, stuck
 
 
@@ -5623,21 +5613,12 @@ def _checkout_builds(linked, real_top) -> set:
     """The top-level names a linked virtual environment holds as a built copy of the checkout's own package (a
     dist-info whose direct_url.json names a folder of the checkout, not editable)."""
     names = set()
-    for link in linked:
-        if os.path.basename(link) not in (".venv", "venv"):
-            continue
-        for info in sorted(Path(link).glob("lib/python*/site-packages/*.dist-info")) + \
-                sorted(Path(link).glob("Lib/site-packages/*.dist-info")):
-            origin = core.read_json(info / "direct_url.json", {}) or {}
-            url = str(origin.get("url") or "") if isinstance(origin, dict) else ""
-            if not url.startswith("file://") or (origin.get("dir_info") or {}).get("editable"):
-                continue
-            src = os.path.realpath(urllib.parse.unquote(urllib.parse.urlparse(url).path))
-            if src == real_top or src.startswith(real_top + os.sep) or real_top.startswith(src + os.sep):
-                for line in _read(info / "RECORD").splitlines():
-                    head = line.split(",", 1)[0].split("/", 1)[0]
-                    if head.endswith(".py") or "/" in line.split(",", 1)[0]:
-                        names.add(head[:-3] if head.endswith(".py") else head)
+    for link, info, src in _local_builds(linked):
+        if src == real_top or src.startswith(real_top + os.sep) or real_top.startswith(src + os.sep):
+            for line in _read(info / "RECORD").splitlines():
+                head = line.split(",", 1)[0].split("/", 1)[0]
+                if head.endswith(".py") or "/" in line.split(",", 1)[0]:
+                    names.add(head[:-3] if head.endswith(".py") else head)
     return names
 
 

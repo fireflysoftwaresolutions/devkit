@@ -2983,7 +2983,15 @@ def _separate(run: str, cwd: str, root: str, env: dict, installs: bool = False) 
     `run` is the script without its setup commands (a leading one is left out, a later one becomes `true`, as if it
     had succeeded: the tools installed here are used, and a missing one fails the step), "dropped" lists them.
     "tangled": setup and a check that cannot be separated (a nested shell, a subshell, a heredoc). "root": the check
-    itself runs as root. `installs`: dependency installs (npm ci, pip install) count as setup too, as for dev ci --run."""
+    itself runs as root. `installs`: dependency installs (npm ci, pip install) count as setup too, as for dev ci --run.
+
+    Setup is what would change the developer's own machine here: it deletes a path that is not inside the checkout
+    (`rm -rf /opt/hostedtoolcache/CodeQL`, a `~` path, a variable unset here, a command's output, `cd /opt && rm -rf
+    ghc`), prunes Docker (`docker system prune -af`), runs a setup command as root (`sudo systemctl …`), installs OS
+    packages (`apt-get update`, `brew install`, `playwright install --with-deps`, `curl … | sh`), installs browsers into
+    the shared Playwright cache (`npx playwright install chromium`; the tests then use the browsers installed here),
+    changes the global git config (`git config --global …`), runs a Linux runner's own system setup (`fc-cache -f`,
+    `locale-gen`), or writes into the home folder outside the checkout (`mkdir -p ~/.local/share/fonts`)."""
     state = {"here": os.path.realpath(cwd), "top": os.path.realpath(root), "env": dict(env)}  # its own variables
     pieces = _top_pieces(run)
     whole = pieces is None
@@ -3024,21 +3032,6 @@ def _separate(run: str, cwd: str, root: str, env: dict, installs: bool = False) 
     return dict(out, kind="check", run=script, dropped=dropped)
 
 
-def _runner_prep(run: str, cwd: str, root: str, env: dict):
-    """Why a step only sets up a hosted runner, which on this Mac would change the developer's own machine, or None:
-    it deletes a path that is not inside the checkout (`rm -rf /opt/hostedtoolcache/CodeQL`, a `~` path, a variable
-    unset here, a command's output, `cd /opt && rm -rf ghc`), prunes Docker (`docker system prune -af`), runs a setup
-    command as root (`sudo systemctl …`), installs OS packages (`apt-get update`, `brew install`, `playwright install
-    --with-deps`, `curl … | sh`), installs browsers into the shared Playwright cache (`npx playwright install
-    chromium`; the tests then use the browsers installed here), changes the global git config (`git config
-    --global …`), runs a Linux runner's own system setup (`fc-cache -f`, `locale-gen`), or writes into the home folder
-    outside the checkout (`mkdir -p ~/.local/share/fonts`), and does nothing else but report. The one classifier for runner-only setup: `dev ci --run` skips
-    these steps and `dev ci --commands` leaves them out. A step that also runs a check is not runner-only setup:
-    _separate keeps its check without the setup."""
-    got = _separate(run, cwd, root, env)
-    return got["why"] if got["kind"] == "setup" else None
-
-
 def _local_env(env) -> dict:
     """A step's environment here: this Mac's, CI=true and the step's own variables, never the call token or the lane
     marks (identity.runner_env): the step is the project's code, not the call that runs dev ci --run."""
@@ -3046,12 +3039,6 @@ def _local_env(env) -> dict:
     step_env = dict(os.environ, CI="true")
     step_env.update({k: v for k, v in (env or {}).items() if "${{" not in str(v)})
     return identity.runner_env(step_env)
-
-
-def runner_setup(run: str, root, cwd=None, env=None):
-    """Why a step's script only sets up a hosted runner (see _runner_prep), or None. `cwd`: its working directory
-    (the checkout by default); `env`: its variables over this Mac's, as `dev ci --run` gives them."""
-    return _runner_prep(_expand(run, str(root)), str(cwd or root), str(root), _local_env(env))
 
 
 def local_step(run: str, root, cwd=None, env=None):
@@ -4015,6 +4002,19 @@ def step_limit(s, rec=None, given=None) -> tuple:
     if mins > STEP_FLOOR_MIN:
         return mins, learned
     return STEP_FLOOR_MIN, f"the {STEP_FLOOR_MIN}-minute default"
+
+
+def _docker_space(top) -> str:
+    """The warning for a repository that names Testcontainers in its code or build files while Docker's disk on this
+    Mac is nearly full or does not answer (disk.docker_space_warning), else ""."""
+    from . import disk
+    if not core.have("colima") or core.git(top, "grep", "-qIi", "testcontainers", "--", ":(top)",
+                                           ":(exclude,top,glob)**/*.md", ":(exclude,top).github")[0] != 0:
+        return ""
+    name = disk.docker_profile(disk.running_profiles())
+    return disk.docker_space_warning(name) if name else ""
+
+
 def _name_dead(top):
     """Say which code of the branch's change surely nothing uses. It never changes the result of the run: the project's
     own pipeline decides what fails (docs/dead-code.md says how to make it `dev dead`)."""
@@ -4029,19 +4029,6 @@ def _name_dead(top):
     if found:
         ui.warn(f"the change adds {len(found)} piece{'s' if len(found) != 1 else ''} of dead code, which fails nothing "
                 "here: " + "; ".join(dead.said(x) for x in found[:5]) + (" …" if len(found) > 5 else "") + " · dev dead")
-
-
-
-
-def _docker_space(top) -> str:
-    """The warning for a repository that names Testcontainers in its code or build files while Docker's disk on this
-    Mac is nearly full or does not answer (disk.docker_space_warning), else ""."""
-    from . import disk
-    if not core.have("colima") or core.git(top, "grep", "-qIi", "testcontainers", "--", ":(top)",
-                                           ":(exclude,top,glob)**/*.md", ":(exclude,top).github")[0] != 0:
-        return ""
-    name = disk.docker_profile(disk.running_profiles())
-    return disk.docker_space_warning(name) if name else ""
 
 
 def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=False) -> int:
@@ -4298,7 +4285,6 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
                     if not keep_going:
                         stop = True
                         break
-    _name_dead(c.top)
             ends.append("failure" if broke else pipelines.UNKNOWN if blocked else "success")
             outputs = _job_outputs(j, lctx)  # a matrix job's outputs: its last combination's, as on GitHub
             if stop:
@@ -4312,6 +4298,7 @@ def run_local_ci(c, dry_run=False, keep_going=False, step_timeout=None, resume=F
         shutil.rmtree(shim, ignore_errors=True)
     for job, step, why, blk in skipped:
         print(f"  {ui.WARN if blk else '–'} {job} › {step}  {ui.dim(why)}")
+    _name_dead(c.top)
     blocking = [x for x in skipped if x[3]]
     again = "dev ci --run --resume again (it re-runs only what failed or changed)" if resume else \
         "fix it, then dev ci --run --resume (only what failed or changed)"

@@ -180,12 +180,18 @@ def fake_module(fake=FAKE):
     return with_tests().replace("class CalcTests(", fake + "class CalcTests(")
 
 
+KEPT = "the module runs as it is now"
+
+
 def support_text(f, before, after):
-    """_support_text after `f` goes from `before` (committed on main) to `after`."""
+    """The text of test module `f` in the run without the change, after it goes from `before` (committed on main) to
+    `after`: None when only its tests differ, KEPT when it keeps its change: its text outside its tests
+    differs from the base outside its helpers' bodies."""
     with Env() as e:
         r = e.repo({f: before})
         edit(r, {f: after})
-        return testx._support_text(str(r), "main", f)
+        r = testx._helper_restore(str(r), "main", f, True)
+        return None if r is None else KEPT if r["text"] is None else r["text"]
 
 
 def prove_rows(before, after):
@@ -206,18 +212,18 @@ class MemberRestoreTests(unittest.TestCase):
                   "        self.assertEqual(Fake.x, 1)\n")
         after = before.replace("    x = 1\n", "    x = 2; z = 3\n") + \
             "\n    def test_z(self):\n        self.assertEqual(Fake.z, 3)\n"
-        self.assertIs(testx._SUPPORT_TANGLED, support_text("tests/test_a.py", before, after))
+        self.assertEqual(KEPT, support_text("tests/test_a.py", before, after))
 
     # imports are code outside the tests: a removed import keeps the module's change
     def test_a_rebuilt_helper_that_needs_a_removed_import_cannot_be_proven(self):
         before = ("import os\nimport unittest\n\n\ndef sep():\n    return os.sep\n\n\nclass T(unittest.TestCase):\n"
                   "    def test_a(self):\n        self.assertTrue(sep())\n")
         after = before.replace("import os\n", "").replace("return os.sep", "return '/'")
-        self.assertIs(testx._SUPPORT_TANGLED, support_text("tests/test_a.py", before, after))
+        self.assertEqual(KEPT, support_text("tests/test_a.py", before, after))
         js = ("import { sep } from 'node:path';\n\nfunction where() {\n  return sep;\n}\n\n"
               "test('a', () => { expect(where()).toBeTruthy(); });\n")
         after = js.replace("import { sep } from 'node:path';\n", "").replace("return sep;", "return '/';")
-        self.assertIs(testx._SUPPORT_TANGLED, support_text("tests/a.test.js", js, after))
+        self.assertEqual(KEPT, support_text("tests/a.test.js", js, after))
 
 
 PY_TEST = "class T(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(h(), 1)\n"

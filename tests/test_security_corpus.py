@@ -19,6 +19,9 @@ SCRIPT = ROOT / "scripts/security_corpus.py"
 
 
 class SecurityCorpusTests(unittest.TestCase):
+    def reviewed(self, finding, qualified):
+        return self.gate.finding_disposition(finding, qualified) is not None
+
     def setUp(self):
         self.assertTrue(SCRIPT.is_file(), "the qualified security gate is missing")
         spec = importlib.util.spec_from_file_location("security_corpus", SCRIPT)
@@ -171,16 +174,16 @@ class SecurityCorpusTests(unittest.TestCase):
         finding = {"check_id": self.gate.REVIEWED_RULE, "path": "generated/dashboard.js",
                    "start": {"line": 4, "col": start + 1},
                    "end": {"line": 4, "col": start + 1 + len('new RegExp(src, "gi")')}}
-        self.assertTrue(self.gate.reviewed_finding(finding, self.out))
+        self.assertTrue(self.reviewed(finding, self.out))
         report = {"version": "1.182.0", "results": [finding], "errors": [],
                   "paths": {"scanned": ["generated/dashboard.js"]}}
         self.assertTrue(self.gate.evaluate(report, 1, self.out)["passed"])
         report["results"].append(dict(finding, check_id="another.rule"))
         self.assertFalse(self.gate.evaluate(report, 1, self.out)["passed"])
-        self.assertFalse(self.gate.reviewed_finding(dict(finding, path="tests/other.js"), self.out))
-        self.assertFalse(self.gate.reviewed_finding(dict(finding, check_id="another.rule"), self.out))
+        self.assertFalse(self.reviewed(dict(finding, path="tests/other.js"), self.out))
+        self.assertFalse(self.reviewed(dict(finding, check_id="another.rule"), self.out))
         target.write_text(self.gate.REVIEWED_HIGHLIGHT.replace('tk.map(t => t.replace', 'tk.map(t => t.other'))
-        self.assertFalse(self.gate.reviewed_finding(finding, self.out))
+        self.assertFalse(self.reviewed(finding, self.out))
 
     def assert_python_disposition(self, path, rule, context, expression, changed_expression, context_mutations=()):
         target = self.out / path
@@ -191,7 +194,7 @@ class SecurityCorpusTests(unittest.TestCase):
         col = offset - context.rfind("\n", 0, offset)
         finding = {"check_id": rule, "path": path, "start": {"line": line, "col": col},
                    "end": {"line": line, "col": col + len(expression)}}
-        self.assertTrue(self.gate.reviewed_finding(finding, self.out))
+        self.assertTrue(self.reviewed(finding, self.out))
         report = {"version": "1.182.0", "results": [finding], "errors": [], "paths": {"scanned": [path]}}
         verdict = self.gate.evaluate(report, 1, self.out)
         self.assertTrue(verdict["passed"])
@@ -203,21 +206,21 @@ class SecurityCorpusTests(unittest.TestCase):
         production_col = production_offset - production.rfind("\n", 0, production_offset)
         production_finding = dict(finding, start={"line": production_line, "col": production_col},
                                   end={"line": production_line, "col": production_col + len(expression)})
-        self.assertTrue(self.gate.reviewed_finding(production_finding, ROOT))
-        self.assertFalse(self.gate.reviewed_finding(dict(finding, check_id="another.rule"), self.out))
-        self.assertFalse(self.gate.reviewed_finding(dict(finding, path="tests/another.py"), self.out))
+        self.assertTrue(self.reviewed(production_finding, ROOT))
+        self.assertFalse(self.reviewed(dict(finding, check_id="another.rule"), self.out))
+        self.assertFalse(self.reviewed(dict(finding, path="tests/another.py"), self.out))
         target.write_text(context + "\n" + expression + "\n")
         other_line = context.count("\n") + 2
         other_call = dict(finding, start={"line": other_line, "col": 1},
                           end={"line": other_line, "col": len(expression) + 1})
-        self.assertFalse(self.gate.reviewed_finding(other_call, self.out))
+        self.assertFalse(self.reviewed(other_call, self.out))
         target.write_text(context.replace(expression, changed_expression))
-        self.assertFalse(self.gate.reviewed_finding(finding, self.out))
+        self.assertFalse(self.reviewed(finding, self.out))
         target.write_text(context.replace("def ", "def other_", 1))
-        self.assertFalse(self.gate.reviewed_finding(finding, self.out))
+        self.assertFalse(self.reviewed(finding, self.out))
         for before, after in context_mutations:
             target.write_text(context.replace(before, after))
-            self.assertFalse(self.gate.reviewed_finding(finding, self.out))
+            self.assertFalse(self.reviewed(finding, self.out))
 
     def test_swapped_parent_fixture_disposition_requires_exact_hermetic_test(self):
         source = (ROOT / "tests/test_messaging.py").read_text()
@@ -264,9 +267,9 @@ class SecurityCorpusTests(unittest.TestCase):
                        "path": "lib/devkit/state.py", "start": {"line": line, "col": col},
                        "end": {"line": line, "col": col + len(expression)}}
             target.write_text(original)
-            self.assertTrue(self.gate.reviewed_finding(finding, self.out))
+            self.assertTrue(self.reviewed(finding, self.out))
             target.write_text(original.replace("info.st_uid not in (0, os.getuid())", "False"))
-            self.assertFalse(self.gate.reviewed_finding(finding, self.out))
+            self.assertFalse(self.reviewed(finding, self.out))
 
     def test_obsolete_path_chmod_has_no_disposition(self):
         target = self.out / "lib/devkit/state.py"
@@ -276,7 +279,7 @@ class SecurityCorpusTests(unittest.TestCase):
         finding = {"check_id": "python.lang.security.audit.insecure-file-permissions.insecure-file-permissions",
                    "path": "lib/devkit/state.py", "start": {"line": 2, "col": 5},
                    "end": {"line": 2, "col": 5 + len(expression)}}
-        self.assertFalse(self.gate.reviewed_finding(finding, self.out))
+        self.assertFalse(self.reviewed(finding, self.out))
 
     def test_a_span_across_lines_matches_only_where_its_expression_ends(self):
         target = self.out / "tests/page.html"
@@ -289,11 +292,11 @@ class SecurityCorpusTests(unittest.TestCase):
         finding = {"check_id": "html.form", "path": "tests/page.html", "start": {"line": 2, "col": 3},
                    "end": {"line": 4, "col": 10}}
         with mock.patch.object(self.gate, "REVIEWED_DISPOSITIONS", (review,)):
-            self.assertTrue(self.gate.reviewed_finding(finding, self.out))
+            self.assertTrue(self.reviewed(finding, self.out))
             # the end a single-line span would have, and an end one line short, are other spans
-            self.assertFalse(self.gate.reviewed_finding(
+            self.assertFalse(self.reviewed(
                 dict(finding, end={"line": 2, "col": 3 + len(expression)}), self.out))
-            self.assertFalse(self.gate.reviewed_finding(dict(finding, end={"line": 3, "col": 10}), self.out))
+            self.assertFalse(self.reviewed(dict(finding, end={"line": 3, "col": 10}), self.out))
 
     def test_visual_folder_mode_disposition_requires_the_owner_only_folder_it_creates(self):
         review = next(r for r in self.gate.REVIEWED_DISPOSITIONS if r["path"] == "lib/devkit/visual/compare.py")

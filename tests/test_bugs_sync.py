@@ -912,7 +912,7 @@ class LocalFileTests(StateCase):
         bugs.BUGS.mkdir(parents=True)
         with mock.patch.object(bugs.os, "replace", side_effect=OSError("disk full")), \
                 self.assertRaises(OSError):
-            bugs._write_text(bugs.BUGS / "install-id", "abc\n")
+            bugs._write_text(bugs.BUGS / "note.txt", "abc\n")
         self.assertEqual(self.temporary_files(), [])
 
 

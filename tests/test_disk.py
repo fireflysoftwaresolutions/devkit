@@ -782,11 +782,6 @@ class CacheTests(Sandbox):
 # --------------------------------------------------------------------------- dev free and dev gc (Hamann (b))
 
 
-def free_ns(*items, safe=False, yes=False):
-    return argparse.Namespace(items=[str(i) for i in items], safe=safe, yes=yes, apply=False, verbose=False,
-                              auto_only=False)
-
-
 class FreeTests(Sandbox):
     def setup_copy(self, changed=False):
         r = self.repo()

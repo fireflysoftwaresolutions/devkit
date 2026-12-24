@@ -29,7 +29,6 @@ import test_threaded_turn_endings as turns  # noqa: E402  (its TurnCase fixture;
 
 HOME = Path(__file__).resolve().parents[1]
 GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-SCRATCH = "/private/tmp/claude-999/-proj/00000000-0000-0000-0000-000000000000/scratchpad"
 ENFORCE = {"safeguards": {"irreversible_main": "enforce", "irreversible_member": "enforce"}}  # retired: ignored
 
 

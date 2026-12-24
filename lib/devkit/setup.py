@@ -3314,45 +3314,6 @@ def setup_launchd():
                                                                           (f" · {detail}" if detail else ""))
 
 
-def _legacy_setup_launchd():
-    step("Background sync (launchd)")
-    interval = int(CFG["sync"].get("interval_minutes", 60)) * 60
-    log = STATE / "logs" / "sync.log"
-    plist = f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>{LAUNCHD_LABEL}</string>
-  <key>ProgramArguments</key>
-  <array><string>/usr/bin/env</string><string>python3</string><string>-I</string><string>-S</string><string>{DEVKIT_HOME}/bin/dev</string><string>sync</string><string>--scheduled</string></array>
-  <key>StartInterval</key><integer>{interval}</integer>
-  <key>RunAtLoad</key><true/>
-  <key>ProcessType</key><string>Background</string>
-  <key>LowPriorityIO</key><true/>
-  <key>Nice</key><integer>10</integer>
-  <key>StandardOutPath</key><string>{log}</string>
-  <key>StandardErrorPath</key><string>{log}</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key><string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:{HOME}/.local/bin</string>
-    <key>HOME</key><string>{HOME}</string>
-  </dict>
-</dict>
-</plist>
-"""
-    LAUNCHD_PLIST.parent.mkdir(parents=True, exist_ok=True)
-    changed = core.write_if_changed(LAUNCHD_PLIST, plist)
-    target = f"gui/{os.getuid()}"
-    loaded = sh(["launchctl", "print", f"{target}/{LAUNCHD_LABEL}"])[0] == 0
-    if changed or not loaded:
-        sh(["launchctl", "bootout", f"{target}/{LAUNCHD_LABEL}"])
-        rc, _, err = sh(["launchctl", "bootstrap", target, str(LAUNCHD_PLIST)])
-        done(f"{LAUNCHD_LABEL} every {interval // 60} min (map, PRs, sizes, safe cleanup, push)") if rc == 0 \
-            else fail(f"launchctl bootstrap: {err}")
-    else:
-        done(f"{LAUNCHD_LABEL} loaded (every {interval // 60} min)")
-
-
 def setup_desktop():
     """Claude Desktop: build devkit's extension (.mcpb) and open its installer when it is missing or outdated.
     The Code tab needs nothing here: it runs Claude Code on ~/.claude, set up by the claude step."""

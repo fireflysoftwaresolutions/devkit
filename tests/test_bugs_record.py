@@ -75,9 +75,9 @@ class RecordFormatTests(unittest.TestCase):
 
     def test_payload_round_trip(self):
         p = _payload("detour", steps=[{"text": "Ask @maintainer about `this` <now>"}])
-        self.assertEqual(bugs.parse_payload(bugs.render_payload(p)), p)
-        self.assertNotIn("@maintainer", bugs.render_payload(p))
-        self.assertIsNone(bugs.parse_payload(bugs.render_payload(p) * 2))
+        self.assertEqual(bugs.parse_payload(bugs._json_block(p)), p)
+        self.assertNotIn("@maintainer", bugs._json_block(p))
+        self.assertIsNone(bugs.parse_payload(bugs._json_block(p) * 2))
 
 
 class StepTests(unittest.TestCase):

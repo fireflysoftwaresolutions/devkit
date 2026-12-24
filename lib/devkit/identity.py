@@ -2331,8 +2331,7 @@ def _audit_identity(action: str, v: _Verdict, agent: str, sid: str, args, outcom
 # --------------------------------------------------------------------------- this Mac
 # macOS changes the hostname with the network (`mac-158`, `Mac-158.lan`, `andress-mbp-2` in one day), so devkit names
 # a Mac by a random id created once in its local state (STATE/machine.json, 0600) and keeps the hostname as a label
-# for display only. The id is independent of the bug registry's install id (bugs.install_id), which never leaves the
-# Mac, while this one is published in the handoff; it holds nothing about the hardware or the person.
+# for display only. The id is published in the handoff; it holds nothing about the hardware or the person.
 #
 # Records written before the id existed name the Mac by its hostname of the time (`ana@mac-158`). The record keeps
 # each hostname this Mac carried with the periods it carried it (aliases): seeded once from this Mac's own audit

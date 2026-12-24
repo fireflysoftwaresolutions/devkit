@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from tests.test_audit import AuditCase
-from devkit import audit, backup, core, hooks, identity, messaging, progress
+from devkit import audit, core, hooks, identity, messaging, progress
 
 
 class CodexAuditIdentityTests(AuditCase):
@@ -120,7 +120,7 @@ class CodexAuditIdentityTests(AuditCase):
             env = {"CODEX_THREAD_ID": "native-child", "DEVKIT_AGENT": provider,
                    "DEVKIT_SESSION": f"{provider}:parent", "DEVKIT_FROM_AGENT": "native-child"}
             with mock.patch.dict(os.environ, env), self.subTest(provider=provider):
-                self.assertEqual(backup.crew_member(), "neo")
+                self.assertEqual(audit.context()["crew"]["member"], "neo")
 
     def test_native_ids_are_bounded_without_changing_empty_or_malformed_fallback(self):
         for thread in ("", " ", "../other", "line\nbreak", "x" * 129):
