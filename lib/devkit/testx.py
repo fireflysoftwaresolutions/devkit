@@ -1459,12 +1459,31 @@ def _named_in(repo, name, among) -> set:
     return {f for f in among if name in repo.text(f) and rx.search(repo.text(f))}
 
 
+def _uncommented(text, lang) -> str:
+    """Source without its comments; Python that does not tokenize keeps them."""
+    if lang != "py":
+        return _js_code(text)  # the comments of JavaScript, Java, Kotlin, Go and PHP read alike
+    try:
+        gone = [(t.start, t.end) for t in tokenize.generate_tokens(io.StringIO(text).readline)
+                if t.type == tokenize.COMMENT]
+    except (tokenize.TokenError, SyntaxError, ValueError):
+        return text
+    lines = io.StringIO(text).readlines()  # the lines the tokenizer counted
+    for (row, a), (_, b) in gone:
+        lines[row - 1] = lines[row - 1][:a] + lines[row - 1][b:]
+    return "".join(lines)
+
+
 def _referencing(repo, p) -> list:
-    """Code files that name `p` (its basename) as a string: loaders, templates, fixtures."""
+    """Code files that name `p` (its basename) as a string: loaders, templates, fixtures. A document's name in a
+    comment points a reader to it, and no code reads it there."""
     name = p.rpartition("/")[2]
     if not _distinctive(name):
         return []
     out = _named_in(repo, name, [f for f in repo.existing if _lang(f)]) - {p}
+    if _is_doc(p):
+        rx = re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-])")
+        out = {f for f in out if rx.search(_uncommented(repo.text(f), _lang(f)))}
     if (_lang(p) is None or _lang(p) == "js") and repo.by_lang("js"):
         out |= set(repo.graph("js").get(p, ()))
     return sorted(out)

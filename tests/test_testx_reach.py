@@ -63,5 +63,29 @@ class WideBranchTests(unittest.TestCase):
             self.assertIn("1 test(s) passed", out)
 
 
+class DocumentNamedInACommentTests(unittest.TestCase):
+    FILES = {
+        "GUIDE.md": "# Guide\n",
+        "web/package.json": '{"scripts": {"test": "vitest run"}, "devDependencies": {"vitest": "1"}}\n',
+        "web/open.js": "// see GUIDE.md for the order\n/* GUIDE.md again */\nexport const open = 1;\n",
+        "web/open.test.js": "import { open } from './open.js';\n",
+        "lockers.py": "WIDTH = 3  # GUIDE.md says why\n",
+        "tests/test_lockers.py": "import lockers\n",
+    }
+
+    def reached(self, **files):
+        with Env() as e:
+            r = e.repo({**self.FILES, **{k.replace("__", "/"): v for k, v in files.items()}}, branch=None)
+            return testx.blast_radius(str(r), ["GUIDE.md"])["tests"]
+
+    def test_code_that_names_a_document_only_in_a_comment_does_not_read_it(self):
+        self.assertEqual([], self.reached())
+
+    def test_code_that_names_it_in_a_string_reads_it(self):
+        self.assertEqual(["tests/test_lockers.py", "web/open.test.js"], self.reached(
+            **{"web__open.js": "const url = 'https://x'; export const open = read('GUIDE.md');\n",
+               "lockers.py": "HASH = '#'; TEXT = open('GUIDE.md').read()\n"}))
+
+
 if __name__ == "__main__":
     unittest.main()
