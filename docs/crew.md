@@ -873,8 +873,10 @@ out of time, or the transcript could not be read).
   the member gave a step by name.
 
 A completed failed check can support an honest failure report, but cannot approve the work. A positive verdict
-requires successful execution evidence. `dev test run <test files>` is a `dev test` proof. On a branch so wide that
-plain `dev test` does not start, that refusal is neither a pass nor a failure: the last run that did start decides. `dev test plan`, help output, `dev ci --run --dry-run`, and
+requires successful execution evidence. `dev test run <test files>` is a `dev test` proof when the runs together cover
+every test file the member changed. On a branch so wide that plain `dev test` does not start, that refusal is neither
+a pass nor a failure: the last run that did start decides. A `dev test` that says it was `partial` tested only the
+uncommitted changes, so its pass alone proves nothing. `dev test plan`, help output, `dev ci --run --dry-run`, and
 `dev ci --run --evidence` inspect or describe checks; they do not prove that checks ran. An explicit project override
 must establish that the command checked the same checkout as the reviewed change.
 

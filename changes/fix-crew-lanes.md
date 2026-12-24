@@ -6,7 +6,8 @@
   earlier. A ✓ it gives one step there counts when every proof holds.
 - A review whose own last record is not ✓, or a step the reviewer sent back by name, is no longer approved by the ✓ of
   the report.
-- On a branch too wide for plain `dev test`, `dev test run <test files>` meets the crew gate, and the gate says so.
+- On a branch too wide for plain `dev test`, `dev test run <test files>` meets the crew gate when it covers the test
+  files the member changed, and the gate says so. A partial `dev test` does not meet it alone.
 - A `Waived proof: dev ci --run — <why>` line reaches the gate when it is bold or numbered, and when the tech lead
   sends it to the member in a message.
 - A step given to a crew member who works in two or more lanes joins none of them by itself: it waits for a launch

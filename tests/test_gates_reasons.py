@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from devkit import canary, gates  # noqa: E402
 from devkit import progress as pg  # noqa: E402
 from test_approvals_token import StopCase  # noqa: E402
-from test_crew_gates import LINK, GateCase  # noqa: E402
+from test_crew_gates import GOOD_TEST, LINK, GateCase  # noqa: E402
 
 ASKS = ("**[Firefly> DevKit · Code reviewer (Seraph)]** api · `main` · review\n- **Done:** read the diff\n"
         "- **Check:** ✗ the locker code is reused\n- **Next:** the Backend engineer fixes it")
@@ -148,7 +148,7 @@ class WideBranchProofTests(GateCase):
         return self
 
     def judged(self):
-        self.tx.bash('dev progress step "built it" --check "✓ 12 tests pass"')
+        self.tx.skill("test-driven-development").bash('dev progress step "built it" --check "✓ 12 tests pass"')
         from test_crew_gates import KID
         return gates.crew_gates(KID, self.tx.save(), str(self.repo), successful=True)
 
@@ -163,6 +163,34 @@ class WideBranchProofTests(GateCase):
         self.assertEqual([f["item"] for f in found], ["dev test"])
         self.assertIn("did not start", found[0]["evidence"])
         self.assertIn("dev test run <test files>", found[0]["fix"])
+
+    # A later devkit runs the tests of the uncommitted changes on such a branch, says "partial:" and exits 0
+    PARTIAL = ("✓ 3 test(s) passed\n⚠ partial: this branch reaches 80 test file(s), too many to start here, so only "
+               "those of your uncommitted changes ran\n")
+
+    def test_a_partial_pass_alone_does_not_prove_the_change(self):
+        self.member()
+        for command, output in (("dev test", self.PARTIAL),
+                                ("dev test --json", json.dumps({"partial": {"ran": ["tests/test_a.py"]}, "steps": [
+                                    {"runs": [{"passed": 3, "failed": 0}]}]}))):
+            with self.subTest(command=command):
+                self.tx.bash(command, output)
+                found = self.judged()
+                self.assertEqual([f["item"] for f in found], ["dev test"])
+                self.assertIn("partial", found[0]["evidence"])
+
+    def test_a_run_of_the_changed_test_files_proves_beside_a_partial_pass(self):
+        self.member().write("tests/test_calc.py", GOOD_TEST)
+        self.tx.bash("dev test run tests/test_calc.py", "✓ 2 test(s) passed")
+        self.tx.bash("dev test", self.PARTIAL)
+        self.assertEqual(self.judged(), [])
+
+    def test_a_run_of_other_test_files_names_the_changed_one_it_leaves_out(self):
+        self.member().write("tests/test_calc.py", GOOD_TEST)
+        self.tx.bash("dev test run tests/test_other.py", "✓ 2 test(s) passed")
+        found = self.judged()
+        self.assertEqual([f["item"] for f in found], ["dev test"])
+        self.assertIn("dev test run tests/test_calc.py", found[0]["fix"])
 
     def test_a_failing_run_is_never_hidden_by_a_later_one_that_did_not_start(self):
         self.member().tx.bash("dev test run tests/test_lockers.py", "✗ 1 failed", is_error=True)

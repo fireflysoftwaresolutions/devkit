@@ -618,6 +618,7 @@ def _execution_receipt_words(words, receipt, cwd, repo=""):
         if sub not in (None, "run", "prove", "audit"):
             return []
         normalized = ["dev", "test", sub or "run"]
+        receipt["plain"], receipt["paths"] = sub is None, [str(p) for p in getattr(args, "paths", None) or []]
     elif args.cmd == "ci":
         if not args.run or args.mark_passed or args.dry_run or args.evidence \
                 or args.query in ("audit", "init", "watch", "watches"):
@@ -846,6 +847,7 @@ def _receipt_words(receipt, cwd, agent, repo=""):
         receipt["executable"] = os.path.realpath(resolved)
         receipt["provenance"] = "host-default" if host_default else "explicit-path"
         words = ["dev"] + words[1:]
+        receipt["here"] = here
         return _execution_receipt_words(words, receipt, cwd, repo) if words[1:2] in (["test"], ["sec"], ["ci"]) \
             else words
     return []
@@ -914,15 +916,68 @@ def _not_started(receipt) -> bool:
         "not started: this branch differs from" in str(receipt.get("output") or "")
 
 
-def _proof_met(proof, receipts, cwd, agent, successful=False, why=None, repo=""):
+def _partial(receipt) -> bool:
+    """Plain `dev test` that ran only the tests of the uncommitted changes, because the branch reaches too many: it
+    says so on a line of its own, or as `partial` in its JSON. Committed work was not tested, so its pass alone proves
+    nothing."""
+    if not receipt.get("plain"):
+        return False
+    output = str(receipt.get("output") or "")
+    try:
+        data = core.load_json(output)
+    except (TypeError, ValueError):
+        data = None
+    return bool(data.get("partial")) if isinstance(data, dict) else \
+        re.search(r"(?m)^\W*partial: ", output) is not None
+
+
+def _covers(receipt, rel: str) -> bool:
+    """Does a `dev test run <paths…>` receipt name the test file `rel` (a repository path), itself, one of its tests
+    (`file::test`) or a folder that holds it? A path counts from the folder the command ran in, or from its
+    repository's root."""
+    here = str(receipt.get("here") or "")
+    top = core.gitout(here, "rev-parse", "--show-toplevel") if os.path.isdir(here) else ""
+    for path in receipt.get("paths") or []:
+        path = path.split("::", 1)[0]
+        for base in {here, top} - {""}:
+            named = os.path.relpath(os.path.realpath(os.path.join(base, path)), os.path.realpath(top or base))
+            if named in (rel, ".") or rel.startswith(named + "/"):
+                return True
+    return False
+
+
+def _named_runs(ran, tests) -> tuple:
+    """For a `dev test` proof whose latest run is partial, or names its test files: (is it met?, the changed test files
+    in `tests` that no passing run covers). A passing run of everything the change affects meets it, and so do runs of
+    named files that together cover the member's changed test files, the latest run of each file deciding."""
+    whole = [r for r, kind, _ in ran if kind != "dev test" or not (r.get("paths") or _partial(r))]
+    if any(_verification_eligible(r, "dev test") for r in whole[-1:]):
+        return True, []
+    named = [r for r, _, _ in ran if r.get("paths")]
+    missing = [f for f in tests if not any(_verification_eligible(r, "dev test")
+                                           for r in [x for x in named if _covers(x, f)][-1:])]
+    return bool(named) and not missing, missing
+
+
+def _proof_met(proof, receipts, cwd, agent, successful=False, why=None, repo="", tests=()):
     """Whether a receipt meets `proof` (and, `successful`, its latest run verified a success). `why`: a list that gets
     (evidence, fix) for the latest attempt that did not meet it, so the send-back names the actual reason. `repo`: the
     member's repository (`_member_checkout`), where a proof counts too. A piped receipt verifies no success: a piped
-    `dev progress step` can still be met by its lane's record (`_step_recorded`), which the audit trail keeps."""
+    `dev progress step` can still be met by its lane's record (`_step_recorded`), which the audit trail keeps.
+    `tests`: the test files the member changed, which a `dev test` proof made of named files has to cover."""
     relevant, missed = _attempts(proof, receipts, cwd, agent, repo)
     ran = [r for r in relevant if not _not_started(r[0])]
-    if relevant and (not successful or ran and _verification_eligible(*ran[-1][:2])):
+    if relevant and not successful:
         return True
+    if ran and _verification_eligible(*ran[-1][:2]):
+        met, missing = _named_runs(ran, tests) if proof == "dev test" else (True, [])
+        if not met and why is not None:
+            files = " ".join(missing[:5]) or "<test files>"
+            why.append((f"no passing `dev test` covers {', '.join(missing[:5])}, which you changed" if missing else
+                        "the latest `dev test` was partial: it ran only the tests of your uncommitted changes",
+                        f"run `dev test run {files}`" + ("" if missing else " with the tests of the files you changed")
+                        + ": it counts as this proof"))
+        return met
     if relevant and not ran:
         if why is not None:
             why.append((f"the latest `{proof}` did not start (this branch reaches too many tests), so it ran none",
@@ -1321,8 +1376,10 @@ def crew_gates(member, transcript_path, cwd, roster=None, agent: str = "", sessi
                 delivered = skillguard.delivered([os.path.realpath(f) for f in paths + touched])
                 proof_kinds = [_rel(f, top) for f in delivered]
             why = []
+            tests = [f for f in kinds if not os.path.isabs(f) and not f.startswith("~") and _is_test(f)
+                     and os.path.isfile(os.path.join(top, f))] if top else []
             if proof and _proof_owed(x, proof_kinds, inv) and not _proof_met(proof, receipts, cwd, agent, successful, why,
-                                                                        repo):
+                                                                        repo, tests):
                 ci = " ".join(str(proof).split()) == CI_PROOF
                 how = _ci_instead(transcript_path, top, by_lead, sent_waiver(agent, session, lane)) if ci else \
                     _step_recorded(proof, receipts, cwd, agent, repo, recorded)
