@@ -11,7 +11,8 @@
   devkit's skills, `crew` and `handoff` among them, could show to Claude as a name only.
 - Claude Code's skill list gets more room: devkit sets `skillListingBudgetFraction` to `0.015` when you have no value of
   your own, so Claude sees when to use every devkit skill. It costs about 15,000 more characters in every session; set
-  `0.01` for Claude Code's own limit. `dev doctor` and `dev config diff` show it.
+  `0.01`, or delete the key, for Claude Code's own limit: devkit does not put a deleted one back. `dev doctor` and
+  `dev config diff` show it.
 - A session start tells each extension change in full once, all of them, and later sessions only count it with
   `dev ext ls`. A new or different change is told in full again, and nothing is accepted for you.
 - A plugin of Anthropic's official marketplace that Claude Code updated itself is a warning in `dev doctor`, no longer a

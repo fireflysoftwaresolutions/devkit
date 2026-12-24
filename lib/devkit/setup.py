@@ -1965,12 +1965,39 @@ def read_claude_settings() -> dict:
 SKILL_BUDGET, SKILL_BUDGET_ENV = "skillListingBudgetFraction", "SLASH_COMMAND_TOOL_CHAR_BUDGET"
 
 
-def claude_defaults(settings: dict) -> dict:
-    """The settings of config/claude/defaults.json the person has no value of their own for, so devkit's applies. A
-    fixed character budget in the settings' env is their choice of the skill list's size too."""
+def _defaults_written_file() -> Path:
+    return STATE / "claude-defaults.json"  # {key: when} of the defaults devkit wrote into the settings once
+
+
+def _defaults_removed(settings: dict) -> set:
+    """The defaults devkit wrote once that the settings no longer have: the person deleted them, and that is their
+    choice. Settings with nothing in them are a lost or new file, not a choice."""
+    written = read_json(_defaults_written_file(), {})
+    return {k for k in written if k not in settings} if settings and isinstance(written, dict) else set()
+
+
+def _note_defaults_written(settings: dict) -> None:
+    """Remember the defaults that `settings`, now in place, hold at devkit's value. When it cannot be written, the next
+    install notes it: until then a deletion is not known as one."""
+    from . import state
+    held = [k for k, v in load_conf("claude/defaults.json")["settings"].items() if settings.get(k) == v]
+    written = read_json(_defaults_written_file(), {})
+    if all(k in written for k in held) if isinstance(written, dict) else not held:
+        return
+    try:
+        state.update(_defaults_written_file(), lambda doc: {**{k: int(time.time()) for k in held}, **doc}, indent=1)
+    except (state.StateBusy, OSError):
+        pass
+
+
+def claude_defaults(settings: dict, removed: set = None) -> dict:
+    """The settings of config/claude/defaults.json the person made no choice about, so devkit's value applies. A value
+    of theirs is a choice, and so are deleting devkit's (`removed`, _defaults_removed) and, for the skill list's size, a
+    fixed character budget in the settings' env."""
     env = settings.get("env") if isinstance(settings.get("env"), dict) else {}
+    removed = _defaults_removed(settings) if removed is None else removed
     return {k: v for k, v in load_conf("claude/defaults.json")["settings"].items()
-            if k not in settings and not (k == SKILL_BUDGET and env.get(SKILL_BUDGET_ENV))}
+            if k not in settings and k not in removed and not (k == SKILL_BUDGET and env.get(SKILL_BUDGET_ENV))}
 
 
 def skill_budget_check(settings: dict) -> tuple:
@@ -1980,8 +2007,12 @@ def skill_budget_check(settings: dict) -> tuple:
     if SKILL_BUDGET in claude_defaults(settings):
         return "Claude", "skill list budget", False, f"{SKILL_BUDGET} is not set: Claude Code hides the " \
                                                      f"descriptions of many skills", fix
+    env = settings.get("env") if isinstance(settings.get("env"), dict) else {}
+    if SKILL_BUDGET not in settings and not env.get(SKILL_BUDGET_ENV):
+        return "Claude", "skill list budget", True, f"Claude Code's own limit: you removed devkit's value ({ours}); " \
+                                                    f"set {SKILL_BUDGET} to change it", fix
     if SKILL_BUDGET not in settings:
-        return "Claude", "skill list budget", True, f"{settings['env'][SKILL_BUDGET_ENV]} characters " \
+        return "Claude", "skill list budget", True, f"{env[SKILL_BUDGET_ENV]} characters " \
                                                     f"({SKILL_BUDGET_ENV}), your own value", fix
     mine = settings[SKILL_BUDGET]
     return "Claude", "skill list budget", True, f"{ours:.1%} of the context (devkit's default; set " \
@@ -2000,7 +2031,7 @@ def write_claude_settings(include_hooks=True):
     frag = load_conf("claude/settings.json")
     plugins = load_conf("claude/plugins.json")
     new = core.deep_merge(cur, {k: v for k, v in frag.items() if k != "hooks"})
-    new.update(claude_defaults(new))
+    new.update(claude_defaults(new, _defaults_removed(cur)))  # `new` is never empty, `cur` may be a lost file
     new.pop("includeCoAuthoredBy", None)  # deprecated since Claude Code 2.0.62; `attribution` replaces it
     if new.get("disableAllHooks", False) is not False:
         new.pop("disableAllHooks")  # it turns devkit's hooks off too (policy.diff_claude): only false is left
@@ -2035,6 +2066,7 @@ def write_claude_settings(include_hooks=True):
             raise SettingsNotWritten(f"devkit could not write {tilde(f)} ({type(e).__name__}: {e.strerror or e}): the "
                                      f"file is left as it was. Make it writable, then run dev install --only claude") \
                 from None
+    _note_defaults_written(new)
     return new != cur
 
 

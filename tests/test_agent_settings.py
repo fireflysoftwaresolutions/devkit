@@ -51,8 +51,14 @@ class ClaudeSettingsTests(unittest.TestCase):
 
 class SkillListBudgetTests(unittest.TestCase):
     """The skill list's share of the context: devkit sets 1.5% only while the person has no value of their own."""
-    setUp, tearDown, install = ClaudeSettingsTests.setUp, ClaudeSettingsTests.tearDown, ClaudeSettingsTests.install
+    tearDown, install = ClaudeSettingsTests.tearDown, ClaudeSettingsTests.install
     KEY = "skillListingBudgetFraction"
+
+    def setUp(self):
+        ClaudeSettingsTests.setUp(self)
+        p = mock.patch.object(setup, "STATE", self.home / "state")  # what devkit remembers it wrote
+        p.start()
+        self.addCleanup(p.stop)
 
     def drift(self, settings: dict) -> list:
         self.file.write_text(json.dumps(settings))
@@ -70,6 +76,26 @@ class SkillListBudgetTests(unittest.TestCase):
 
     def test_config_diff_names_it_when_it_is_missing(self):
         self.assertEqual(self.drift({}), [(policy.MISSING, 0.015)])
+
+    def test_a_person_who_deletes_it_keeps_it_deleted(self):
+        s = self.install({"theme": "dark"})
+        s.pop(self.KEY)
+        for _ in range(2):  # the next install, and the one after it
+            s = self.install(s)
+            self.assertNotIn(self.KEY, s)
+        self.assertEqual(self.drift(s), [])  # nothing for dev config diff, or for a repair, to put back
+        _, _, ok, detail, _ = setup.skill_budget_check(s)
+        self.assertIs(ok, True)
+        self.assertIn("you removed devkit's value", detail)
+
+    def test_a_lost_settings_file_is_not_a_choice(self):
+        self.install({"theme": "dark"})
+        self.assertEqual(self.install({})[self.KEY], 0.015)
+
+    def test_a_value_devkit_never_wrote_leaves_no_choice_behind(self):
+        s = self.install({self.KEY: 0.05})
+        s.pop(self.KEY)
+        self.assertEqual(self.install(s)[self.KEY], 0.015)
 
     def test_the_managed_lock_never_holds_it(self):  # a managed value would override the person's
         self.assertNotIn(self.KEY, policy.managed_payload())
