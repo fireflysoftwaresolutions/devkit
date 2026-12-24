@@ -612,6 +612,15 @@ def _updated(p: dict) -> float:
         return 0.0
 
 
+_GH_AT_ONCE = threading.BoundedSemaphore(INSPECT_WORKERS)  # GitHub's questions of this process that run at once
+
+
+def _gh_prs(slug: str, state: str, limit: int, fields: str, timeout: int) -> tuple:
+    with _GH_AT_ONCE:
+        return sh(["gh", "pr", "list", "-R", slug, "--state", state, "--limit", str(limit), "--json", fields],
+                  timeout=timeout)
+
+
 def prs(slug: str, refresh=False, max_age=900, repo=None):
     """Recent PRs of `owner/repo` (cached). None when gh is unavailable. Each has what the merge test's pull-request
     leg reads (headRefOid, isCrossRepository, mergeCommit: branches.pr_merge), so the branch map, `dev free` and the
@@ -620,12 +629,14 @@ def prs(slug: str, refresh=False, max_age=900, repo=None):
     f = STATE / "prs" / (slug.replace("/", "__") + ".json")
     if not refresh and f.exists() and time.time() - f.stat().st_mtime < max_age:
         return read_json(f)
-    rc, out, _ = sh(["gh", "pr", "list", "-R", slug, "--state", "all", "--limit", "200", "--json",
-                     "number,state,headRefName,title,url,updatedAt,isDraft,headRefOid,isCrossRepository,mergeCommit"],
-                    timeout=30)
-    if rc == 0:  # open PRs: add CI checks, review state and author (one extra call, open PRs only)
-        rc2, out2, _ = sh(["gh", "pr", "list", "-R", slug, "--state", "open", "--limit", "50", "--json",
-                           "number,statusCheckRollup,reviewDecision,author,mergeable,additions,deletions"], timeout=45)
+    # two questions, asked at once: every pull request, and the open ones with their CI checks, review state and author
+    with ThreadPoolExecutor(max_workers=1) as second:
+        details = second.submit(_gh_prs, slug, "open", 50,
+                                "number,statusCheckRollup,reviewDecision,author,mergeable,additions,deletions", 45)
+        rc, out, _ = _gh_prs(slug, "all", 200, "number,state,headRefName,title,url,updatedAt,isDraft,headRefOid,"
+                                               "isCrossRepository,mergeCommit", 30)
+        rc2, out2, _ = details.result()
+    if rc == 0:
         if rc2 == 0:
             extra = {p["number"]: p for p in json.loads(out2 or "[]")}
             merged = json.loads(out or "[]")
