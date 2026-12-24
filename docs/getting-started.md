@@ -648,7 +648,7 @@ each).
 
 | Path | Change | To undo |
 | --- | --- | --- |
-| `~/.claude/settings.json` | Merged: permission mode, attribution, `cleanupPeriodDays`, `env`, devkit hooks, `enabledPlugins`, `fastModePerSessionOptIn` | Restore a backup or remove the keys |
+| `~/.claude/settings.json` | Merged: permission mode, attribution, `cleanupPeriodDays`, `env`, devkit hooks, `enabledPlugins`, `fastModePerSessionOptIn`, and `skillListingBudgetFraction` when you have none | Restore a backup or remove the keys |
 | `~/.claude/CLAUDE.md` | Generated (a hand-written file is backed up first) | Delete it |
 | `~/.claude/skills/<name>` | Symlinks to devkit-managed skills | Delete the symlinks |
 | `/Library/Application Support/ClaudeCode/managed-settings.d/50-devkit.json` | Only with `dev config lock` | `dev config unlock` |

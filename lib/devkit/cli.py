@@ -4626,6 +4626,7 @@ KEY_INFO = {"permissions.defaultMode": "Who may run commands without asking",
             "user.name": "Your name on commits", "user.email": "Your email on commits",
             "core.excludesFile": "The files git ignores everywhere",
             "cleanupPeriodDays": "How many days Claude Code keeps chats",
+            "skillListingBudgetFraction": "The share of the context the skill list may take (yours wins)",
             "skipDangerousModePermissionPrompt": "Skip the warning for the mode that never asks",
             "fastModePerSessionOptIn": "Fast mode is chosen per session"}
 TARGETS = {"claude": "Claude Code  ~/.claude/settings.json", "codex": "Codex  ~/.codex/config.toml",
@@ -4669,7 +4670,9 @@ def write_install_record(create: bool = True):
     rec = {"ts": round(time.time()), "version": core.VERSION}
     try:
         flat, hooks = policy.claude_desired()
-        rec["claude"] = {"keys": {policy._key(k): v for k, v in flat.items()},
+        from .setup import load_conf
+        rec["claude"] = {"keys": {**{policy._key(k): v for k, v in flat.items()},
+                                  **load_conf("claude/defaults.json")["settings"]},
                          "hooks": {ev: [_norm_cmd(c) for c in cmds] for ev, cmds in hooks.items()}}
     except Exception:
         pass
@@ -4846,8 +4849,8 @@ def _config_validate() -> int:
     except core.ConfigError:
         raw = None
     errors = core.say_config_errors(errors, raw)  # an unknown key's removal command
-    for rel in ("claude/settings.json", "claude/plugins.json", "codex/config.json", "codex/hooks.json",
-                "codex/plugins.json", "skills.json"):
+    for rel in ("claude/settings.json", "claude/defaults.json", "claude/plugins.json", "codex/config.json",
+                "codex/hooks.json", "codex/plugins.json", "skills.json"):
         try:
             json.loads((core.DEVKIT_HOME / "config" / rel).read_text())
         except (OSError, ValueError) as e:

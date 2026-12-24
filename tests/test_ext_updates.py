@@ -1,7 +1,8 @@
 # Copyright (c) 2026 Firefly Software Solutions Inc.
 # SPDX-License-Identifier: Apache-2.0
-# Plugins Claude Code gets from the claude.ai account, as `dev ext` and `dev doctor` show them, and a plugin whose
-# skills load twice. Real files in temporary homes; no process, no network.
+# Plugins Claude Code gets from the claude.ai account, as `dev ext` and `dev doctor` show them, a plugin whose skills
+# load twice, the updates Claude Code makes to its official marketplace's plugins, and a session start that tells each
+# change in full once. Real files in temporary homes; no process, no network.
 # Run: python3 -m unittest tests.test_ext_updates -v
 import json
 import sys
@@ -17,7 +18,7 @@ import _hermetic  # noqa: E402
 _hermetic.activate()
 sys.path.insert(0, str(ROOT / "lib"))
 
-from devkit import ext, setup  # noqa: E402
+from devkit import core, ext, setup  # noqa: E402
 
 ORG, ACCOUNT = "0a0a0a0a-org", "0b0b0b0b-account"
 SYNCED = "plugin:claude:parcels-desktop@synced"
@@ -113,6 +114,140 @@ class SyncedPluginTests(Home):
         self.sync(skills=("route", "docs", "quote"))
         self.marketplace_plugin("parcels@acme", "3.0.0", ("docs", "refund", "label"))
         self.assertIs(self.doctor(TWINS)[2], True)
+
+
+OFFICIAL = "claude-plugins-official"
+
+
+class OfficialUpdateTests(Home):
+    """Claude Code updates its official marketplace's plugins itself. Its own copy of that marketplace says so: the
+    plugin's folder there has the installed files, or its catalog names the installed commit."""
+    GUIDANCE, POWERS = f"plugin:claude:security-guidance@{OFFICIAL}", f"plugin:claude:superpowers@{OFFICIAL}"
+
+    def setUp(self):
+        super().setUp()
+        self.market = self.h.claude / "plugins/marketplaces" / OFFICIAL
+        self.write(self.h.claude / "plugins/known_marketplaces.json", {OFFICIAL: {
+            "source": {"source": "github", "repo": f"anthropics/{OFFICIAL}"}, "installLocation": str(self.market)}})
+        self.catalog(sha="a" * 40)
+        self.official("2.0.0", "1" * 40)
+        self.marketplace_plugin(f"superpowers@{OFFICIAL}", "7.0.0")
+        ext.record_lock("claude", self.h)
+
+    def catalog(self, sha):
+        self.write(self.market / ".claude-plugin/marketplace.json", {"plugins": [
+            {"name": "security-guidance", "source": "./plugins/security-guidance"},
+            {"name": "superpowers", "source": {"source": "url", "url": "https://x.example/s.git", "sha": sha}}]})
+
+    def official(self, version, sha, theirs=None):
+        """Install a version, with the marketplace copy at the same files (or at `theirs`)."""
+        self.marketplace_plugin(f"security-guidance@{OFFICIAL}", version)
+        self.plugin_folder(self.market / "plugins/security-guidance", "security-guidance", theirs or version)
+        self.commit(f"security-guidance@{OFFICIAL}", sha)
+
+    def commit(self, pid, sha):
+        f = self.h.claude / "plugins/installed_plugins.json"
+        doc = json.loads(f.read_text())
+        doc["plugins"][pid][0]["gitCommitSha"] = sha
+        self.write(f, doc)
+
+    def kinds(self, rid):
+        return [d["kind"] for d in self.rows()[rid]["drift"] if d["kind"] in ("changed", "kept-current")]
+
+    def test_an_update_to_the_marketplaces_own_files_is_a_warning_to_review(self):
+        self.official("2.0.1", "2" * 40)
+        self.assertEqual(self.kinds(self.GUIDANCE), ["kept-current"])
+        _, _, ok, detail, fix = self.doctor("vendor plugins match the lock")
+        self.assertEqual(ok, setup.DOCTOR_WARN)
+        self.assertIn("2.0.0 1111111 → 2.0.1 2222222, kept current by Claude Code; review before accepting", detail)
+        self.assertIn("dev ext update", fix)
+
+    def test_an_update_to_the_commit_the_catalog_names_is_a_warning(self):
+        self.catalog(sha="b" * 40)
+        self.marketplace_plugin(f"superpowers@{OFFICIAL}", "7.0.1")
+        self.commit(f"superpowers@{OFFICIAL}", "b" * 40)
+        self.assertEqual(self.kinds(self.POWERS), ["kept-current"])
+        self.commit(f"superpowers@{OFFICIAL}", "c" * 40)
+        self.assertEqual(self.kinds(self.POWERS), ["changed"])
+
+    def test_what_claude_code_did_not_do_still_fails(self):
+        known = self.h.claude / "plugins/known_marketplaces.json"
+        entry = json.loads(known.read_text())[OFFICIAL]
+        installed = self.h.claude / f"plugins/cache/{OFFICIAL}/security-guidance/2.0.1"
+        settings = self.h.claude / "settings.json"
+        cases = {
+            "files that are not the marketplace's": lambda: self.write(installed / "hooks/x.py", "planted"),
+            "another repository under the official name": lambda: self.write(known, {OFFICIAL: {
+                **entry, "source": {"source": "github", "repo": "someone/plugins"}}}),
+            "auto-update off for the marketplace": lambda: self.write(settings, {"extraKnownMarketplaces": {
+                OFFICIAL: {"source": entry["source"], "autoUpdate": False}}}),
+            "auto-update off for all": lambda: self.write(settings, {"env": {"DISABLE_AUTOUPDATER": "1"}}),
+            "no marketplace copy": lambda: (self.market / ".claude-plugin/marketplace.json").unlink()}
+        for label, change in cases.items():
+            self.write(known, {OFFICIAL: entry})
+            self.write(settings, {})
+            self.official("2.0.1", "2" * 40)
+            (installed / "hooks/x.py").unlink(missing_ok=True)
+            if (installed / "hooks").is_dir():
+                (installed / "hooks").rmdir()
+            self.assertEqual(self.kinds(self.GUIDANCE), ["kept-current"], label)
+            change()
+            with self.subTest(label):
+                self.assertEqual(self.kinds(self.GUIDANCE), ["changed"])
+
+
+class SessionLineTests(Home):
+    PID = f"superpowers@{OFFICIAL}"
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.dict(core.CFG, {"agents": {"claude": True, "codex": False}})
+        p.start()
+        self.addCleanup(p.stop)
+        for pid in ("devkit@firefly-devkit", f"security-guidance@{OFFICIAL}", f"claude-security@{OFFICIAL}"):
+            self.marketplace_plugin(pid, "2.0.0")  # the required ones, so only superpowers changes
+        self.marketplace_plugin(self.PID, "7.0.0")
+        ext.record_lock("claude", self.h)
+        self.marketplace_plugin(self.PID, "7.0.1")
+
+    def line(self):
+        return ext.session_line(str(self.root), self.h)
+
+    def test_a_change_is_told_in_full_once_then_counted_with_the_command_that_lists_it(self):
+        self.assertIn("superpowers (claude plugin) 7.0.0 → 7.0.1", self.line())
+        for _ in range(2):
+            again = self.line()
+            self.assertNotIn("7.0.1", again)
+            self.assertRegex(again, r"1 extension still differs .*`dev ext ls`")
+        self.assertEqual([d["kind"] for d in self.rows()[f"plugin:claude:{self.PID}"]["drift"]], ["changed"])
+        self.assertEqual(ext.read_lock()[f"plugin:claude:{self.PID}"]["version"], "7.0.0")  # nothing was accepted
+
+    def test_a_new_or_different_change_is_always_told_in_full(self):
+        self.line()
+        installed = self.h.claude / "plugins/cache" / OFFICIAL / "superpowers"
+        changes = {
+            "another version": (lambda: self.marketplace_plugin(self.PID, "7.0.2"), "7.0.0 → 7.0.2"),
+            "other files at the version already told": (
+                lambda: self.write(installed / "7.0.2/hooks/x.py", "planted"), "7.0.0 → 7.0.2"),
+            "another extension": (lambda: self.marketplace_plugin("stranger@acme", "1.0.0"), "stranger")}
+        for label, (change, text) in changes.items():
+            change()
+            with self.subTest(label):
+                self.assertIn(text, self.line())
+                self.assertNotIn(text, self.line())
+
+    def test_a_first_session_names_every_change_it_will_only_count_later(self):
+        names = [f"stranger-{n}" for n in range(7)]
+        for n in names:
+            self.marketplace_plugin(f"{n}@acme", "1.0.0")
+        line = self.line()
+        self.assertEqual([n for n in names if n not in line], [])
+        self.assertIn("8 extensions still differ ", self.line())
+
+    def test_a_required_plugin_that_is_off_is_told_in_full_every_time(self):
+        self.write(self.h.claude / "settings.json", {"enabledPlugins": {f"security-guidance@{OFFICIAL}": False}})
+        for _ in range(2):
+            self.assertIn("security-guidance (claude plugin) required, but off", self.line())
 
 
 if __name__ == "__main__":

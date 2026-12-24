@@ -1902,8 +1902,9 @@ adds the one-line reason each entry is there, and `--json` prints every field. I
 
 **Drift.** `dev install` records the version and commit of each vendor marketplace plugin it leaves installed, in
 `~/.local/state/devkit/ext-lock.json`. When one changes outside devkit (Claude Code can update its official
-marketplace on its own), the session start, `dev status`, `dev doctor`, and `dev ext ls` name the change, from the
-recorded version to the installed one, and the audit trail gets one `ext.drift` record for it. The same goes for a
+marketplace on its own), the first session start after it, `dev status`, `dev doctor`, and `dev ext ls` name the
+change, from the recorded version to the installed one, and the audit trail gets one `ext.drift` record for it. Later
+session starts count it until you accept it. The same goes for a
 skill or MCP server that is not at its pin, a required extension that is off, a retired one still installed, and a
 plugin that a repository's `.claude/settings.json` enables outside the catalog. To accept a vendor change, run
 `dev install`, or `dev ext update <name> --apply --why "…"`.

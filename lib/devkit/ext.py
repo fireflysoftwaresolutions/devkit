@@ -576,6 +576,44 @@ def synced_plugins(h: Homes) -> dict:
     return out
 
 
+def official_market(h: Homes) -> str:
+    """The folder of Claude Code's own copy of its official marketplace, or "" when Claude Code does not update that
+    marketplace's plugins itself: another repository has the name, or auto-update is off for it or for all."""
+    known = _read_json(h.claude / "plugins" / "known_marketplaces.json")
+    entry = known.get(OFFICIAL_MARKET) if isinstance(known, dict) else None
+    source = entry.get("source") if isinstance(entry, dict) else None
+    if not isinstance(source, dict) or source.get("repo") != f"anthropics/{OFFICIAL_MARKET}":
+        return ""
+    settings = _read_json(h.claude / "settings.json")
+    settings = settings if isinstance(settings, dict) else {}
+    env = settings.get("env") if isinstance(settings.get("env"), dict) else {}
+    if any(str(env.get(k) or "0") != "0" for k in AUTOUPDATE_OFF) and not env.get("FORCE_AUTOUPDATE_PLUGINS"):
+        return ""
+    declared = settings.get("extraKnownMarketplaces")
+    declared = declared.get(OFFICIAL_MARKET) if isinstance(declared, dict) else None
+    auto = next((d["autoUpdate"] for d in (declared, entry) if isinstance(d, dict) and "autoUpdate" in d), True)
+    return str(h.claude / "plugins" / "marketplaces" / OFFICIAL_MARKET) if auto else ""
+
+
+def _official_update(name: str, o: dict) -> bool:
+    """Whether Claude Code's copy of its official marketplace has what is installed: the same files in the plugin's
+    folder there, or, for a plugin kept in a repository of its own, the installed commit in the catalog."""
+    if not o.get("market"):
+        return False
+    market = Path(o["market"])
+    doc = _read_json(market / ".claude-plugin" / "marketplace.json")
+    plugins = doc.get("plugins") if isinstance(doc, dict) else None
+    entry = next((e for e in plugins if isinstance(e, dict) and e.get("name") == name), {}) \
+        if isinstance(plugins, list) else {}
+    source = entry.get("source")
+    if isinstance(source, dict):
+        return bool(o.get("sha")) and source.get("sha") == o["sha"]
+    if not isinstance(source, str) or not source.startswith("./") or ".." in source.split("/"):
+        return False
+    theirs = market / source
+    return theirs.is_dir() and content_digest(theirs) == content_digest(o["path"])
+
+
 def _skill_names_in(folder: str) -> set:
     try:
         return {p.parent.name for p in Path(folder).glob("skills/*/SKILL.md")} if folder else set()
@@ -613,6 +651,7 @@ def observe(h: Homes = None) -> dict:
     out = {}
     inst = (_read_json(h.claude / "plugins" / "installed_plugins.json") or {}).get("plugins") or {}
     enabled = (_read_json(h.claude / "settings.json") or {}).get("enabledPlugins") or {}
+    official = official_market(h)
     for pid, entries in inst.items():
         rows = [e for e in (entries if isinstance(entries, list) else []) if isinstance(e, dict)]
         e = next((x for x in rows if x.get("scope") == "user"), rows[0] if rows else None)
@@ -623,6 +662,8 @@ def observe(h: Homes = None) -> dict:
             out[plugin_id("claude", pid)] = {"installed": True, "version": version,
                                              "sha": str(e.get("gitCommitSha") or ""), "path": path,
                                              "enabled": enabled.get(pid) if pid in enabled else None}
+            if official and market == OFFICIAL_MARKET:
+                out[plugin_id("claude", pid)]["market"] = official
     out.update(synced_plugins(h))
     for name, spec in ((_read_json(h.claude_json) or {}).get("mcpServers") or {}).items():
         spec = spec if isinstance(spec, dict) else {}
@@ -690,6 +731,7 @@ def observe(h: Homes = None) -> dict:
                 o = {"installed": linked, "ref": ref, "repo": repo}
                 if linked and os.path.realpath(home / d.name) != os.path.realpath(d):
                     o["foreign"] = True  # the agent loads another folder under devkit's skill name
+                    o["path"] = os.path.realpath(home / d.name)
                 out[f"skill:{agent}:{d.name}"] = o
     share = os.path.realpath(h.skills_share) + os.sep
     for agent, home in skill_homes:  # skill folders devkit did not put there
@@ -767,6 +809,8 @@ def _row(e: Ext, layer: str = None) -> dict:
 # each the first time. The record holds a version and file digest, or a server's raw text, so a later change is drift.
 # A server written in a form the reader does not read is never the app's. Claude Code ships none.
 BUNDLED, RUNTIME = "openai-bundled", "openai-primary-runtime"
+OFFICIAL_MARKET = "claude-plugins-official"  # Anthropic's: Claude Code updates its plugins itself by default
+AUTOUPDATE_OFF = ("DISABLE_UPDATES", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
 SYNCED_PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")  # an account id or a plugin name: one folder name
 CONFIG_ROW = "mcp:codex:(config.toml)"  # what no server owns in config.toml's mcp_servers region
 # programs that run whatever code their arguments, input or environment name: never the app's own server
@@ -894,7 +938,7 @@ def status(cat: list, observed: dict, lock: dict = None, project: dict = None, r
             drift.append({"kind": "changed", "detail": UNREAD_DETAIL.format(where=o["unread"])})
         if installed and e.pin_kind == "observed" and lk:
             if (lk.get("version"), lk.get("sha") or r["sha"]) != (r["version"], r["sha"]):
-                drift.append(_kept_current(lk, o) if o.get("remote") else
+                drift.append(_kept_current(lk, o) if o.get("remote") or _official_update(e.name, o) else
                              {"kind": "changed", "detail": f"{_vs(lk)} → {_vs(r)} outside devkit",
                               "from": _vs(lk), "to": _vs(r)})
             elif lk.get("digest") and "path" in o and content_digest(o["path"]) != lk["digest"]:
@@ -970,10 +1014,14 @@ def _vs(d: dict) -> str:
 
 
 def _kept_current(lk: dict, o: dict) -> dict:
-    """The drift of a remote catalog plugin Codex updated itself, at the version Codex's own answer names: a change
-    to review before accepting it (dev ext update --apply), not a fault. Unchecked when Codex's newest answer could
-    not reach the remote catalog."""
+    """The drift of a plugin its agent updated itself: a remote catalog plugin of Codex, at the version Codex's own
+    answer names, or one of Claude Code's official marketplace (_official_update). A change to review before
+    accepting it (dev ext update --apply), not a fault. A Codex one is unchecked when Codex's newest answer could not
+    reach the remote catalog."""
     remote = o.get("remote") or {}
+    if not remote and o.get("market"):
+        return {"kind": "kept-current", "detail": f"{_vs(lk)} → {_vs(o)}, kept current by Claude Code; review before "
+                                                  f"accepting", "from": _vs(lk), "to": _vs(o)}
     how = KEPT_CURRENT + "; review before accepting" if remote.get("current") else f"not checked: {UNREACHABLE}"
     m = re.match(r"(\d+)\.(\d+)", str(remote.get("codex") or ""))
     if m and (int(m.group(1)), int(m.group(2))) < CODEX_SIGNED_REMOTE:
@@ -1439,10 +1487,41 @@ def report_drift(rows: list, audit=None, seen: Path = None) -> list:
     return new
 
 
-def current_rows(cwd: str = None, h: Homes = None) -> list:
+def _untold(rows: list, observed: dict) -> set:
+    """The drifts, as (id, detail), that no session on this Mac told in full yet; they count as told from now on. A
+    drift is another one when what is installed differs at all: its version, commit, command, or any file. How devkit
+    words it does not count. When the list cannot be written, every drift is untold: rather twice than never."""
+    from . import state
+    current = {}
+    for r in rows:
+        drifts = [d for d in r.get("drift") or [] if d["kind"] in REPORTED]
+        o = observed.get(r["id"]) or {}
+        mark = json.dumps([o.get(k) for k in ("version", "sha", "ref", "repo", "url", "command", "spec")]
+                          + [content_digest(o["path"]) if drifts and o.get("path") else ""])
+        for d in drifts:
+            what = f"{d['from']} → {d['to']}" if d.get("to") else f"{d['kind']}: {d['detail']}"
+            key = hashlib.sha256(f"{what}|{mark}".encode()).hexdigest()[:16]
+            current[f"{r['id']}|{key}"] = (r["id"], d["detail"])
+    new = set()
+
+    def upd(doc):
+        for k in [k for k in doc if k not in current]:
+            doc.pop(k)
+        for k, told in current.items():
+            if k not in doc:
+                doc[k] = int(time.time())
+                new.add(told)
+    try:
+        state.update(drift_seen_file().with_name("ext-told.json"), upd, indent=1)
+    except (state.StateBusy, OSError):
+        return set(current.values())
+    return new
+
+
+def current_rows(cwd: str = None, h: Homes = None, observed: dict = None) -> list:
     t = team()
-    return status(profile_catalog(t, user_layer(), skill_groups()), observe(h), read_lock(), project_plugins(cwd),
-                  retired_ids(t), managed_plugins())
+    return status(profile_catalog(t, user_layer(), skill_groups()), observe(h) if observed is None else observed,
+                  read_lock(), project_plugins(cwd), retired_ids(t), managed_plugins())
 
 
 def _selected_agent_rows(rows: list) -> list:
@@ -1461,15 +1540,26 @@ def drift_text(rows: list, limit: int = 4) -> str:
 
 def session_line(cwd: str = None, h: Homes = None):
     """The session start's line about extensions that changed outside devkit, or None. Files only: no process, no
-    network. Writes each new drift's `ext.drift` record."""
+    network. Writes each new drift's `ext.drift` record. Each change is told in full once on this Mac, all of them,
+    and then only counted, with the command that lists them: nothing is accepted by being told. A required extension
+    that is off is told in full every time."""
+    observed = observe(h)
     try:
-        rows = _selected_agent_rows(current_rows(cwd, h))
+        rows = _selected_agent_rows(current_rows(cwd, h, observed))
     except ExtError as e:
         return f"devkit · the extension catalog is invalid: {e}. The developer fixes ~/.config/devkit/config.json (ext)."
     report_drift(rows)
-    text = drift_text(rows)
+    untold = _untold(rows, observed)
+    full = [{**r, "drift": [d for d in r["drift"] if d["kind"] == "required-off" or (r["id"], d["detail"]) in untold]}
+            for r in rows]
+    text = drift_text(full, limit=len(rows) * len(REPORTED))
+    before = sum(1 for r, f in zip(rows, full) if drift_text([r]) and not drift_text([f]))
+    many = f"{before} extension{'' if before == 1 else 's'}"
     if not text:
-        return None
+        return (f"devkit · {many} still differ{'s' if before == 1 else ''} from what you accepted, as an earlier session "
+                f"said: `dev ext ls` lists {'it' if before == 1 else 'them'}.") if before else None
+    if before:
+        text += f"; {many} told in an earlier session"
     return (f"devkit · extensions changed outside devkit: {text}. Review with `dev ext ls` and "
             f"`dev ext outdated <name>`, then accept with `dev install` or `dev ext update <name> --apply`. Trust "
             f"and integrity checks still apply.")

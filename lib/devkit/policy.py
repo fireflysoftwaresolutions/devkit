@@ -158,6 +158,14 @@ def diff_claude(settings=None):
     return out
 
 
+def diff_claude_defaults() -> list:
+    """The settings devkit gives a person who has none of their own (setup.claude_defaults) and that are missing. Not
+    part of diff_claude: the ConfigChange hook refuses a change to what devkit manages, and these are theirs."""
+    from .setup import claude_defaults
+    s = read_json(CLAUDE_HOME / "settings.json", {}) or {}
+    return [Drift("claude", k, MISSING, v) for k, v in claude_defaults(s).items()] if isinstance(s, dict) else []
+
+
 def diff_codex(rpc=None):
     """Codex's managed config keys that differ, and each event whose devkit hooks are not all listed and trusted. A
     hook counts as devkit's only when it is declared exactly as config/codex/hooks.json renders it (the identity
@@ -351,7 +359,8 @@ def project_overrides(root=None) -> list:
 
 def diff(include_codex=True):
     agents = core.CFG.get("agents", {})
-    out = (diff_claude() if agents.get("claude", True) else []) + diff_instructions() + diff_skills() + diff_git()
+    out = (diff_claude() + diff_claude_defaults() if agents.get("claude", True) else []) + diff_instructions() \
+        + diff_skills() + diff_git()
     if include_codex and agents.get("codex", True) and core.have("codex"):
         out += diff_codex()
     return out
