@@ -278,8 +278,10 @@ time? Work counts only when it is the step's:
 
 When two steps of one member get scopes that overlap (`src/**` and `src/api/**`), `dev progress assign` tells the tech
 lead: one lane may run both, and a file both scopes hold counts for the step the lane runs when it writes it, except
-that it counts as rework of a finished step while a review of that step is at work. It tells for a step that is
-still open and for a finished one whose approval is still owed.
+that it counts as rework of a finished step while a review of that step is at work. It tells for a step a lane runs
+now and for a finished one while such a review is at work, never for a step that waits or a finished one with no
+review at work. When the lane went on to a step with no scope, a file it writes there is that step's, not rework of
+the one it closed.
 
 devkit does not see a build lane's shell writes (a script, `sed -i`, `git apply`): they are recorded nowhere, so they
 count only through its `dev progress step` or note. The tech lead's edits count only for the step's files, so a step
@@ -451,6 +453,11 @@ that launch alone, so two members launched together never swap lanes:
   TaskStop stopped; devkit does the same when a member's transcript ends with its interruption. The lane ends
   `stopped`, and its running steps go back to pending, still its member's, for the member's next lane. A lane that
   stops reporting is `lost`, and its steps go back to pending the same way.
+- **A command that cannot end.** When devkit stamps a member's shell calls, each call's shell writes its process id
+  first. A call whose shell has ended with no result for 90 seconds, or whose shell has not started after 4 minutes
+  (it may wait for your permission), is named to the tech lead once and marked in the Crew line and `dev crew next`
+  (`crew.stuck` in the audit trail). devkit stops nothing: the tech lead checks the member. In a permission mode that
+  checks your rules, devkit stamps no such calls, so there it tells nothing.
 - **A report that meets a busy hook.** When SubagentStop finds the run locked by another hook, it saves the stop and
   applies it at the next hook, so no report is dropped (`crew.stop-deferred` in the audit trail).
 - **A binding that meets a busy hook.** A member's link to its lane and step waits for the session record for most
@@ -483,6 +490,9 @@ scope check, `dev crew owner`, and the overlap check of `assign` all match it th
 - The edit check (the Write and Edit tools) also judges the file a write lands on: with links resolved, that file
   must be in the scope too: `docs/**` does not let a member edit `docs/core.py` when it links to `lib/core.py`.
   A new file is judged by its nearest existing folder, and the advice names where the write would land.
+- A scope whose entries all start with `+` or `-` changes the one the step has: `--scope "+docs/api.md,-lib/old/**"`
+  adds a glob and takes one out, written as the step holds it, and the checkout stays. A mix of signed and plain
+  entries is refused, and so is a change that leaves no scope.
 - A scope that names a whole checkout (`<worktree>/**`) becomes that checkout's top-level entries.
 - Two scopes overlap only when one path matches both, compared without case, so two members can split one folder:
   `src/pkg/*.py` for one and `src/pkg/studio/host.py` for the other. A filename overlaps only a glob that can match

@@ -809,7 +809,11 @@ def ready_view(run: dict, roster=None) -> dict:
                       "who": _who_label(lane.get("persona") or lane.get("label"), roster),
                       "label": lane.get("label") or "", "scope": lane.get("scope") or [],
                       "checkout": progress.lane_home(run, aid),
-                      "steps": [s["name"] for s in coord.held(run, aid)]} for aid, lane in r["busy"]]}
+                      "steps": [s["name"] for s in coord.held(run, aid)],
+                      "stuck": {"unstarted": "its command has not started: it may wait for a permission",
+                                "gone": "its command has no process behind it any more"}.get(
+                          (lane.get("stuck") or {}).get("how") if (lane.get("stuck") or {}).get("told") else "", "")}
+                     for aid, lane in r["busy"]]}
 
 
 def _when(ts) -> str:
@@ -2020,7 +2024,8 @@ def _next(a=None, me=None) -> int:
         print("\n".join(f"  {ui.ACTIVE} {b.get('who') or b['member'] or 'subagent'} · "
                         f"{', '.join(b.get('steps') or []) or task_of(b['label'])}"
                         + (f" · scope {', '.join(b['scope'])}{progress._in_checkout(b['checkout'])}"
-                           if b["scope"] else "") for b in v["busy"]))
+                           if b["scope"] else "")
+                        + (f"\n    {ui.WARN} {b['stuck']}" if b.get("stuck") else "") for b in v["busy"]))
     if not (v["launch"] or v["queued"] or v["waiting"] or v["busy"]):
         print("  nothing assigned to the crew: dev crew route --plan, or dev crew delegate \"<task>\"")
     if mode == "auto" and v["launch"]:

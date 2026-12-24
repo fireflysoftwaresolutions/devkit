@@ -2328,11 +2328,12 @@ def assign(which, label: str, cwd: str | None = None, now: float | None = None, 
     (dispatch._scope_entries, dispatch._repository_globs). The crew's RACI
     must make the member Responsible for the step's kind of work; `why` overrides it, recorded. `activity`: the
     step's kind of work, an id from dev crew raci, which then decides whatever language the step is written in.
-    `hold`: a brief is being written for a new launch of the member, which takes the step (coord.joins_by_role)."""
+    `hold`: a brief is being written for a new launch of the member, which takes the step (coord.joins_by_role).
+    A scope whose entries all start with + or - changes the one the step has (`+docs/api.md,-lib/old/**`)."""
     from . import dispatch
     _main_only(from_agent, "assigns the plan's steps", cwd)
     activity = _activity_id(activity) if activity else ""
-    globs = dispatch._scope_entries(scope or "")
+    globs, drops = _scope_change(scope or "")
     now = now or time.time()
     agent, sid = current_session(cwd)
     with _tx(agent, sid):
@@ -2341,6 +2342,13 @@ def assign(which, label: str, cwd: str | None = None, now: float | None = None, 
         if not s:
             raise ValueError(f"no step “{which}” in the plan")
         checkout = _scope_checkout(globs, run.get("project") or "", cwd)
+        if drops is not None and s.get("scope"):  # a change of the scope it has: it keeps the checkout it counts in
+            bound = s.get("checkout") or ""
+            if checkout and checkout != bound:
+                raise StepError(f"“{s['name']}” has a scope that counts in "
+                                f"{core.tilde(bound) if bound else 'every checkout'}, and this change names "
+                                f"{core.tilde(checkout)}: give the whole scope again, without + or -")
+            checkout = bound
         try:
             from . import crew
             member = (crew._for_label(label) or {}).get("id") or ""
@@ -2349,6 +2357,18 @@ def assign(which, label: str, cwd: str | None = None, now: float | None = None, 
         own = "" if folder_twin(run["plan"], s["name"], skip=s) else s["name"]  # a folder two steps share is neither's
         globs, rewrites = dispatch._repository_globs(globs, run.get("project") or "", cwd, member=member,
                                                      session=(agent, sid), step=own)
+        if drops is not None:
+            gone, _ = dispatch._repository_globs(drops, run.get("project") or "", cwd, member=member,
+                                                 session=(agent, sid), step=own)
+            had = [g for g in s.get("scope") or [] if isinstance(g, str)]
+            unknown = [g for g in gone if g not in had]
+            if unknown:
+                raise StepError(f"“{s['name']}” has no {', '.join(unknown)} in its scope ({', '.join(had) or 'none'}): "
+                                f"take a glob out as it is written there")
+            globs = list(dict.fromkeys([g for g in had if g not in gone] + globs))
+            if not globs:
+                raise StepError(f"that leaves “{s['name']}” with no scope, so its lane could write any file: give the "
+                                f"scope it should have")
         _tell_rewrites(run, s["name"], rewrites, now, checkout)
         _raci_assign(run, s, label, why, now, activity=activity, files=globs or None)
         _refuse_own_review(run, s, label)
@@ -2393,22 +2413,34 @@ def assign(which, label: str, cwd: str | None = None, now: float | None = None, 
     return run
 
 
+def _scope_change(scope: str) -> tuple:
+    """A `--scope` value as (globs, drops): a whole scope gives (its globs, None); one whose entries all start with +
+    or - gives the globs to add and those to take out of the scope the step has. StepError for a mix of both."""
+    from . import dispatch
+    entries = [x.strip() for x in scope.split(",") if x.strip()]
+    signed = [x for x in entries if x[0] in "+-"]
+    if not signed:
+        return dispatch._scope_entries(scope), None
+    if len(signed) < len(entries):
+        raise StepError("start every entry of --scope with + or - to change the scope the step has, or none to replace "
+                        "it: --scope \"+docs/api.md,-lib/old/**\"")
+    return tuple(dispatch._scope_entries(",".join(x[1:] for x in signed if x[0] == sign)) for sign in "+-")
+
+
 def _tell_own_overlap(run: dict, s: dict, label: str, globs: list, checkout: str, top: str, now: float):
     """Tell the tech lead when the scope `globs` that step `s` gets overlaps the scope of another step of the same
-    member (`label`) that is open, or done with its approval still owed (approvals_owed): one lane may run both, and
+    member (`label`) that a lane runs now, or that is done while a review of it is at work: one lane may run both, and
     a file both scopes hold counts as the work of the step the lane runs when it writes it (_worked_on_since), except
-    while a review of the done one is at work, when it counts as that step's rework. The overlap check of two working
+    during that review, when it counts as the reviewed step's rework. A step that waits, or one that is finished with
+    no review at work, is no news: a follow-up on the same files is the usual case. The overlap check of two working
     lanes refuses such a scope between members; within one member it only warns."""
     def member(lab):
         return member_id(lab) or str(lab or "").strip().lower()
-    owed = []
 
-    def unsettled(x):  # open, or done and still owed its approval
-        if x.get("state") != "done":
-            return x.get("state") not in DONE
-        if not owed:
-            owed.append({n for _, names in approvals_owed(run) for n in names})
-        return x.get("name") in owed[0]
+    def unsettled(x):
+        return x.get("state") == "running" or x.get("state") == "done" and any(
+            r.get("state") == "running" and is_review_step(r) and x.get("name") in (r.get("after") or [])
+            for r in run.get("plan") or [])
     me = member(label)
     mine = [x for x in run.get("plan") or [] if x is not s and x.get("label") and member(x["label"]) == me
             and _same_checkout(checkout, x.get("checkout") or "") and unsettled(x)]
@@ -5850,6 +5882,7 @@ def note(text: str, nxt: str = "", cwd: str | None = None, from_agent: str | Non
                 run.pop("begun", None)  # his evidence is on the begun step, which someone else closed
         run["updates"] = run["updates"][-40:]
         _save(run)
+    run["short_update"] = True  # for the command's own lines; never saved
     return run
 
 
@@ -6218,6 +6251,7 @@ def step(text: str, nxt: str = "", cwd: str | None = None, kind: str = "step", c
         notify(f"{run.get('project') or 'devkit'} · {kind}", text)
     if approved:
         run["approve_outcome"] = approved  # for the command's own line; never saved
+    run["short_update"] = True  # likewise
     return run
 
 
@@ -6249,6 +6283,9 @@ def crew_summary(run: dict, limit: int = 4, now: float | None = None) -> str:
         elif lane.get("state") == "running" and live == "ended":  # its stop never reached the run, nor its report
             stopped = "interruption" in states[aid]["why"]
             mark, what = ("✗", f"{what} (stopped)") if stopped else ("⚠", f"{what} (ended, no report)")
+        elif lane.get("state") == "running" and (lane.get("stuck") or {}).get("told"):
+            mark, what = "⚠", what + (" (its command has not started: permission?)"
+                                      if lane["stuck"].get("how") == "unstarted" else " (its command has no process)")
         works = lane.get("state") == "running" and live == "working"
         lanes.append((not works, f"{crew.who(m)} {mark} {what}".strip()))
     if not lanes:
@@ -6301,17 +6338,28 @@ def render_update(run: dict, branch: str | None = None, now: float | None = None
     if moot:  # asked by a lane that ended, and no step waits on them: not the developer's, on a line of their own
         lines += [""] + [f"Moot: {d['id']} · “{(d.get('question') or '')[:70]}”: {_moot_reason(run, d)}. It closes "
                          f"with the run, or: dev crew withdraw {d['id']} --why \"…\"" for d in moot]
+    short = bool(run.get("short_update")) and len(plan) > PLAN_SHOWN
     if plan:
         lines.append("")
-        lines += plan_lines(run, now)
-    if agents:
+        shown = {s["name"] for s in plan if s.get("state") in ("running", "blocked", "unverified")
+                 or s["name"] == last.get("step")} if short else None
+        lines += plan_lines(run, now, only=shown)
+        if short:
+            lines.append(f"  {len(plan) - len(shown)} more steps are not shown; dev crew next lists what is ready")
+    live = {aid for aid, _ in working_agents(run, now)} if agents else set()
+    if agents and (live or not short):
         parts = []
         for aid, a in agents.items():
+            if short and aid not in live:
+                continue
             mins = active_minutes(run, a.get("started"), a.get("finished") or now, now, aid)
-            parts.append(f"{'▸' if a.get('state') == 'running' else '✓'} "
+            parts.append(f"{'▸' if aid in live else '✗' if a.get('state') in ('running', 'lost', 'stopped') else '✓'} "
                          f"{_who_label(a.get('label') or a.get('type') or aid[:8])} {fmt_min(mins)}")
         lines.append("Agents: " + " · ".join(parts))
     return "\n".join(lines)
+
+
+PLAN_SHOWN = 40  # steps a plan may have for the update of `dev progress step` and `note` to print all of them
 
 
 def step_marks(run: dict) -> dict:
@@ -6528,6 +6576,71 @@ def on_prompt(agent: str, data: dict, now: float | None = None, midturn: bool = 
 LAST_SEEN_EVERY = 60  # seconds: a member's hooks refresh its lane's last_seen at most this often
 
 
+STUCK_GONE_S = 90  # seconds a call may stay open after its shell was first seen gone: its result's hook takes seconds
+STUCK_START_S = 240  # seconds a call's shell may take to start before the tech lead hears that it has not (less for a
+# call with a short timeout, whose ledger entry goes when that ends)
+
+
+def _stuck_call(sid: str, aid: str, now: float):
+    """Lane `aid`'s open shell call that no process works on -> (tool_use_id, "gone" | "unstarted", command, when it
+    opened), or None. Read from the call's pin, which its shell writes first (identity.pin_stamp): the pinned shell
+    has exited ("gone"), or nothing wrote the pin since the call opened STUCK_START_S ago ("unstarted": the call
+    waits, for the developer's permission or behind another hook). Only a call the hook stamped so has such a pin."""
+    from . import identity
+    for e in open_calls(sid, now):
+        if str(e.get("caller")) != aid or e.get("pin_by") != "shell" or not e.get("pin") or e.get("background"):
+            continue
+        pin, at = Path(str(e["pin"])), float(e.get("ts") or now)
+        named = identity._read_pin(pin)
+        if named is None and now - at >= min(STUCK_START_S, 0.75 * float(e.get("ttl") or CALL_TTL)):
+            return str(e.get("tool_use_id")), "unstarted", str(e.get("cmd") or ""), at
+        if isinstance(named, int) and named > 1 and not identity._pin_runs(pin):
+            return str(e.get("tool_use_id")), "gone", str(e.get("cmd") or ""), at
+    return None
+
+
+def _note_stuck_calls(agent: str, sid: str, now: float):
+    """A working lane whose shell call has no process behind it, or never started, waits for nothing that ends by
+    itself: the lane keeps it (`stuck`), which the Crew line shows, and the tech lead gets one notice per call. A call
+    whose shell is gone is told once it stays so for STUCK_GONE_S, since the hook of its result may still run.
+    Nothing is stopped: the lane's own rules end it."""
+    run = load_run(agent, sid)
+    if not isinstance(run, dict) or run.get("state") not in LIVE_RUN:
+        return
+    found = {aid: _stuck_call(sid, aid, now) for aid, lane in running_agents(run)}
+    if not any(got or run["agents"][aid].get("stuck") for aid, got in found.items()):
+        return
+    from . import crew
+    with _tx(agent, sid):
+        run = load_run(agent, sid)
+        changed = False
+        for aid, got in found.items():
+            lane = ((run or {}).get("agents") or {}).get(aid)
+            if not isinstance(lane, dict):
+                continue
+            had = lane.get("stuck") or {}
+            if not got:
+                changed = bool(lane.pop("stuck", None)) or changed
+                continue
+            tid, how, cmd, at = got
+            if had.get("call") != tid or had.get("how") != how:
+                had = lane["stuck"] = {"call": tid, "how": how, "since": now, "told": False}
+                changed = True
+            if had.get("told") or how == "gone" and now - had["since"] < STUCK_GONE_S:
+                continue
+            had["told"] = changed = True
+            who, shown = crew.who(_lane_name(lane)), " ".join(cmd.split())[:80]
+            text = (f"devkit: {who} waits on `{shown}`, which has not started since "
+                    f"{time.strftime('%H:%M', time.localtime(at))}: it may wait for the developer's permission in that member's view" if how == "unstarted" else
+                    f"devkit: {who} waits on `{shown}`, whose process has ended without a result, so the call may never "
+                    f"return. Check the member; if it hangs, stop it (TaskStop {aid}) and launch it again for its step")
+            _post(run, "devkit", "main", text, now, from_name="devkit", kind="notice")
+            _audit("crew.stuck", _lane_name(lane), f"{how}: {shown}", "flagged", project=run.get("project") or "",
+                   agent_id=aid[:16])
+        if changed:
+            _save(run, touch_session=False)
+
+
 def reconcile_hook(agent: str, data: dict, now: float | None = None) -> list:
     """Every hook of the session: the agent whose hook this is was seen (its lane's `last_seen`), and
     the reconciler's transitions are made on the session's own run (approvals.reconcile, then apply on the freshly
@@ -6537,6 +6650,8 @@ def reconcile_hook(agent: str, data: dict, now: float | None = None) -> list:
     now = now or time.time()
     apply_stops(agent, sid)  # a member's report that found the lock busy, before its lane is judged without it
     stopped = agent_stopped(agent, data, now)
+    if not data.get("agent_id"):  # the main session's hooks and its wait's heartbeat
+        _note_stuck_calls(agent, sid, now)
     run = load_run(agent, sid)
     if not isinstance(run, dict) or run.get("state") not in approvals.LIVE:
         return stopped
@@ -8801,6 +8916,8 @@ def _worked_on_since(run: dict, st: dict, since: float, sid: str) -> str:
         theirs = [[g for g in x.get("scope") or [] if isinstance(g, str) and g] for x in held_then]
         if any(globs and held(path, globs, rel) for globs in theirs):
             return False  # the step the lane ran then holds it, even where this step's scope holds it too
+        if mine and own_close(who, ts) and any(not globs for globs in theirs):
+            return False  # the lane closed it and went on to a step that names no files: the file is that step's
         if mine:
             return True
         if own_close(who, ts) or held_then:
