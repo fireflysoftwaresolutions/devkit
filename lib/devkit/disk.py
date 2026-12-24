@@ -289,11 +289,23 @@ def docker_space_warning(name: str) -> str:
 _ANONYMOUS = re.compile(r"[0-9a-f]{64}")  # the name Docker gives a volume nobody named
 
 
-def leftover_volumes() -> list:
+def docker_endpoint() -> str:
+    """Where the `docker` command sends its calls, as it resolves it itself: DOCKER_HOST, else DOCKER_CONTEXT, else the
+    current context's endpoint. "" when it does not say."""
+    rc, out, _ = core.sh(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], timeout=15)
+    return out.strip() if rc == 0 else ""
+
+
+def _on(endpoint: str) -> dict:
+    """The environment that sends a `docker` call to this local socket, whatever the current context becomes."""
+    return {**{k: v for k, v in core.GIT_ENV.items() if k != "DOCKER_CONTEXT"}, "DOCKER_HOST": endpoint}
+
+
+def leftover_volumes(env=None) -> list:
     """The anonymous volumes no container uses: what a container that was removed without its volumes leaves, such as
     a crashed test run's -> [(name, KB)], the largest first. Docker does not record which project made one, nor what
     is in it. A volume with a name of its own is never one of them, whatever its labels say."""
-    rc, out, _ = core.sh(["docker", "system", "df", "-v", "--format", "{{json .Volumes}}"], timeout=60)
+    rc, out, _ = core.sh(["docker", "system", "df", "-v", "--format", "{{json .Volumes}}"], timeout=60, env=env)
     try:
         rows = core.load_json(out) if rc == 0 else []
     except ValueError:
@@ -311,7 +323,8 @@ def docker_status_notes() -> list:
     notes = [f"  {ui.WARN} {w}" for w in map(docker_space_warning, running_profiles()) if w]
     left = leftover_volumes()
     if left:
-        notes.append(f"  {len(left)} anonymous volume{'s' if len(left) != 1 else ''} no container uses, "
+        notes.append(f"  {len(left)} anonymous volume{'s' if len(left) != 1 else ''} no container uses on "
+                     f"{docker_endpoint() or 'a Docker that did not say where it is'}, "
                      f"{ui.size_text(sum(kb for _, kb in left))}: often what a stopped test run left. Docker does not "
                      "say whose each one is. `dev docker volumes` lists them all; to delete them, run "
                      "`dev docker volumes --delete` in your terminal:")
@@ -321,9 +334,9 @@ def docker_status_notes() -> list:
     return notes
 
 
-def _made(names: list) -> dict:
+def _made(names: list, env=None) -> dict:
     """{name: when Docker made the volume, "2026-11-07 09:12"} for the names Docker answers for."""
-    _, out, _ = core.sh(["docker", "volume", "inspect", *names], timeout=60)
+    _, out, _ = core.sh(["docker", "volume", "inspect", *names], timeout=60, env=env)
     try:
         rows = core.load_json(out or "[]")
     except ValueError:
@@ -335,30 +348,40 @@ def _made(names: list) -> dict:
 def cmd_volumes(a) -> int:
     """`dev docker volumes [--delete]`: the anonymous volumes no container uses (leftover_volumes), and with --delete,
     after the list, their deletion. Only the developer deletes them, in their own terminal, by typing what the
-    question names: they can hold another project's data, and nothing brings one back. Each goes by its name, without
-    force, so Docker itself keeps one that a container took meanwhile."""
+    question names: they can hold another project's data, and nothing brings one back. Only on this Mac: a Docker
+    reached any other way than through a local socket (Colima's, Docker Desktop's) can be another machine, so nothing
+    is deleted there, and every call goes to the socket the list named. Each volume goes by its name, without force,
+    so Docker itself keeps one that a container took meanwhile."""
     if a.delete and not (core.set_by_developer() and sys.stdin.isatty()):
         ui.err("deleting Docker volumes is for the developer alone, in their own terminal: nothing was deleted. Give "
                "the developer this command: dev docker volumes --delete")
         return 2
-    if core.sh(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=15)[0] != 0:
-        ui.err("Docker is not running. Start it first: dev docker up")
+    endpoint = docker_endpoint()
+    where, local = endpoint or "a Docker that did not say where it is", endpoint.startswith("unix:///")
+    if a.delete and not local:
+        ui.err(f"docker talks to {where}, not to a local socket, so it can be another machine: nothing was deleted. "
+               "Unset DOCKER_HOST or choose a local context (docker context use <name>), then run this again")
         return 1
-    left = leftover_volumes()
+    env = _on(endpoint) if local else None
+    if core.sh(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=15, env=env)[0] != 0:
+        ui.err(f"Docker does not answer on {where}. Start it first: dev docker up")
+        return 1
+    left = leftover_volumes(env)
     if not left:
-        print(f"{ui.OK} no anonymous volume without a container")
+        print(f"{ui.OK} no anonymous volume without a container on {where}")
         return 0
-    n, made = len(left), _made([name for name, _ in left])
+    n, made = len(left), _made([name for name, _ in left], env)
     what = _plural(n, "anonymous volume")
-    print(f"{what} no container uses, {ui.size_text(sum(kb for _, kb in left))}. Often what a stopped test run left; "
-          "Docker does not say which project made one.")
+    print(f"{what} no container uses on {where}, {ui.size_text(sum(kb for _, kb in left))}. "
+          "Often what a stopped test run left; Docker does not say which project made one.")
     for name, kb in left:
         print(f"  {name}  {ui.size_text(kb)}" + (f" · made {made[name]}" if made.get(name) else ""))
     if not a.delete:
         print("To delete them, the developer runs, in their own terminal: dev docker volumes --delete")
         return 0
     try:
-        typed = input(f"Their data is gone for good. Type `delete {n}` to delete {'it' if n == 1 else 'them'}: ")
+        typed = input(f"Their data is gone for good. Type `delete {n}` to delete {'it' if n == 1 else 'them'} "
+                      f"on {endpoint}: ")
     except EOFError:
         typed = ""
         print()
@@ -368,7 +391,7 @@ def cmd_volumes(a) -> int:
     from . import audit
     gone = 0
     for name, kb in left:
-        rc, out, err = core.sh(["docker", "volume", "rm", name], timeout=60)
+        rc, out, err = core.sh(["docker", "volume", "rm", name], timeout=60, env=env)
         gone += rc == 0
         audit.record("docker.volume-delete", name, ui.size_text(kb) if rc == 0 else f"kept: {(err or out)[-200:]}",
                      "ok" if rc == 0 else "failed")

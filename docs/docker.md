@@ -52,7 +52,9 @@ dev docker volumes --delete   # lists them, then deletes them once you type "del
 devkit deletes a volume only this way: after you saw the list and typed the confirmation, and only an anonymous volume
 that no container uses. Docker records no project for an anonymous volume and not what it holds, so one on the list
 could be another project's data; read the list before you confirm, because a deleted volume does not come back. A
-volume with a name is never on the list and never deleted. An agent cannot run it: it is refused and told to give you
+volume with a name is never on the list and never deleted. The list and the question name the Docker they are about,
+and devkit deletes only through a local socket, such as Colima's or Docker Desktop's: when `DOCKER_HOST` or the current
+Docker context names another address, it refuses, because that can be another machine. An agent cannot run it: it is refused and told to give you
 the command. No other devkit command, and no scheduled job, deletes a volume. Each deletion is in the audit trail
 (`dev audit --action docker.volume-delete`).
 

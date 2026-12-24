@@ -3799,7 +3799,9 @@ def _run_install(only, unverified_why, version, as_pinned, commit_template, assu
         step("Pinned copies")
         removed = prune_pins()
         from . import desktop
-        bundles = desktop.prune_bundles()
+        bundles, why = desktop.prune_bundles()
+        if why:
+            note(f"old Claude Desktop bundles stay ({why}); they harm nothing")
         if bundles:
             done(f"removed {len(bundles)} old Claude Desktop bundle{'s' if len(bundles) != 1 else ''} "
                  f"({', '.join(bundles)})")
