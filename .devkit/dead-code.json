@@ -11,5 +11,7 @@
   "4f3e38d7": {"code": "5fe469581874", "file": "lib/devkit/identity.py", "kind": "test-only", "name": "READS", "why": "the coverage test holds every coordination command to this set or to STATE_CHANGING"},
   "4ff61ad1": {"code": "4f1d638b4f9a", "file": "lib/devkit/identity.py", "kind": "test-only", "name": "_forget", "why": "the tests run several dev commands in one process; each command is a process of its own otherwise"},
   "8a1bbb5d": {"code": "bf466c54e487", "file": "lib/devkit/lessonevents.py", "kind": "test-only", "name": "shown_in", "why": "the tests read which shown lessons wait for their outcome, through the reader the outcome uses"},
-  "c7cd41fd": {"code": "a38442c07055", "file": "lib/devkit/tui.py", "kind": "test-only", "name": "run_keys", "why": "the wizard's tests drive its prompts with it, key by key"}
+  "c7cd41fd": {"code": "a38442c07055", "file": "lib/devkit/tui.py", "kind": "test-only", "name": "run_keys", "why": "the wizard's tests drive its prompts with it, key by key"},
+  "ddedb200": {"code": "daf66bdb8f50", "file": "lib/devkit/visual/checks.js", "kind": "duplicate", "name": "10 lines", "why": "each runs inside the page and is sent there as source, so neither can call the other or share a function"},
+  "45787e04": {"code": "3da6ca785497", "file": "lib/devkit/visual/describe.js", "kind": "duplicate", "name": "12 lines", "why": "each runs inside the page and is sent there as source; only the capture's stops after four steps"}
  }}
