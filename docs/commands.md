@@ -1937,6 +1937,11 @@ commits, the files changed (and how many in the skill's folder), and any license
 copy, and needs `--why`, which goes in the audit trail as `ext.update`. Agents may run it; commit the change and open
 a PR, which the Security engineer reviews.
 
+The license comes from the root of the skill's repository. When there is none, devkit reads each skill that the pin
+moves, at the new commit: the `license` line of its `SKILL.md` front matter, and a license file in its folder (the MIT
+and Apache-2.0 texts, word for word). It must be the license recorded in `config/skills.json`. A skill that states
+none, another one, or two that disagree is refused, and the message says where devkit looked.
+
 ```bash
 dev branch new chore/bump-impeccable
 dev ext update impeccable --why "the audit command fixes"            # to the newest commit of the default branch

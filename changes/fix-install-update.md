@@ -31,6 +31,9 @@
 - Claude Code's MCP servers that did not change are left alone at each update, and one whose new version cannot be added
   comes back as it was.
 - The impeccable engine's offer to sign in to its account service is off in Claude Code, Codex, and `dev impeccable`.
+- `dev ext update` and `dev ext outdated <name>` can review a skill whose repository has no license file at its root,
+  such as Angular's and Vercel's: they read the license from the skill's own `SKILL.md` or license file. A skill with
+  no license, or not the recorded one, is still refused, with where devkit looked.
 
 ### Changed
 
