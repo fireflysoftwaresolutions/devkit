@@ -1,8 +1,9 @@
 # Copyright (c) 2026 Firefly Software Solutions Inc.
 # SPDX-License-Identifier: Apache-2.0
-# A file that changed during a review-only member's shell call and that no call names: the member's, for certain, when
-# nobody else could have written it, and an unknown writer's as soon as somebody else could have, or devkit cannot
-# tell. Through Claude Code's hooks, in a real repository, with real transcripts and session records.
+# A file that changed during a review-only member's shell call and that no call names: the member's, for certain, when its
+# call can write and no other agent was at work, and an unknown writer's when its call only reads, somebody else could
+# have written it, or devkit cannot tell. Through Claude Code's hooks, in a real repository, with real transcripts and
+# session records.
 # Tests carry comments, not docstrings (`dev test prove` leaves out tests with one).
 # Run: python3 -m unittest tests.test_sole_writer -v
 import json
@@ -62,10 +63,10 @@ class SoleWriterTests(WiringCase):
                       dict(call, hook_event_name=end, tool_response={"stdout": "ok"}))
         return call
 
-    def reviewed(self, during=lambda: None):
-        # the reviewer's test run writes a file its command does not name -> (its certain files, the files of an
+    def reviewed(self, during=lambda: None, command="python3 -m unittest"):
+        # a file its command does not name changes during the reviewer's call -> (its certain files, the files of an
         # unknown writer)
-        call = self.shell("python3 -m unittest", "toolu_review", aid="a_seraph")
+        call = self.shell(command, "toolu_review", aid="a_seraph")
         during()
         (self.repo / "out.txt").write_text("written by the test run\n")
         self.hook("post-tool", dict(call, hook_event_name="PostToolUse", tool_response={"stdout": "ok"}))
@@ -84,17 +85,34 @@ class SoleWriterTests(WiringCase):
         path.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": "the brief"}}) + "\n")
         return path
 
-    def test_a_write_nobody_else_could_have_made_ends_the_review_unverified_and_says_why(self):
+    def test_a_write_while_no_other_agent_was_at_work_ends_the_review_unverified_and_says_why(self):
         self.assertEqual(self.reviewed(), (["out.txt"], []))
         told = [m["text"] for m in pg.load_run("claude", "s1")["messages"] if "out.txt" in m["text"]]
         self.assertEqual(len(told), 1, told)
-        self.assertIn("nobody else could have written it", told[0])
+        self.assertIn("no other agent was at work", told[0])
+        self.assertNotIn("nobody else could have written it", told[0])
         self.assertIn("no other agent session is open in this checkout", told[0])
         gates_passed("a_seraph")
         pg.on_subagent("claude", {"session_id": "s1", "agent_id": "a_seraph", "agent_type": "devkit:seraph",
                                   "last_assistant_message": REPORT}, False)
         self.assertEqual(next(s for s in pg.load_run("claude", "s1")["plan"] if s["name"] == "review")["state"],
                          "unverified")
+
+    def test_a_file_saved_by_hand_while_the_reviewer_only_reads_has_an_unknown_writer(self):
+        self.assertEqual(self.reviewed(command="git log --oneline"), ([], ["out.txt"]))
+
+    def test_the_notice_names_the_commands_that_clear_a_file_the_developer_edited_by_hand(self):
+        self.reviewed()
+        told = next(m["text"] for m in pg.load_run("claude", "s1")["messages"] if "out.txt" in m["text"])
+        self.assertIn('dev progress reopen "review" --why "the developer edited out.txt by hand"', told)
+        gates_passed("a_seraph")
+        stop = {"session_id": "s1", "agent_type": "devkit:seraph", "last_assistant_message": REPORT}
+        pg.on_subagent("claude", dict(stop, agent_id="a_seraph"), False)
+        pg.reopen("review", "the developer edited out.txt by hand")
+        launch("a_again", "devkit:seraph", "Seraph: review")
+        gates_passed("a_again")
+        pg.on_subagent("claude", dict(stop, agent_id="a_again"), False)
+        self.assertEqual(next(s for s in pg.load_run("claude", "s1")["plan"] if s["name"] == "review")["state"], "done")
 
     def test_the_tech_leads_wait_and_a_member_that_ended_long_ago_could_not_have_written_it(self):
         self.background("Bash", "b1", command="dev watch --wait")
