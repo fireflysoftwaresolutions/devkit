@@ -39,8 +39,8 @@ MANIFEST = ROOT / "desktop" / "manifest.json"
 
 def _spawns():
     """-> [(file, line, [element source, ...])] for every list or tuple literal that starts devkit through an
-    interpreter, and [(file, line, text)] for every launchd plist text that does."""
-    lists, plists = [], []
+    interpreter."""
+    lists = []
     for f in [*sorted(LIB.glob("*.py")), LAUNCHER]:
         tree = ast.parse(f.read_text(), str(f))
         comparisons = {id(child) for node in ast.walk(tree) if isinstance(node, ast.Compare)
@@ -52,9 +52,7 @@ def _spawns():
                 src = [ast.unparse(e) for e in node.elts]
                 if src[0] == "sys.executable" or src[0] in _INTERPRETER and any(_DEV.search(s) for s in src[1:]):
                     lists.append((f.name, node.lineno, src))
-            elif isinstance(node, (ast.JoinedStr, ast.Constant)) and "<string>python3</string>" in ast.unparse(node):
-                plists.append((f.name, node.lineno, ast.unparse(node)))
-    return lists, plists
+    return lists
 
 
 def _plant(tmp: Path) -> Path:
@@ -88,13 +86,13 @@ class ScanTests(unittest.TestCase):
             source.write_text("if argv == [sys.executable, '-m', 'unittest']: pass\n"
                               "subprocess.run([sys.executable, 'bin/dev', 'status'])\n")
             with mock.patch(__name__ + ".LIB", root), mock.patch(__name__ + ".LAUNCHER", source):
-                lists, _ = _spawns()
+                lists = _spawns()
         self.assertTrue(lists)
         self.assertEqual({(line, tuple(argv)) for _, line, argv in lists},
                          {(2, ("sys.executable", "'bin/dev'", "'status'"))})
 
     def test_every_self_spawn_runs_isolated(self):
-        lists, _ = _spawns()
+        lists = _spawns()
         self.assertTrue(_KNOWN <= {f for f, _, _ in lists},
                         f"the scan no longer finds the spawns in {sorted(_KNOWN - {f for f, _, _ in lists})}")
         bad = [f"{f}:{n} {src[:3]}" for f, n, src in lists if src[1:3] != ["'-I'", "'-S'"]]
@@ -102,7 +100,7 @@ class ScanTests(unittest.TestCase):
 
     def test_the_mcp_server_keeps_utf8_output(self):
         # -I ignores PYTHONIOENCODING, so the MCP server's children need UTF-8 mode on the command line.
-        lists, _ = _spawns()
+        lists = _spawns()
         mine = [src for f, _, src in lists if f == "mcp.py"]
         self.assertTrue(mine)
         for src in mine:
@@ -113,11 +111,10 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(cfg["command"], "python3")
         self.assertEqual(cfg["args"][:2], ["-I", "-S"])
 
-    def test_launchd_plist_texts_run_isolated(self):
-        _, plists = _spawns()
-        self.assertTrue(plists, "the scan no longer finds the scheduled sync's plist")
-        for f, n, text in plists:
-            self.assertIn("<string>python3</string><string>-I</string><string>-S</string>", text, f"{f}:{n}")
+    def test_a_scheduled_job_runs_isolated(self):
+        for name, when in (("sync", {"every": 60}), ("gc", {"at": "03:30"}), ("audit", {"weekly": "Mon 09:00"})):
+            args = jobs.plist_for(name, when)["ProgramArguments"]  # what launchd starts
+            self.assertEqual(args[1:3], ["-I", "-S"], name)
 
 
 class RunTests(unittest.TestCase):
