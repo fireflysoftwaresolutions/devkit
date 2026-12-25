@@ -87,6 +87,20 @@ class CodexRPC:
         res = self.call("model/list", {})
         return [m.get("id") or m.get("model") for m in (res.get("data") or res.get("models") or []) if isinstance(m, dict)]
 
+    def visible_models(self) -> list:
+        """The ids of the models the account shows: model/list's entries whose `hidden` is not true (Codex 0.167
+        answers {"data": [{"id", "model", "hidden", …}], "nextCursor"}), every page. A hidden model, such as
+        codex-auto-review, is never one devkit writes."""
+        out, cursor = [], None
+        for _ in range(20):
+            res = self.call("model/list", {"cursor": cursor} if cursor else {}) or {}
+            out += [str(m.get("id") or m.get("model")) for m in (res.get("data") or res.get("models") or [])
+                    if isinstance(m, dict) and (m.get("id") or m.get("model")) and m.get("hidden") is not True]
+            cursor = res.get("nextCursor")
+            if not cursor:
+                break
+        return out
+
     def read(self, cwd=None):
         return self.call("config/read", {"cwd": cwd} if cwd else {})
 

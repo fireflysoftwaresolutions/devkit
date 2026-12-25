@@ -5032,7 +5032,10 @@ def run(event: str, agent: str) -> int:
     if _headless():
         return 0  # devkit's own headless call (ai.ask): no session, no progress, no gates
     state.WAIT, state.SAY_BUSY = state.HOOK_WAIT, False  # a hook waits at most 2 s for a record, silently
+    _RUN.clear()
+    _RUN.update(event=event, agent=agent, session="", t0=time.monotonic())
     marked = _bug_marks_start(event)
+    term = _on_term_installed() if marked else None
     saved = {}  # the identity variables as they were: none changed until _own_identity runs
     from . import audit, watch
     with audit.hook_identity(), watch.context_notifications():
@@ -5042,6 +5045,8 @@ def run(event: str, agent: str) -> int:
             except OSError:  # logs that do not open stop no handler: each log write goes on without its line
                 pass
             saved = _own_identity(event, agent)  # inside the try: a hook with no stdin fails open like any other error
+            if marked:
+                _bug_mark_session(event)
             fn(agent)
         except SystemExit:
             raise
@@ -5052,7 +5057,68 @@ def run(event: str, agent: str) -> int:
             _restore_identity(saved)
             if marked:
                 _bug_marks_end(event)
+            _on_term_restored(term)
+            _record_slow_run(event, agent)
     return 0
+
+
+HOOK_SLOW_S = 1.0  # a run at least this long goes to timing/ (kind hook); faster ones do not: every tool call runs two
+_RUN = {}  # this hook run: its event, agent, session (once _own_identity read the payload) and start (monotonic)
+
+
+def _on_term(signum, frame):
+    """The agent stopped this run at its time limit (SIGTERM): the start mark keeps the session, the seconds it ran and
+    devkit's frames where it was (bugs.hook_killed), for the timeout report a later run makes (bugs.stale_hooks).
+    Then the run ends as the signal would have ended it: the mark stays, no cleanup runs."""
+    try:
+        from . import bugs
+        bugs.hook_killed(_RUN.get("event") or "", _RUN.get("session") or "",
+                         time.monotonic() - _RUN.get("t0", time.monotonic()), frame)
+    except Exception:
+        pass
+    os._exit(128 + signum)
+
+
+def _on_term_installed():
+    """Install _on_term for this run -> the handler it replaced, for _on_term_restored; None where a handler cannot
+    be installed (not the main thread)."""
+    import signal
+    import threading
+    if threading.current_thread() is not threading.main_thread():
+        return None
+    try:
+        return (signal.signal(signal.SIGTERM, _on_term),)
+    except (ValueError, OSError):
+        return None
+
+
+def _on_term_restored(term):
+    import signal
+    if term is not None:
+        try:
+            signal.signal(signal.SIGTERM, term[0] if term[0] is not None else signal.SIG_DFL)
+        except (ValueError, OSError, TypeError):
+            pass
+
+
+def _bug_mark_session(event: str):
+    try:
+        from . import bugs
+        bugs.hook_named(event, _RUN.get("session") or "")
+    except Exception:
+        _log(f"bug marks {event}: {traceback.format_exc()[-300:]}")
+
+
+def _record_slow_run(event: str, agent: str):
+    """A run at least HOOK_SLOW_S long: one line in timing/ (kind hook) with its event, agent and session, so the time
+    a hook takes shows before it reaches its limit."""
+    try:
+        secs = time.monotonic() - _RUN.get("t0", time.monotonic())
+        if secs >= HOOK_SLOW_S and event != "statusline":
+            from . import progress
+            progress.record("hook", agent, _RUN.get("session") or "", event, secs)
+    except Exception:
+        _log(f"hook timing {event}: {traceback.format_exc()[-300:]}")
 
 
 IDENTITY_VARS = ("DEVKIT_AGENT", "DEVKIT_SESSION", "DEVKIT_FROM_AGENT", "DEVKIT_SPEAKER")
@@ -5073,6 +5139,7 @@ def _own_identity(event: str, agent: str) -> dict:
         sid = str(payload.get("session_id") or "") if isinstance(payload, dict) else ""
     except (OSError, ValueError, TypeError):
         sid = ""
+    _RUN["session"] = sid
     try:
         os.environ["DEVKIT_AGENT"] = agent
         if sid:

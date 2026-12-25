@@ -86,17 +86,35 @@ def devkit_frames(tb, *, cached_only=False) -> tuple:
     """The devkit frames of a traceback as `module.function`, innermost first, at most five. Frames whose file is not
     under lib/devkit are left out. In a source checkout, a frame whose function the latest release did not have is
     `<local>`, so a developer's own code is never named."""
+    codes = []
+    while tb is not None:
+        codes.append(tb.tb_frame.f_code)
+        tb = tb.tb_next
+    return _named_frames(codes[::-1], cached_only)
+
+
+def stack_frames(frame, *, cached_only=True) -> tuple:
+    """The devkit frames of a live stack from `frame` outward (a signal's interrupted frame), innermost first, at
+    most five, named as devkit_frames names a traceback's."""
+    codes = []
+    while frame is not None and len(codes) < 256:
+        codes.append(frame.f_code)
+        frame = frame.f_back
+    return _named_frames(codes, cached_only)
+
+
+def _named_frames(codes, cached_only) -> tuple:
+    """`module.function` (or `<local>`) of the code objects under lib/devkit among `codes`, innermost first."""
     lib = os.path.realpath(SOURCE / "lib" / "devkit") + os.sep
     found = []
-    while tb is not None:
-        code = tb.tb_frame.f_code
+    for code in codes:
         path = os.path.realpath(code.co_filename)
         if path.startswith(lib) and path.endswith(".py"):
             rel = path[len(lib):-3].replace(os.sep, "/")
             module = rel[:-len("/__init__")] if rel.endswith("/__init__") else rel
             found.append((module.replace("/", "."), code.co_name, f"lib/devkit/{rel}.py"))
-        tb = tb.tb_next
-    found = found[::-1][:MAX_FRAMES]
+        if len(found) == MAX_FRAMES:
+            break
     checkout = install_channel() == "checkout"
     out = []
     for module, name, rel in found:
@@ -278,15 +296,18 @@ def _write_text(path: Path, text: str, mode: int = 0o600):
 
 def record_occurrence(kind: str, fp: str, *, impact: str = "blocked", command: str = "", event: str = "",
                       refusal_id: str = "", word: str = "", exc_class: str = "", frames: tuple = (),
-                      session: str = "", text: str = "", security: bool = False) -> dict:
+                      session: str = "", text: str = "", security: bool = False, duration="") -> dict:
     """Record one hit of `fp` on this machine with a fresh one-time code, in BUGS/occurrences.jsonl. `text`: the raw
-    error message, read only to tell a security failure (is_security), never kept. -> the record, with `saved` False
-    when the state folder could not be written or the log's lock was not free within 0.1 s, the budget a hook can
-    spend (the code then matches nothing)."""
+    error message, read only to tell a security failure (is_security), never kept. `duration`: the seconds a run took,
+    when known (a report names only its range). -> the record, with `saved` False when the state folder could not be
+    written or the log's lock was not free within 0.1 s, the budget a hook can spend (the code then matches
+    nothing)."""
     rec = {"ts": round(time.time(), 3), "kind": kind, "fingerprint": fp,
            "code": _code(), "impact": impact, "session": session,
            "version": core.VERSION, "command": command, "event": event, "refusal_id": refusal_id, "word": word,
            "exc_class": exc_class, "frames": list(frames)}
+    if duration != "":
+        rec["duration"] = duration
     rec["security"] = bool(security) or is_security(rec, text)
     deadline = time.monotonic() + 0.1
     try:
@@ -3852,6 +3873,34 @@ def hook_started(event: str, session: str) -> None:
         _RUNNING[event] = path
 
 
+def _mark_again(event: str, **facts) -> None:
+    """Rewrite this run's start mark with `facts` added; nothing when the run has no mark."""
+    path = _RUNNING.get(event)
+    if path is None:
+        return
+    try:
+        mark = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return
+    if isinstance(mark, dict):
+        _write_json(path, {**mark, **facts})
+
+
+def hook_named(event: str, session: str) -> None:
+    """The run read its payload: its start mark names the session, so a run killed later is told by its session."""
+    if session:
+        _mark_again(event, session=session)
+
+
+def hook_killed(event: str, session: str, elapsed: float, frame) -> None:
+    """The agent stopped this run at its time limit (a SIGTERM): the start mark keeps the session, the seconds it ran
+    and devkit's frames where it was (`phase`), for the timeout report stale_hooks makes on a later run."""
+    facts = {"elapsed": round(max(0.0, float(elapsed)), 1), "phase": list(stack_frames(frame))}
+    if session:
+        facts["session"] = session
+    _mark_again(event, **facts)
+
+
 def hook_ended(event: str, session: str) -> None:
     """The run ended (with or without an error): its start mark goes, and the session ledger notes that the hook
     ran, which is the evidence for a hook detour."""
@@ -3884,7 +3933,9 @@ def _alive(pid) -> bool:
 
 def stale_hooks(now: float = None) -> list:
     """The start marks older than their event's time limit (plus HOOK_GRACE): each is removed and recorded once as
-    a `hook` occurrence for that event, with no exception class (a timeout). -> the marks."""
+    a `hook` occurrence for that event, with no exception class (a timeout). A run the agent stopped with SIGTERM
+    left how long it ran and devkit's frames where it was (hook_killed): the report carries them as its duration and
+    its frames; else its frame is the event's handler. -> the marks."""
     now = time.time() if now is None else now
     d = BUGS / "hooks-running"
     found = []
@@ -3909,9 +3960,12 @@ def stale_hooks(now: float = None) -> list:
             f.unlink()
         except FileNotFoundError:
             continue  # another hook run took it first: it records it
-        frames = (f"hooks.{_handler(event)}",)
+        phase = mark.get("phase")
+        frames = tuple(_frames(phase)) if isinstance(phase, list) and phase else (f"hooks.{_handler(event)}",)
+        elapsed = mark.get("elapsed")
+        ran = elapsed if isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool) and elapsed >= 0 else ""
         record_occurrence("hook", fingerprint("hook", frames=frames), impact="minor", event=event, frames=frames,
-                          session=str(mark.get("session") or ""))
+                          session=str(mark.get("session") or ""), duration=ran)
         found.append({**mark, "event": event})
     return found
 

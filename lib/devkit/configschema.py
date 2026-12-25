@@ -368,6 +368,9 @@ ACTIVITIES = ("plan", "scope", "requirements", "research", "architecture", "ux",
 PROFILE = obj({"model": TEXT, "review_model": TEXT, "model_reasoning_effort": EFFORT,
                "plan_mode_reasoning_effort": EFFORT, "sandbox_mode": SANDBOX, "approval_policy": APPROVAL})
 PROFILES = mapping(TOKEN.check, PROFILE)
+MODEL_ID = pattern(r"[A-Za-z0-9][A-Za-z0-9._-]*", "a model id of letters, digits, dots, dashes or underscores")
+# config/codex/config.json `model_fallbacks`: {preferred model: [the models to write instead, in order]}
+MODEL_FALLBACKS = mapping(MODEL_ID.check, array(MODEL_ID))
 JOB = obj({"cmd": Rule(lambda v: isinstance(v, list) and bool(v) and all(NONEMPTY.check(x) for x in v),
                        "a nonempty list of command arguments"),
            "every": POSINT, "timeout": number(positive=True),
@@ -559,6 +562,14 @@ def _walk(value, rule, path, errors):
     if rule.items:
         return [_walk(v, rule.items, f"{path}[{i}]", errors) for i, v in enumerate(value)]
     return copy.deepcopy(value)
+
+
+def model_fallback_errors(value) -> list:
+    """The errors of config/codex/config.json's `model_fallbacks` ({model id: [model id, …]}), as validate() words
+    them; [] when it is valid."""
+    errors = []
+    _walk(value, MODEL_FALLBACKS, "model_fallbacks", errors)
+    return errors
 
 
 def validate(raw):

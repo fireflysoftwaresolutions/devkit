@@ -1879,6 +1879,16 @@ def cmd_wt(a):
 
 # --------------------------------------------------------------------------- tracking & disk
 
+def _sync_map(a) -> dict:
+    """The project map a sync builds. The scheduled one refreshes the pull requests and measures the sizes older than
+    a day (registry.SIZE_MAX_AGE): measuring every project and worktree each hour took longer than the job's time
+    limit. An offline one reads only the caches."""
+    if a.offline:
+        return registry.build(with_prs=True, refresh_prs=False, with_sizes=False, pr_max_age=10 ** 9)
+    return registry.build(with_prs=True, refresh_prs=a.scheduled, with_sizes=a.scheduled,
+                          size_max_age=registry.SIZE_MAX_AGE)
+
+
 def cmd_sync(a):
     from . import hooks
     STATE.mkdir(parents=True, exist_ok=True)
@@ -1902,9 +1912,7 @@ def cmd_sync(a):
             if not a.quiet:
                 ui.warn("another sync is running")
             return 0
-        reg = registry.build(with_prs=True, refresh_prs=a.scheduled, with_sizes=a.scheduled,
-                             refresh_sizes=a.scheduled) if not a.offline else \
-            registry.build(with_prs=True, refresh_prs=False, with_sizes=False, pr_max_age=10 ** 9)
+        reg = _sync_map(a)
         try:  # the calls a killed session left open end, with the audit its SessionEnd would have made
             from . import identity
             identity.sweep_gone()
@@ -2060,7 +2068,8 @@ def cmd_gc(a):
 
 def _gc_unattended(a):
     print(ui.section("Scanning (PR states refreshed from GitHub)"))
-    reg = registry.build(with_prs=True, refresh_prs=True, with_sizes=True)
+    # the sizes the hourly sync measured that day: measuring every project again doubled the job's time
+    reg = registry.build(with_prs=True, refresh_prs=True, with_sizes=True, size_max_age=registry.SIZE_MAX_AGE)
     pl = gc.plan(reg, with_sizes=True)
     if pl["actions"]:
         print(ui.section(f"Reclaimable: {human_kb(pl['reclaimable_kb'])}"))
