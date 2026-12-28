@@ -4896,6 +4896,51 @@ def _py_support(text, functions=True) -> list:
     return out
 
 
+def _py_classes(text) -> dict:
+    """The classes of a Python test module: {name: (the names of its bases in the module, {member: (first line, last
+    line)})}, for its methods and class attributes."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return {}
+    out = {}
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        own = {}
+        for i in node.body:
+            if isinstance(i, (ast.Assign, ast.AnnAssign)):
+                names = [t.id for t in (i.targets if isinstance(i, ast.Assign) else [i.target])
+                         if isinstance(t, ast.Name)]
+            else:
+                names = [i.name] if isinstance(i, (ast.FunctionDef, ast.AsyncFunctionDef)) else []
+            first = min([i.lineno] + [d.lineno for d in getattr(i, "decorator_list", [])])
+            own.update({x: (first, getattr(i, "end_lineno", i.lineno)) for x in names})
+        out[node.name] = ([b.id for b in node.bases if isinstance(b, ast.Name)], own)
+    return out
+
+
+def _heirs(classes, src, cls, name) -> set:
+    """The classes of a Python test module that run member `name` of class `cls`: `cls` and its subclasses there, at
+    any depth, that inherit it; one that defines its own runs the base's only when its own calls it (super(), or
+    Base.name). `classes`: _py_classes; `src`: the module's lines."""
+    out, todo = {cls}, [cls]
+    while todo:
+        base = todo.pop()
+        for sub, (bases, own) in classes.items():
+            if sub in out or base not in bases:
+                continue
+            if name in own:
+                body = "\n".join(src[own[name][0] - 1:own[name][1]])
+                if "super(" not in body and not re.search(rf"\b{re.escape(base)}\.{re.escape(name)}\b", body):
+                    continue
+            out.add(sub)
+            todo.append(sub)
+    return out
+
+
 def _body(lines, s, e) -> tuple:
     """Lines s..e of a file as they read: trailing spaces, blank lines and comment-only lines left out."""
     return tuple(x.rstrip() for x in lines[s - 1:e] if x.strip() and not x.strip().startswith(("#", "//")))
@@ -4916,7 +4961,9 @@ def _changed_units(top, base, f, functions=True):
     A test is changed when its own text differs from the same-named test's at `base` (so a test moved or with new
     tests inserted around it stays unchanged, whatever lines git's diff puts it next to), or when it reaches a test
     helper of the file that changed: a helper it calls, directly or through other helpers; a helper the test framework
-    calls (_framework_reach: setUp, run, a beforeEach, a module setup, a fixture) reaches every test it runs for. Only
+    calls (_framework_reach: setUp, run, a beforeEach, a module setup, a fixture), or one such a helper calls, reaches
+    every test it runs for. A member of a test class reaches only the tests of its class and of the subclasses that
+    inherit it (_heirs), never those of another class with a member of the same name. Only
     a helper the change adds that no test reaches changes no test ([]): one that was there may be reached in ways no
     name shows, so a change to it that no test names counts the whole file, as a change elsewhere (an import) does.
     `functions`: see _units."""
@@ -4946,12 +4993,14 @@ def _changed_units(top, base, f, functions=True):
 
 def _helper_callers(f, text, old_text, units, tests, lines, functions=True) -> tuple:
     """The tests of `f` a change to its support reaches (see _changed_units); `lines`: the changed lines outside
-    every test. -> (the tests, whether every line of `lines` is inside a helper the change adds)."""
-    src, lang = text.splitlines(), _lang(f)
+    every test. A member of a test class reaches the tests of the classes that run it (_heirs), a module-level helper
+    those of every class. -> (the tests, whether every line of `lines` is inside a helper the change adds)."""
+    src, lang, classes = text.splitlines(), _lang(f), {}
     if lang == "py":
         support = _py_support(text, functions)
         old = {(c, n): _body(old_text.splitlines(), s, e) for n, s, e, c in _py_support(old_text, functions)}
         members, had = _py_members(text), set(_py_members(old_text))
+        classes = _py_classes(text)
     elif lang == "js":
         support = [(n, s, e, "") for n, s, e in _js_support(text)]
         old = {(c, n): _body(old_text.splitlines(), s, e) for n, s, e, c in
@@ -4960,34 +5009,53 @@ def _helper_callers(f, text, old_text, units, tests, lines, functions=True) -> t
     else:
         return {n for n, _, _ in tests}, False  # no helpers read here: every test, as a change outside the tests was
     every, picked, changed = {n for n, _, _ in tests}, set(), set()
+    scopes = {}  # test class ('' for the module's own test functions) -> its tests
+    for n in every:
+        scopes.setdefault(n.rsplit(".", 1)[0] if lang == "py" and "." in n else "", set()).add(n)
+    families = {}
+
+    def family(cls, name) -> set:
+        """The test classes that run member `name` of class `cls`."""
+        if (cls, name) not in families:
+            families[cls, name] = _heirs(classes, src, cls, name)
+        return families[cls, name]
+
+    def named(names):
+        return re.compile(r"(?<![\w$])(?:" + "|".join(map(re.escape, sorted(names))) + r")(?![\w$])")
+
     covered = set()
     for name, s, e, cls in support:
         mine = {ln for ln in lines if s <= ln <= e}
         if not mine:
             continue
         covered |= mine
-        reach = _framework_reach(lang, src, name, s, e, cls)
-        if reach == "every":
-            picked |= every
-        elif reach == "class":
-            picked |= {n for n in every if n.startswith(cls + ".")}
+        if _framework_reach(lang, src, name, s, e, cls):  # a module-level one reaches every test, a member its class's
+            picked |= {n for c in family(cls, name) for n in scopes.get(c, ())} if cls else every
         elif name and old.get((cls, name)) != _body(src, s, e):
             # a helper the change adds is changed too: a test that calls it and did not change called another of
             # that name before (one a base class gives, or one imported)
-            changed.add(name)
+            changed.add((cls, name))
     for n, s, e in units:  # a change inside a test class outside its tests and named members: all its tests
         if n.endswith(".*") and {ln for ln in lines - covered if s <= ln <= e}:
             picked |= {t for t in every if t.startswith(n[:-1])}
-    reach, todo = set(changed), list(changed)
-    while todo:  # helpers that call a changed helper are changed too
-        rx = re.compile(r"(?<![\w$])" + re.escape(todo.pop()) + r"(?![\w$])")
-        for name, s, e, _ in support:
-            if name and name not in reach and rx.search("\n".join(src[s - 1:e])):
-                reach.add(name)
-                todo.append(name)
-    if reach:
-        rx = re.compile(r"(?<![\w$])(?:" + "|".join(map(re.escape, sorted(reach))) + r")(?![\w$])")
-        picked |= {n for n, s, e in tests if rx.search("\n".join(src[s - 1:e]))}
+    bodies = ["\n".join(src[s - 1:e]) for _, s, e, _ in support]
+    for scope, mine in scopes.items():  # by test class: the changed helpers its tests run, by name
+        reach = {name for cls, name in changed if not cls or scope in family(cls, name)}
+        if not reach:
+            continue
+        seen = [i for i, (name, _, _, cls) in enumerate(support) if name and (not cls or scope in family(cls, name))]
+        new = set(reach)
+        while new:  # helpers that call a changed helper are changed too; setUp and its kind run for every test here
+            rx, new = named(new), set()
+            for i in seen:
+                name, s, e, cls = support[i]
+                if name not in reach and rx.search(bodies[i]):
+                    new.add(name)
+                    if cls and _framework_reach(lang, src, name, s, e, cls):
+                        picked |= mine
+            reach |= new
+        rx = named(reach)
+        picked |= {n for n, s, e in tests if n in mine and rx.search("\n".join(src[s - 1:e]))}
     # the helpers the change adds, members of a class without tests too
     added = [(s, e) for name, s, e, cls in support if name and (cls, name) not in old] + \
         [span for k, span in members.items() if k not in had]
