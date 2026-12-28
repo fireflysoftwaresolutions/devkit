@@ -1464,17 +1464,29 @@ def _named_in(repo, name, among) -> set:
 
 
 def _uncommented(text, lang) -> str:
-    """Source without its comments; Python that does not tokenize keeps them."""
+    """Source without its comments, and Python without its docstrings and any other string that stands alone as a
+    statement: both are prose for a reader, and no code reads what they name. Python that does not parse keeps them,
+    and so does Python with a carriage return that ends no line, where the parser and the tokenizer count other
+    lines."""
     if lang != "py":
         return _js_code(text)  # the comments of JavaScript, Java, Kotlin, Go and PHP read alike
+    if _UNSEEN_BREAK.search(text):
+        return text
     try:
         gone = [(t.start, t.end) for t in tokenize.generate_tokens(io.StringIO(text).readline)
                 if t.type == tokenize.COMMENT]
+        tree = ast.parse(text)
     except (tokenize.TokenError, SyntaxError, ValueError):
         return text
     lines = io.StringIO(text).readlines()  # the lines the tokenizer counted
-    for (row, a), (_, b) in gone:
-        lines[row - 1] = lines[row - 1][:a] + lines[row - 1][b:]
+
+    def column(row, offset):  # the parser counts a column in bytes of UTF-8, the tokenizer in characters
+        return len(lines[row - 1].encode("utf-8")[:offset].decode("utf-8", "ignore"))
+    gone += [((n.lineno, column(n.lineno, n.col_offset)), (n.end_lineno, column(n.end_lineno, n.end_col_offset)))
+             for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) and
+             isinstance(n.value.value, str)]
+    for (row, a), (end, b) in sorted(gone, reverse=True):  # from the end: a removal moves no span before it
+        lines[row - 1:end] = [lines[row - 1][:a] + "\n" * (end - row) + lines[end - 1][b:]]
     return "".join(lines)
 
 
@@ -5269,6 +5281,10 @@ _HELPERS_KEPT = "cannot be proven: its module keeps a change outside its helpers
 # a test of a JavaScript or TypeScript module that changed outside its tests, which devkit does not rebuild
 # (_rebuild_helpers), that passes without the change
 _JS_KEPT = "cannot be proven: its module keeps its change: " + _JS_NOT_REBUILT
+# a test named for a test helper the change adds that it imports (test_hosts.py for hosts.py), which passes without
+# the change: the helper stays in the copy for the tests that use it (_prove), so the test ran it as it is now: + the
+# helpers
+_ADDED_HELPER_KEPT = "cannot be proven: it tests a test helper the change adds, which the run without the change keeps: "
 # a test whose run without the change undid test support it reaches (its module rebuilt, a rebuilt module or a test
 # helper file it imports) that fails there on anything but an assertion, and passes once more with that support as it
 # is now (_prove): + what it raised
@@ -5280,7 +5296,8 @@ _NOT_PROVEN = ("skipped", "expected failure", _IMPORTS_ADDED, _IMPORT_STOPPED, _
 
 
 def _not_proven(verdict: str) -> bool:
-    return verdict in _NOT_PROVEN or verdict.startswith((_CHECKOUT_IMPORT, _HELPERS_KEPT, _NOT_ASSERTION))
+    return verdict in _NOT_PROVEN or verdict.startswith((_CHECKOUT_IMPORT, _HELPERS_KEPT, _NOT_ASSERTION,
+                                                         _ADDED_HELPER_KEPT))
 
 
 # The run without the change records which files each Python process ran: this sitecustomize, first on the copy's
@@ -6118,6 +6135,9 @@ def _proof_rows(found, ran, change, runs, dest, isolated) -> list:
                    # production change was undone
                    (_JS_KEPT if lang == "js" else _HELPERS_KEPT + change.kept[rec["file"]])
                    if rec["file"] in change.kept and st == "passed" else
+                   # its subject, a test helper the change adds, stayed: it ran as it is now
+                   _ADDED_HELPER_KEPT + ", ".join(change.own_kept[rec["file"]])
+                   if rec["file"] in change.own_kept and st == "passed" else
                    # the run without the change ran the checkout's changed code: its result says nothing
                    _CHECKOUT_IMPORT + ", ".join(stayed) if stayed else
                    _NO_IMPORT_RECORD if py and py_undo and (not mine["recorded"] or mine["unrecorded"]) else
@@ -6211,6 +6231,12 @@ def _prove(a, top, runners) -> int:
     # the tests that import a file the change adds cannot reach an assertion without it
     added = [f for f in undo if not at_base[f]]
     needs_added = _dependents(repo, added) if added else set()
+    # an added helper that stays is the code its own tests check (test_hosts.py, which imports hosts.py): without the
+    # change they run it as it is now, so a pass there says nothing about the change. Test file -> those helpers.
+    own_kept = {}
+    for h in (h for h in helpers if h not in undo):
+        for t in sorted(_convention(repo, h) & _dependents(repo, [h]) & set(tests)):
+            own_kept.setdefault(t, []).append(h)
     # the test support the run without the change undoes: the rebuilt modules and the helper files restored. A test
     # that reaches it (its own module, or one it imports, as the import graph or the run's record shows) proves the
     # change by an assertion failure; any other failure there runs once more with the support as it is now, where only
@@ -6264,7 +6290,7 @@ def _prove(a, top, runners) -> int:
     env = {"PYTHONDONTWRITEBYTECODE": "1"}
     found, problem, gitless, built_stuck, ran = {}, None, "", [], None  # ran: _run_without
     change = SimpleNamespace(undo=undo, added=added, needs_added=needs_added, support=support, reaches=reaches,
-                             inner=inner, kept=kept)
+                             inner=inner, kept=kept, own_kept=own_kept)
     # Ordinary proof execution is unchanged, but its import environment is not attested for lesson suppression.
     listed = _copy_files(top)  # one list: what the copy holds is what the evidence names, on both sides
     proof_hashes = _proof_snapshot(top, listed) if isolated else {}
@@ -6417,6 +6443,9 @@ def _print_proof(rows, rc, label, since, *, prod, helpers, inner, only, gitless,
                 (_JS_KEPT, ui.WARN, "cannot be proven: their JavaScript or TypeScript module changed outside its "
                                     "tests, and devkit rebuilds only Python test modules, so the run without the "
                                     "change ran it as it is now, and they pass:"),
+                (_ADDED_HELPER_KEPT, ui.WARN, "cannot be proven: they test a test helper the change adds (named "
+                                              "below), which stays for the tests that use it, so the run without the "
+                                              "change ran it as it is now, and they pass:"),
                 (_NOT_ASSERTION, ui.WARN, "cannot be proven: without the change their test support (their module "
                                           "rebuilt, a rebuilt module or a test helper file they import) came back as "
                                           "at the base, and they fail on an error, not on an assertion, and pass "
@@ -6435,19 +6464,20 @@ def _print_proof(rows, rc, label, since, *, prod, helpers, inner, only, gitless,
                          f"where the change stays ({how}):"),) + sections
     for verdict, mark, title in sections:
         mine = [x for x in rows if x["verdict"] == verdict or
-                verdict in (_HELPERS_KEPT, _NOT_ASSERTION) and x["verdict"].startswith(verdict)]
+                verdict in (_HELPERS_KEPT, _NOT_ASSERTION, _ADDED_HELPER_KEPT) and x["verdict"].startswith(verdict)]
         if not mine:
             continue
         print(f"{mark} {title}")
         for x in mine:
             extra = f"  passed {x['with_change'].replace('/', ' of ')} runs" if verdict == "flaky" else \
-                f"  · {x['verdict'][len(verdict):]}" if verdict == _HELPERS_KEPT else \
+                f"  · {x['verdict'][len(verdict):]}" if verdict in (_HELPERS_KEPT, _ADDED_HELPER_KEPT) else \
                 f"  · {x['message'][:120]}" if x["message"] and verdict != "does not test the change" else ""
             print(f"    {x['file']}{'' if x['id'] == x['file'] else '  ' + x['id']}{extra}")
         if verdict == "proves the change" and any(x.get("imports_checked") for x in mine):
             print(ui.dim("    for JavaScript, prove checks only that no node_modules link resolves a workspace package "
                          "into the checkout: nothing records which files the run without the change imported"))
-    if not since and any(x["verdict"] in (_IMPORTS_ADDED, _IMPORT_STOPPED) for x in rows):
+    if not since and any(x["verdict"] in (_IMPORTS_ADDED, _IMPORT_STOPPED) or
+                         x["verdict"].startswith(_ADDED_HELPER_KEPT) for x in rows):
         print(f"  {ui.ARROW} the run without the change is {label}, which lacks everything this branch added. For a later "
               f"change on the branch, name the commit before it: dev test prove --since <ref> (HEAD: the uncommitted "
               f"changes), and with --only <file>… undo only the files you name")

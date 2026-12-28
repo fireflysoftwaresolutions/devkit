@@ -1656,5 +1656,40 @@ class LinkedWorkspaceTests(unittest.TestCase):
             self.assertIn("for JavaScript, prove checks only", out)
 
 
+HOSTS = "class Host:\n    def __init__(self):\n        self.events = ['start']\n\n    def close(self):\n" \
+        "        self.events.append('end')\n        return self.events\n"
+HOSTS_TEST = """
+    import sys
+    import unittest
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import hosts  # noqa: E402
+
+
+    class HostTests(unittest.TestCase):
+        def test_close_ends_the_session(self):
+            self.assertEqual(hosts.Host().close(), ['start', 'end'])
+    """
+
+
+class AddedHelperOwnTestTests(unittest.TestCase):
+    # a test helper the change adds stays in the copy, so the tests that use it run against the old production code.
+    # Its own test (test_hosts.py for hosts.py) runs it there as it is now: a pass says nothing about the change, so
+    # it cannot be proven, and the verdict names the helper
+    def test_a_test_of_a_helper_the_change_adds_cannot_be_proven_by_a_pass(self):
+        with Env() as e:
+            r = e.repo(PROVE_BASE)
+            edit(r, {"calc.py": MUL, "tests/hosts.py": HOSTS, "tests/test_hosts.py": HOSTS_TEST,
+                     "tests/test_calc.py": with_tests(TEST_MUL)})
+            rc, out, err = dev(r, "prove", "--json", "--runs", "1")
+        self.assertEqual({"test_hosts.HostTests.test_close_ends_the_session":
+                          "cannot be proven: it tests a test helper the change adds, which the run without the change "
+                          "keeps: tests/hosts.py",
+                          "test_calc.CalcTests.test_mul": "proves the change"},
+                         {t["id"]: t["verdict"] for t in json.loads(out)["tests"]}, out + err)
+        self.assertEqual(0, rc, out + err)
+
+
 if __name__ == "__main__":
     unittest.main()
