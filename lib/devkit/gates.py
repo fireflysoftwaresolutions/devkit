@@ -823,6 +823,54 @@ def _own_receipts(proof, receipt) -> list:
             for r in own]
 
 
+def _recorded_proofs(roster=None) -> list:
+    """The proofs of the crew's procedures whose `dev` command records its own result when its call carries the call
+    token (proofrun.COMMANDS), longest first so `dev test prove` is named before `dev test`. `dev progress step` is
+    not one: its lane's record proves it (_step_recorded)."""
+    from . import crew, proofrun
+    found = {" ".join(str(x.get("proof") or "").split()) for m in crew.members(roster)
+             for x in m.get("procedure") or [] if isinstance(x, dict)}
+    return sorted((p for p in found if p.split()[1:2] and p.split()[1] in proofrun.COMMANDS),
+                  key=lambda p: (-len(p), p))
+
+
+def wrapped_proof(command: str, cwd: str = "", roster=None) -> tuple:
+    """(the proof, how it runs) for a crew procedure's proof that shell `command` runs where its exit code is not the
+    proof's own: piped into a filter, behind a redirect, inside a compound command or inside a wrapper's own command
+    (`bash -c '…'`, a time limit that is not `timeout`). The gates count such a call only by the record its `dev`
+    command leaves of itself (_own_receipts), which it writes only when the call carries its call token (proofrun).
+    ('', '') when the command runs no such proof, or runs it alone, as the gates read a call (_receipt_words), and
+    for words another program only carries (`echo dev test | cat`)."""
+    from . import shellparse
+    command = _unstamped(command)
+    if not isinstance(command, str) or "dev" not in command:
+        return "", ""
+    try:
+        programs = [[str(w) for w in argv] for argv, _ in shellparse.shell_calls(command, None) or []]
+    except Exception:  # noqa: BLE001 - a command that cannot be read is judged as the gates judge it, without advice
+        return "", ""
+    for at, words in enumerate(programs):  # `timeout 600 dev …`, `python3 -I bin/dev …`: the dev command they run
+        words = _timeout_command(words) or words
+        while words and (_PYTHON.fullmatch(os.path.basename(words[0])) or words[0].startswith("-")):
+            words = words[1:]
+        programs[at] = words
+    named = [p for p in _recorded_proofs(roster)
+             if any(words and os.path.basename(words[0]) == "dev" and words[1:len(p.split())] == p.split()[1:]
+                    and not any(w in ("--help", "-h", "--version") for w in words)  # help is never a proof
+                    for words in programs)]
+    if not named:
+        return "", ""
+    receipt = {"command": command, "cwd": cwd, "ok": True, "output": ""}
+    _receipt_words(receipt, cwd, "claude")
+    if receipt.get("piped"):
+        return named[0], f"piped into `{receipt['piped']}`"
+    if (receipt.get("unproven") or ("", ""))[1] == "alone":
+        return named[0], "inside a pipe, a redirect or a compound command"
+    if not any(_names(p, command) for p in named):
+        return named[0], "inside another program's command"
+    return "", ""
+
+
 # The stamps devkit's own hooks write in front of a crew member's or the tech lead's command: the lane and session
 # variables, inline (`DEVKIT_SESSION=codex:<thread> DEVKIT_FROM_AGENT=<agent id> dev …`) or exported (`export
 # DEVKIT_SESSION=…; …`). A Codex CommandExecution item records the command as it ran, with them; a Claude Code
@@ -1174,6 +1222,61 @@ def brief_waiver(path) -> str:
     return _waiver_in(_brief(path))
 
 
+# A long brief goes to its member through a file the launch prompt names ("Read the whole brief at <path>"): an absolute
+# or home-relative path, up to the quote, bracket or space that ends it, without the sentence's closing punctuation.
+_NAMED_PATH = re.compile(r"(?<![\w/~.-])(~?/[^\s\"'`<>()\[\]{}|;&*?]+)")
+BRIEF_FILES, BRIEF_BYTES = 5, 512 * 1024  # the files of one prompt read, and the bytes of each
+
+
+def brief_file_waiver(agent: str, data: dict) -> str:
+    """At the tech lead's launch of a member (PreToolUse of the main session's Agent or spawn_agent call): why a brief
+    file the launch prompt names waives `dev ci --run` (_waiver_in), or ''. Only a regular file inside the session's
+    scratchpad counts (progress.session_scratchpad, from the event's own transcript), where the tech lead writes the
+    briefs and each lane its scratch folder: a path outside it, or a link that leads out of it, is never followed. It
+    is read now, before the member runs, and the launch record keeps the reason (progress._note_agent_launch), so a
+    line written into the file later is never the tech lead's. '' for a member's launch of a helper."""
+    if data.get("agent_id"):
+        return ""
+    inp = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    prompt = str(inp.get("prompt") or inp.get("message") or "")
+    named = list(dict.fromkeys(m.group(1).rstrip(".,:;!") for m in _NAMED_PATH.finditer(prompt)))[:BRIEF_FILES]
+    if not named:
+        return ""
+    from . import progress
+    sid = str(data.get("session_id") or "")
+    transcript = str(data.get("transcript_path") or "") if agent == "claude" else None
+    pad = progress.session_scratchpad(agent, sid, transcript=transcript or None)
+    if not pad or not os.path.isdir(pad):
+        return ""
+    pad = os.path.realpath(pad)
+    for path in named:
+        real = os.path.realpath(os.path.expanduser(path))
+        if real == pad or not core.is_under(real, pad) or not os.path.isfile(real):
+            continue
+        try:
+            with open(real, "rb") as fh:
+                why = _waiver_in(fh.read(BRIEF_BYTES).decode("utf-8", "replace"))
+        except OSError:
+            continue
+        if why:
+            return why
+    return ""
+
+
+def launch_waiver(agent: str, session: str, lane: str) -> str:
+    """The waiver the tech lead's launch of lane `lane` recorded from its brief file (brief_file_waiver), from the
+    session record's launch that bound to the lane and that the main session made; '' for none."""
+    if not session or not lane:
+        return ""
+    from . import progress
+    sess = core.read_json(progress.session_path(agent or "claude", session), {})
+    launches = sess.get("launches") if isinstance(sess, dict) else None
+    for rec in (launches or {}).values() if isinstance(launches, dict) else ():
+        if isinstance(rec, dict) and rec.get("agent_id") == lane and rec.get("parent") == "main":
+            return rec["waiver"] if isinstance(rec.get("waiver"), str) else ""
+    return ""
+
+
 def sent_waiver(agent, session, lane) -> str:
     """Why a message the tech lead sent this lane waives `dev ci --run` (_waiver_in), or '': a brief cannot change
     after the launch, so the tech lead's `dev crew answer` or `dev crew ask --to` carries the line. Only a message the
@@ -1221,10 +1324,11 @@ def _ci_markers(top) -> list:
         return []
 
 
-def _ci_instead(transcript_path, top, by_lead: bool, sent: str = "") -> str:
+def _ci_instead(transcript_path, top, by_lead: bool, sent: str = "", launched: str = "") -> str:
     """How the tech lead met `dev ci --run` for the member, as the audit record says it, or '' (the gate refuses as
     before): (1) the tech lead's brief waives it (`brief_waiver`; `by_lead`: the main session launched the member), or
-    a message of theirs to the member does (`sent`: sent_waiver);
+    the brief file their launch prompt named did (`launched`: launch_waiver, recorded at the launch), or a message of
+    theirs to the member does (`sent`: sent_waiver);
     (2) a passed `dev ci --run` (or `--resume`) holds the checkout's tree as it is now (gitx.work_tree, computed only
     when such a marker exists). A marker does not say who ran it, but devkit writes a `run` marker only after every
     step passed, so a run on the same tree is the same evidence; a `marked` one only attests a run and never counts."""
@@ -1233,6 +1337,8 @@ def _ci_instead(transcript_path, top, by_lead: bool, sent: str = "") -> str:
     why = brief_waiver(transcript_path) if by_lead else ""
     if why:
         return f"a waiver in the tech lead's brief: {why}"
+    if launched and by_lead:
+        return f"a waiver in the tech lead's brief file, as its launch recorded it: {launched}"
     if sent:
         return f"a waiver in the tech lead's message: {sent}"
     runs = [m for m in _ci_markers(top) if m.get("how") in ("run", "resumed")]
@@ -1518,7 +1624,8 @@ def crew_gates(member, transcript_path, cwd, roster=None, agent: str = "", sessi
             if proof and _proof_owed(x, proof_kinds, inv, top) and not _proof_met(proof, receipts, cwd, agent, successful,
                                                                                   why, repo, tests):
                 ci = " ".join(str(proof).split()) == CI_PROOF
-                how = _ci_instead(transcript_path, top, by_lead, sent_waiver(agent, session, lane)) if ci else \
+                how = _ci_instead(transcript_path, top, by_lead, sent_waiver(agent, session, lane),
+                                  _or_none(lambda: launch_waiver(agent, session, lane)) or "") if ci else \
                     _step_recorded(proof, receipts, cwd, agent, repo, recorded)
                 if how:
                     if accepted is not None:

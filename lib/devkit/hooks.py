@@ -3341,6 +3341,31 @@ def _stub_commit_advice(data: dict) -> list:
     return out
 
 
+def _piped_proof_advice(agent: str, data: dict, token: str) -> list:
+    """A crew member's shell call that runs a proof of its procedure where the proof's exit code is not its own
+    (gates.wrapped_proof: a pipe, a redirect, a compound command, a wrapper) and that goes out without its call token:
+    where the agent checks the developer's permission rules, a Codex that asks, or a shell without `readonly`,
+    _with_token stamps only one bare devkit call. Its `dev` command then records nothing of its own result
+    (proofrun), and the crew gates would read the shell's exit code and send the report back, so the member hears it
+    before the call runs, with the way to run it. A call that carries its token gets none: its proof's own record
+    counts (gates._own_receipts)."""
+    if not data.get("agent_id") or data.get("tool_name") not in SHELL_TOOLS:
+        return []
+    if token and _with_token(agent, data, None, token) is not None:
+        return []
+    from . import gates
+    out = []
+    for cmd in _shell_texts(data.get("tool_input")):
+        proof, how = gates.wrapped_proof(cmd, _shell_cwd(data))
+        if proof:
+            out.append(f"`{proof}` runs {how} here, and this call carries no call token (devkit adds one to such a "
+                       f"call only where your agent never asks for permission), so `{proof}` cannot record its own "
+                       f"result: the crew gates would read the shell's exit code and send your report back. Run "
+                       f"`{proof}` as a command of its own, with nothing after it (a `cd <folder> &&` before it is "
+                       f"fine), and read long output from the log it names.")
+    return out
+
+
 def _edit_paths(agent: str, data: dict) -> list:
     """The files an edit call writes, each once: a file tool's file_path or notebook_path, or the files a patch adds,
     updates or deletes (Codex's apply_patch, read as Codex reads it)."""
@@ -3847,6 +3872,7 @@ def _pre_tool(agent: str, data: dict):
     rule = _lesson_rule_hit(agent, data)  # before any other lesson this call shows is recorded
     skip = (rule.get("lesson"),) if rule else ()  # the rule said its lesson: not again as a pitfall
     advice = _advice(agent, "crew-limits", lambda: _crew_limits_advice(agent, data)) + \
+        _advice(agent, "piped-proof", lambda: _piped_proof_advice(agent, data, token)) + \
         _advice(agent, "stub-commit", lambda: _stub_commit_advice(data)) + \
         _advice(agent, "closed-topic", lambda: _closed_topic_advice(agent, data)) + \
         _advice(agent, "crew-scope", lambda: _scope_advice(agent, data))

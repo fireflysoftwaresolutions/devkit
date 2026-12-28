@@ -7454,15 +7454,24 @@ def note_agent_launch(agent: str, data: dict, now: float | None = None):
     """PreToolUse of a subagent launch; see _note_agent_launch. Serialized per session (state.hold): parallel
     launches and starts run in separate hook processes that update the same session record. A launch that finds the
     lock busy waits in a pending file for the session's next hook (_defer, apply_stops) instead of being dropped:
-    without its record, the member it starts would bind to nothing and take no step."""
+    without its record, the member it starts would bind to nothing and take no step. The tech lead's launch reads the
+    waiver of the brief file its prompt names before the lock (gates.brief_file_waiver), so a deferred launch keeps
+    what the file said at the launch."""
     sid, now = data.get("session_id") or "-", now or time.time()
+    waiver = ""
+    if not data.get("agent_id"):
+        try:
+            from . import gates
+            waiver = gates.brief_file_waiver(agent, data)
+        except Exception:  # noqa: BLE001 - a brief that cannot be read waives nothing; the launch is still recorded
+            waiver = ""
     try:
         with state.hold(session_path(agent, sid)):
-            return _note_agent_launch(agent, data, now)
+            return _note_agent_launch(agent, data, now, waiver)
     except state.StateHeld:
         tid = str(data.get("tool_use_id") or "")
         _defer("launches", agent, sid, tid if AGENT_ID.fullmatch(tid) else f"untracked-{int(now * 1000)}",
-               {**data, "launched_at": now}, "launch")
+               {**data, "launched_at": now, "brief_waiver": waiver}, "launch")
 
 
 LAUNCH_TTL = 15 * 60  # a launch whose agent has not started by then no longer holds a crew slot
@@ -7492,12 +7501,13 @@ def _native_launch_label(agent: str, inp: dict) -> str:
     return codexlaunch.label_of({"task": inp["task_name"], "type": inp.get("agent_type") or "default"})
 
 
-def _note_agent_launch(agent: str, data: dict, now: float | None = None):
+def _note_agent_launch(agent: str, data: dict, now: float | None = None, waiver: str = ""):
     """PreToolUse of a subagent launch (Claude's Agent/Task, Codex's spawn_agent): a
     launch record keyed by the call's tool_use_id, with its description, type, caller (the launching subagent's
     agent_id, or main) and depth (1 for Morpheus's launches, 2 for a helper a member launches). The agent it starts binds to exactly this record (see bind); nothing takes it by order. A
-    launch without a tool_use_id (Codex today) holds a crew slot for LAUNCH_TTL and never binds. Runs under
-    note_agent_launch's hold."""
+    launch without a tool_use_id (Codex today) holds a crew slot for LAUNCH_TTL and never binds. `waiver`: why the
+    brief file the tech lead's prompt names waives `dev ci --run` (gates.brief_file_waiver, read before the lock),
+    which the record keeps for gates.launch_waiver. Runs under note_agent_launch's hold."""
     sid = data.get("session_id") or "-"
     f = session_path(agent, sid)
     s = state.load(f)
@@ -7513,6 +7523,8 @@ def _note_agent_launch(agent: str, data: dict, now: float | None = None):
     entry = {"tool_use_id": tid or None, "label": str(label)[:80],
              "type": inp.get("subagent_type") or inp.get("agent_type") or "", "parent": parent,
              "depth": launch_depth(s, None, parent), "ts": round(now, 1), "state": "pending", "agent_id": None}
+    if parent == "main" and isinstance(waiver, str) and waiver:
+        entry["waiver"] = waiver[:300]  # gates.launch_waiver: its brief file waives `dev ci --run`
     if agent == "codex":
         entry["run_started"] = (load_run(agent, sid) or {}).get("started")
     if tid:
@@ -8781,7 +8793,7 @@ def _apply_launches(agent: str, sid: str) -> int:
     for data, p in _pending_files("launches", agent, sid, "launched_at"):
         if isinstance(data, dict):
             try:
-                _note_agent_launch(agent, data, data.get("launched_at"))
+                _note_agent_launch(agent, data, data.get("launched_at"), str(data.get("brief_waiver") or ""))
             except state.StateBusy:
                 return n  # a session record that does not parse: kept for the next hook
             except Exception as e:
@@ -9612,7 +9624,9 @@ def _worked_on_since(run: dict, st: dict, since: float, sid: str) -> str:
     for nobody. Work counts only when it is the step's:
     - a `dev progress step` or note of such a lane that names the step; or one that names no step, or a step the lane
       does not hold, while the lane held no other open step when it gave it (its work may be this one's: _held_then).
-      Updates carry whole seconds, so one within a second of `since` is the update that ended it;
+      Updates carry whole seconds, so one within a second of `since` is the update that ended it. A `dev progress
+      step` recorded while the step it names was already done (`after_close`, _member_close) restates that close and
+      is no work;
     - a file such a lane wrote with an edit tool (the session's edit record, edits_since; none without `sid`) or with a
       shell call that write detection recorded (`scope_writes`, a review-only or read-only lane's), or the tech lead
       wrote with an edit tool, that is the step's: a file of its scope in a checkout of the project (_edit_in_scope),
@@ -9687,7 +9701,7 @@ def _worked_on_since(run: dict, st: dict, since: float, sid: str) -> str:
         lane = agents.get(k) or {}
         for u in lane.get("updates") or []:
             ts = (u.get("ts") or 0) if isinstance(u, dict) else 0
-            if ts <= since + 1:
+            if ts <= since + 1 or u.get("after_close"):
                 continue
             if u.get("step") == st.get("name") or (not own_close(a, ts) and not busy(a, ts) and
                                                     u.get("step") not in {x["name"] for x in others(a)}):
@@ -9790,10 +9804,14 @@ def _member_close(run: dict, st: dict, lane: dict, aid: str, u: dict, now: float
     (approvals.is_review) stays running: its Check is the member's approval of the work it follows, which counts only
     once the member's report passes the crew gates, so it ends at the lane's end (_end_lane_steps, which SubagentStop
     reaches after the gates judged the report; this update's step name binds it there). A step the lane
-    does not hold, or one already done, keeps the evidence in the lane only. -> {step, state, closed, why}, which the
+    does not hold, or one already done, keeps the evidence in the lane only; a record of a step already done restates
+    its close (the commit's id added, a corrected Check), so it is marked `after_close` and is never work on the step
+    (_worked_on_since): the member's later report leaves the step closed. -> {step, state, closed, why}, which the
     command's line reports."""
     from . import approvals
     name, state_ = st["name"], st.get("state")
+    if state_ in DONE:
+        u["after_close"] = True
     if st.get("owner") != aid:
         holder = "the tech lead's" if (st.get("owner") or "main") == "main" else f"{_name_of(run, st['owner'])}'s"
         return {"step": name, "state": state_, "closed": False,

@@ -597,9 +597,10 @@ def wanted(prompt=None, transcript=None, cfg=None) -> tuple:
     latest message, its prose or, when it is too short for that, its words and marks ("¿cómo vamos?");
     ("es", "earlier") when the latest names another language than the conversation's but is a short answer
     (_sentence) or only the name of an option the agent offered (_offered), when it is short and names no language
-    ("ok", "como vamos?", which is Spanish and Portuguese alike), or when it is a close call between two languages:
-    the language of most of the recent messages that tell one, among those the short message has words of or the two
-    of the close call (_recent); (None, "") when nothing
+    ("ok", "go on", "como vamos?", which is Spanish and Portuguese alike), or when it is a close call between two
+    languages: the language of most of the recent messages that tell one (_recent), among the two of the close call,
+    or for a short question the languages it has words of, while a short answer or continuation follows them
+    whatever its words; (None, "") when nothing
     tells, and when the latest brings text to work on that the developer's own words cannot place: an older message
     never decides for that."""
     value = setting(cfg)
@@ -620,7 +621,10 @@ def wanted(prompt=None, transcript=None, cfg=None) -> tuple:
     lang, heard = _short_reading(latest)
     if lang:
         return _switch(lang, latest, earlier, transcript)
-    lang = _recent(earlier, heard)
+    # a short question may change the language, so it asks only for one it has words of ("como vamos?"); a short
+    # answer or continuation ("go on", "continúa") follows the earlier messages whatever its few words are, as
+    # _switch does for one whose words name a language
+    lang = _recent(earlier, heard if _sentence(latest) else frozenset())
     return (lang, "earlier") if lang else (None, "")
 
 

@@ -311,10 +311,10 @@ class ReplyLanguageTests(unittest.TestCase):
                               call="call_7500eabeb8e84a0daff1d6bc6ee9e8d1")
         self.assertEqual(language.wanted(prompt, str(self.transcript), AUTO), ("es", "earlier"))
 
-    def test_a_short_message_never_asks_for_a_language_it_has_no_words_of(self):
+    # a short continuation ("continúa") follows the earlier messages instead (tests/test_language_continuations.py)
+    def test_a_short_question_never_asks_for_a_language_it_has_no_words_of(self):
         claude_transcript(self.transcript, [PROMPTS["en"][0], PROMPTS["en"][1]])
         self.assertEqual(language.wanted("como vamos?", str(self.transcript), AUTO), (None, ""))
-        self.assertEqual(language.wanted("continúa", str(self.transcript), AUTO), (None, ""))
 
     def test_nothing_clear_gives_no_language(self):
         claude_transcript(self.transcript, ["ok", "sí"])
