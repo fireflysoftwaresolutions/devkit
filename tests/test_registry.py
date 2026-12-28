@@ -272,6 +272,17 @@ class GeneratedFilesTests(unittest.TestCase):
         self.assertTrue(ignore.startswith(".DS_Store\n*.tmp\n"), ignore)  # the repository's own rules stay first
         self.assertFalse(registry.ensure_handoff_ignore(self.handoff))  # the managed block stays one block
 
+    def test_the_changed_files_a_sync_reports_are_the_handoff_repositorys_only(self):
+        # the cached map lives in devkit's state folder: a new map rewrites it, but `dev sync` counts and records only
+        # the handoff repository's files
+        registry.write_outputs(self.reg())
+        later = self.reg(at=1794900000.0 + 86400)
+        later["projects"][0]["stack"] = ["go"]
+        changed = registry.write_outputs(later)
+        self.assertEqual(json.loads(self.cache.read_text())["projects"][0]["stack"], ["go"])
+        self.assertIn("PROJECTS.md", changed)
+        self.assertEqual([c for c in changed if c.startswith(("~", "/")) or "registry" in c], [])
+
     def test_a_handoff_made_before_its_template_ignored_temporary_files_ignores_them_after_a_sync(self):
         # in this Mac's own exclude file: a shared .gitignore rule would be rewritten by Macs on an older devkit
         (self.handoff / ".gitignore").write_text(".DS_Store\n")

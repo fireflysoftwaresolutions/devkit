@@ -2068,10 +2068,11 @@ def _write_outputs(reg: dict) -> list:
         # the cache, in devkit's state folder, keeps every change (its readers want this Mac's latest map); the shared
         # view only a real one
 
-        def cache_it() -> bool:
+        try:  # not a file of the handoff repository: never one of the files the sync reports as changed
             cache.parent.mkdir(parents=True, exist_ok=True)
-            return write_if_changed(cache, json.dumps(reg, indent=1, sort_keys=False) + "\n")
-        write(tilde(cache), cache_it)
+            write_if_changed(cache, json.dumps(reg, indent=1, sort_keys=False) + "\n")
+        except OSError as e:
+            unwritten.append((tilde(cache), e))
         write("PROJECTS.md", lambda: write_generated(HANDOFF / "PROJECTS.md", render_map(reg) + "\n"))
     if unwritten:
         _say_unwritten(unwritten)
