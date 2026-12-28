@@ -127,6 +127,8 @@ What it does not protect:
   again when the installer ends (a failed step, `Ctrl-C`, or the end). The setup, `brew bundle`, npm's install
   scripts, and the agents' installers that run after it never inherit it. A sign-in you made before is left alone.
   The installer's only `sudo` is `/usr/bin/sudo`, by its absolute path, never one that comes first on your `PATH`.
+  devkit's own tests replace it with a stand-in through `DEVKIT_TEST_SUDO`, which counts only as an absolute path;
+  whoever can set that variable for the installer controls its `PATH` too, so it grants nothing new.
 - **A release pinned again without network.** `dev install` pins a release only when GitHub (`origin`) has its tag
   on the same commit, and it always asks `origin` when `origin` answers. When `origin` cannot be reached, it pins the
   release again only from an intact pinned copy of the same commit and tree that `origin` confirmed as that release
