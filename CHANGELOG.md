@@ -38,10 +38,10 @@ All notable changes to devkit. Versions follow CalVer `YY.MM.PATCH` (PATCH resta
   that you stop is named in the message, with the command that goes on, on a line of its own.
 - `dev install` ends with its outcome first (`✓ devkit 26.12.2 is installed.`,
   `! … is installed, but 2 parts need you.`, or `✗ … did not finish installing.`), then each part that needs you,
-  with the command that repeats only that part, such as `dev install --only claude`. Failures that share a reason
-  are one line, and a step that linked no skills, or only some of them, no longer shows a check mark. The setup
-  summary wraps a failure's reason, puts commands on lines of their own, and leaves out a Claude Desktop part that
-  was skipped.
+  with the command that repeats only that part, such as `dev install --only claude`. With `--only`, the outcome
+  reads `✓ The parts you named are installed.` or `! 2 parts need you.` Failures that share a reason are one line,
+  and a step that linked no skills, or only some of them, no longer shows a check mark. The setup summary wraps a
+  failure's reason, puts commands on lines of their own, and leaves out a Claude Desktop part that was skipped.
 - The wordmark is four rows high and fits an 80-column window. Banners no longer carry the copyright, which
   `dev version` and the foot of `dev help` still show. In a terminal, `dev install` and `dev doctor` open with a
   one-line header instead of the banner, and so does the setup's welcome when it would not fit the window or the
@@ -118,7 +118,7 @@ All notable changes to devkit. Versions follow CalVer `YY.MM.PATCH` (PATCH resta
   nightly cleanup, the hourly sync's cleanup, `dev wt rm`, `dev branch prune`, `dev pr merge`, and `dev release` take
   the lock `dev free` holds. One that cannot take it within 5 seconds keeps the worktree and says how to remove it
   later, and `dev free` itself names the commands that hold it.
-- `dev free`, `dev gc --apply` and the nightly cleanup no longer stop halfway, after removing a worktree, when the
+- `dev free`, `dev gc --apply`, and the nightly cleanup no longer stop halfway, after removing a worktree, when the
   activity log cannot be written (a full disk, a read-only handoff folder): they warn once and go on.
 - On a full disk, `dev du --refresh` and `dev free` no longer fail with a devkit bug notice: they say what they could
   not save, and `dev free` never acts on an older plan than the one you saw.
@@ -151,7 +151,7 @@ All notable changes to devkit. Versions follow CalVer `YY.MM.PATCH` (PATCH resta
 - A Spanish message rich in words Portuguese shares (que, de, por, no, dos) no longer asks for a reply in Portuguese;
   a message that reads as two close languages keeps the language of your earlier messages.
 - A Portuguese message rich in words Spanish shares (porque, desde, sobre, entre, todos, vez, tu) no longer asks for
-  a reply in Spanish, as a first message or after Portuguese ones; a Catalan message with tu, entre or sobre now
+  a reply in Spanish, as a first message or after Portuguese ones; a Catalan message with tu, entre, or sobre now
   asks for a reply in Catalan instead of none.
 - The other open reports were fixed in 26.12.1: `dev test` (#127, #132, #133, #136, #138, #139, #145, #149,
   #151, #152, #153, #154, #155, #159, #160), `dev visual` (#134, #135, #140, #146, #156, #157), and the crew

@@ -36,8 +36,8 @@ your GitHub account at hand.
    **Download devkit**, **Sign in to GitHub**, and **Choose your agents and tools**). It says that in step 5 you
    choose and review everything before it is installed, and that nothing has changed yet. Press Enter to start, or
    `Ctrl-C` to stop with nothing changed. Each step then starts with its number and the same name, such as
-   `Step 1 of 5 · Check this Mac`. On an Intel Mac without Homebrew, the installer stops before this list and says
-   why; nothing is changed.
+   `Step 1 of 5 · Check this Mac`. On an Intel Mac without Homebrew, or in a terminal that runs under Rosetta, the
+   installer stops before this list and says why; nothing is changed.
 3. **Install the developer tools.** devkit needs git, Python, and the GitHub CLI, and Homebrew installs them. If
    your Mac has no Homebrew yet, its installer asks for your Mac password: type it and press Enter. Nothing appears
    while you type; that is normal. This step takes the longest of all, because it also installs Apple's command line

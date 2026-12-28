@@ -92,7 +92,8 @@ while none is free it may read but not write.
 ## After a merge
 
 - `dev pr merge` marks the open items of the merged branch done, with the PR and the merge commit in their changelog,
-  and deletes the merged branch with its clean worktree (`--keep-branch` keeps it). Arm a watch on the merge commit:
+  and deletes the merged branch with its clean worktree (`--keep-branch` keeps both here, but a repository that
+  deletes merged branches still deletes the remote one). Arm a watch on the merge commit:
   `dev ci watch --wait --pr <n>`.
 - Merged somewhere else (GitHub's web page, another Mac)? Run `dev task reconcile` and `dev branch prune`, and apply
   what they report.

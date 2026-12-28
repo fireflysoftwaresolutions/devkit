@@ -143,8 +143,8 @@ now hand a sign-in the terminal by its own device (such as `/dev/ttys003`). To s
 
 ### The installer stops on an Intel Mac or in a Rosetta terminal
 
-The first step of the installer (**This Mac**) stops before it downloads or changes anything in two cases. The message
-says which one it is.
+The installer stops before its welcome, so before it downloads or changes anything, in two cases. The message says
+which one it is.
 
 - **"This terminal runs under Rosetta"**: your Mac has Apple silicon, but the terminal runs as an Intel program, so it
   reports an `x86_64` processor and would use the Intel Homebrew in `/usr/local`, or none. A new window of a terminal

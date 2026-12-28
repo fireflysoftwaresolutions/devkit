@@ -2118,8 +2118,9 @@ release or test evidence, your saved settings, and the host's permissions still 
 In a terminal it opens with a one-line header, `✦ devkit  install`, and the version, instead of the banner. Its last lines give the
 outcome first: `✓ devkit <version> is installed.` with a reminder to open a new Terminal window,
 `! devkit <version> is installed, but 2 parts need you.`, or `✗ devkit <version> did not finish installing.` with
-the reason. Each part that needs you follows on a row of its own, `✗` for a required part and `!` for an optional
-one, with what went wrong (failures that share a reason are one row) and the command that repeats only that part:
+the reason. With `--only`, the first two read `✓ The parts you named are installed.` and `! 2 parts need you.` Each
+part that needs you follows on a row of its own, `✗` for a required part and `!` for an optional one, with what went
+wrong (failures that share a reason are one row) and the command that repeats only that part:
 
 ```text
   ! devkit 26.12.2 is installed, but 2 parts need you.

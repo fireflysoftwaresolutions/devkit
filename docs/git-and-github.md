@@ -453,13 +453,16 @@ deleted only once `origin` no longer has it:
 | `remote branch not deleted yet` | An auto-merge GitHub completed at once: devkit gave GitHub a moment to delete the branch, and it is still there. `dev branch prune` lists it |
 | `remote branch kept on GitHub` | The branch is still there after the merge; a branch protection rule can keep it |
 | `remote branch not checked` | `origin` could not be read |
+| `<branch> kept here only (GitHub deletes the remote branch anyway: …)` | `--keep-branch` in a repository that deletes merged branches (`delete_branch_on_merge`, which `dev delivery apply` sets): the local branch stays, and GitHub deletes the remote one |
 | `<branch> kept: a long-lived branch the delivery policy's release_flow names` | A long-lived branch (see [Close merged branches](#close-merged-branches)): it stays here and on GitHub |
 
 When the merge test finds the branch merged, it also removes the branch's worktree if that is clean and idle, or
 switches this checkout to the default branch and fast-forwards it, and deletes the local branch; uncommitted
 changes, a commit the PR did not carry, or ignored files that no tool rebuilds keep it, and a warning line of its
 own says why. Run inside the branch's own worktree, it leaves that worktree and names `dev wt rm <branch>`.
-`--keep-branch` keeps both sides and does not wait on `origin` for an answer it would not use.
+`--keep-branch` keeps the local branch and its worktree, asks GitHub to delete nothing, and does not wait on `origin`
+for an answer it would not use. A repository that deletes merged branches deletes the remote one anyway, and the
+merge says so.
 See [Close merged branches](#close-merged-branches). `--dry-run` shows the method and the squash message.
 
 ## CI runs
