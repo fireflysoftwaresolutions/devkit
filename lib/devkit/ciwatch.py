@@ -134,9 +134,9 @@ ACTIONS = {
                    "annotation names (a runs-on label no runner has is fixed in the workflow, dev ci audit; a host or "
                    "account limit by whoever owns it), then rerun the run once, without a new push",
     "budget": "an account limit, not the code: no local reproduction; the developer checks billing (the Actions "
-              "budget, spending limit or payment method); do not push again until it is lifted, then rerun the run; "
-              "to merge before then, run dev ci --run on the PR's head and dev pr merge <n> --on-local-evidence "
-              "--why \"<reason>\"",
+              "budget, spending limit or payment method); a new push only starts the same check again, so wait for "
+              "the lift and rerun the run; to merge before then: if the PR is behind its base, dev rebase and push "
+              "once, then dev ci --run on its head and dev pr merge <n> --on-local-evidence --why \"<reason>\"",
     "workflow_invalid": "GitHub could not start the run, so a workflow file is invalid: run dev ci audit and "
                         "actionlint, fix the file, push once",
 }

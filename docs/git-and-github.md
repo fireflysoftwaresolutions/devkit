@@ -424,9 +424,11 @@ dev pr merge 142 --on-local-evidence --why "Actions is locked for billing until 
 ```
 
 It merges only when every failing check is a GitHub Actions job of the head that never ran a step and whose
-annotation names the limit, the head contains the base as GitHub has it now (otherwise the refusal says to run
+annotation names the limit, the head contains both the base GitHub reports and the base branch's tip devkit
+fetches from origin, and the fetch worked (otherwise the refusal says to run
 `dev rebase`, `dev ci --run`, and `dev push --force-with-lease`, then the merge again), and a `dev ci --run` (or its
-`--resume`) passed on the head's tree. An attestation (`--ci-passed`), `dev ci --mark-passed`, a commit status, and a
+`--resume`) passed on the head's tree. On a base branch without protection, a push to it between this check and
+the merge still lands under the merge; only branch protection prevents that. An attestation (`--ci-passed`), `dev ci --mark-passed`, a commit status, and a
 job that ran on another commit do not count. The audit trail records the reason, the checks, and the
 evidence (`dev audit --action dev.pr.merge.local-evidence`), and the cleanup below runs as for any merge.
 

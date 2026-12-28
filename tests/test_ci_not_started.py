@@ -56,6 +56,15 @@ class GitxNeverStartedTests(unittest.TestCase):
         self.assertEqual(lines[0], f"never started: {BUDGET} (budget)")
         self.assertTrue(any("an account limit, not the code" in ln for ln in lines), lines)
 
+    def test_the_budget_next_action_names_the_merge_on_local_evidence_and_the_rebase_before_it(self):
+        # the way past checks GitHub never starts for an account limit, in the order it works: a PR behind its base
+        # is rebased and pushed once, then the local run on its head, then the merge on that evidence
+        from devkit import ciwatch
+        advice = ciwatch.ACTIONS["budget"]
+        self.assertLess(advice.index("dev rebase"), advice.index("dev ci --run"))
+        self.assertLess(advice.index("dev ci --run"), advice.index("--on-local-evidence"))
+        self.assertNotIn("do not push again", advice)
+
 
 class StandInGh(unittest.TestCase):
     """A stand-in gh first on PATH that answers a job's annotations with `self.notes` and fails every other call."""
@@ -94,7 +103,7 @@ class BudgetDiagnosisTests(StandInGh):
     def test_a_job_an_actions_budget_kept_from_starting_is_not_started_budget_with_its_cause(self):
         d = self.diagnose()
         self.assertEqual((d["class"], d["subclass"], d["cause"]), ("not_started", "budget", BUDGET))
-        self.assertIn("do not push again", d["action"])
+        self.assertIn("a new push only starts the same check again", d["action"])
         said = ciwatch.message({"state": "failed", "branch": "main", "sha": "abc1234", "minutes": 1,
                                 "runs": [{"name": "ci", "number": 40, "status": "failed", "conclusion": "failed"}],
                                 "diagnoses": [d]})
