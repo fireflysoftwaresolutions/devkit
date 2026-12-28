@@ -51,15 +51,28 @@ def tool_owned(full: str) -> bool:
                                os.path.isfile(os.path.join(os.path.dirname(full), "composer.json")))
 
 
+_LOG_MISSED = set()  # the activity logs this process could not write, said once each
+
+
 def _log(msg: str):
+    """Record one cleanup action: an audit record, and a line in the handoff repository's activity log (log/<month>.md).
+    The action has happened when this runs, so a log that cannot be written (a read-only handoff folder, a full disk)
+    never stops the command: it says so once per file and goes on, and the audit record keeps the entry."""
     from . import audit
     audit.record("ops", msg.split(" · ")[0][:60], msg)
-    LOGDIR.mkdir(parents=True, exist_ok=True)
     f = LOGDIR / time.strftime("%Y-%m.md")
-    if not f.exists():
-        f.write_text(f"# Activity log {time.strftime('%Y-%m')}\n\n")
-    with f.open("a") as fh:
-        fh.write(f"- {core.fmt_ts(time.time())} · {msg}\n")
+    try:
+        LOGDIR.mkdir(parents=True, exist_ok=True)
+        if not f.exists():
+            f.write_text(f"# Activity log {time.strftime('%Y-%m')}\n\n")
+        with f.open("a") as fh:
+            fh.write(f"- {core.fmt_ts(time.time())} · {msg}\n")
+    except OSError as e:
+        if str(f) not in _LOG_MISSED:
+            _LOG_MISSED.add(str(f))
+            from . import ui
+            ui.warn(f"devkit could not write the activity log {tilde(f)} ({e.strerror or e}), so it misses what this "
+                    f"run did; the audit log has it: dev audit --action ops")
 
 
 def artefacts(path: str, with_sizes=True):
@@ -743,10 +756,15 @@ def apply(pl: dict, only_auto=True, *, remote: bool) -> list:
     """Carry out the plan's actions (only the automatic ones by default) -> [(ok, message)]. Every caller says
     whether the run may delete on origin: remote False keeps every branch there (dev sync --offline or --no-push).
     It holds the "free" lock that `dev free` holds, so the two never delete at once: dev gc --apply, the nightly gc
-    job and the scheduled sync's cleanup wait FREE_WAIT seconds for a running dev free, then delete nothing."""
-    with free_lock() as ok:
-        if not ok:
+    job and the scheduled sync's cleanup wait FREE_WAIT seconds for a running dev free, then delete nothing. When
+    the lock's file cannot be opened (hold_free_lock), it deletes nothing either and says why: the scheduled sync
+    that runs it still writes and pushes the handoff repository."""
+    with contextlib.ExitStack() as stack:
+        why = hold_free_lock(stack)
+        if why == FREE_BUSY:
             return [(False, "nothing was cleaned up: dev free or another cleanup is running; the next run cleans up")]
+        if why:
+            return [(False, f"nothing was cleaned up: {why}")]
         return _apply(pl, only_auto, remote=remote)
 
 

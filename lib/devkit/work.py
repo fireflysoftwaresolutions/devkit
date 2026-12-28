@@ -1234,18 +1234,24 @@ def recover_index_lock(where: str) -> bool:
     pull and `git reset` of this checkout fails, and a sync finds nothing to commit. Remove it under _repo_lock (no
     devkit git works on the checkout meanwhile), only when no process has it open, no git process works in the
     repository (a person's included) and it has not changed for STALE_INDEX_LOCK seconds, and record it. When lsof
-    cannot tell, it stays. `where`: what found it. -> whether it removed one."""
+    cannot tell, it stays. The lsof checks take time, and a git that starts meanwhile removes the old lock and makes
+    its own, or writes the one there: right before the unlink, the lock must still be the same file (inode) with the
+    same time, or it stays. `where`: what found it. -> whether it removed one."""
     lock = HANDOFF / ".git" / "index.lock"
     if not lock.is_file():
         return False
     with _repo_lock(wait=0) as got:  # busy: a devkit git may be writing the index right now
         try:
-            age = time.time() - lock.stat().st_mtime
+            seen = lock.stat()
         except OSError:
             return False
+        age = time.time() - seen.st_mtime
         if not got or age < STALE_INDEX_LOCK or _held_open(lock) is not False or _git_works_in(HANDOFF) is not False:
             return False
         try:
+            now = lock.stat()
+            if (now.st_ino, now.st_mtime_ns) != (seen.st_ino, seen.st_mtime_ns):
+                return False  # another git's lock now: it is at work
             lock.unlink()
         except OSError:
             return False

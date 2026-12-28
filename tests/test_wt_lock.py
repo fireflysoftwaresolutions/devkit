@@ -37,7 +37,7 @@ class WorktreeLockCase(GcCase):
         super().setUp()
         self.land(*self.feature("fix/picked", "fix: keep the picked thing"))
         self.wt = self.worktree("fix/picked")
-        patch = mock.patch.object(gc, "FREE_WAIT", 0, create=True)  # a busy lock is refused at once, not in 5 s
+        patch = mock.patch.object(gc, "FREE_WAIT", 0)  # a busy lock is refused at once, not in 5 s
         patch.start()
         self.addCleanup(patch.stop)
 

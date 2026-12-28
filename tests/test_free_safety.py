@@ -50,7 +50,7 @@ class CleanupLockTests(GcCase):
         wt = self.worktree("fix/picked")
         pl = self.plan()
         self.assertTrue(self.actions(pl, "remove-worktree"))
-        with mock.patch.object(gc, "FREE_WAIT", 0, create=True), core.Lock("free") as held:
+        with mock.patch.object(gc, "FREE_WAIT", 0), core.Lock("free") as held:
             self.assertTrue(held)
             results = gc.apply(pl, remote=True)
         self.assertTrue(wt.is_dir(), results)
@@ -59,10 +59,31 @@ class CleanupLockTests(GcCase):
         self.assertIn("dev free", results[0][1])
 
 
+class CleanupLockFileTests(unittest.TestCase):
+    # The free lock's file cannot be made (a read-only locks folder, a full disk): the unattended cleanup deletes
+    # nothing and says why, and the scheduled dev sync that runs it goes on to write and push the handoff repository.
+    # The error escaped gc.apply, so that sync ended before it wrote or pushed anything.
+    def test_the_unattended_cleanup_says_why_when_the_lock_file_cannot_be_made(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            locks = Path(tmp) / "state" / "locks"
+            locks.mkdir(parents=True)
+            locks.chmod(0o555)
+            try:
+                with mock.patch.object(core, "STATE", Path(tmp) / "state"):
+                    results = gc.apply({"actions": []}, remote=False)
+            except core.LockUnavailable as e:
+                self.fail(f"the cleanup let the lock error escape: {e}")
+            finally:
+                locks.chmod(0o755)
+        self.assertEqual([ok for ok, _ in results], [False], results)
+        self.assertIn("nothing was cleaned up: devkit cannot open its lock file", results[0][1])
+        self.assertIn("make ", results[0][1])  # and how to repair it
+
+
 class FreeLockMessageTests(Sandbox):
     # The refusal names every command that takes the lock, so the person knows what to wait for.
     def test_dev_free_says_a_cleanup_may_hold_the_lock(self):
-        with mock.patch.object(disk, "LOCK_WAIT", 0, create=True), core.Lock("free"):
+        with mock.patch.object(disk, "LOCK_WAIT", 0), core.Lock("free"):
             rc, _, err = run(disk.cmd_free, argparse.Namespace(items=["1"], safe=False, yes=True))
         self.assertEqual(rc, 1)
         self.assertIn("dev free or another cleanup is running", err)
@@ -237,6 +258,39 @@ class PartialFreeTests(Sandbox):
         self.assertEqual(rc, 1, said)
         self.assertIn("npm cache is in use by npm exec chrome-devtools-mcp@1.16.0", said)
         self.assertNotIn("/bin/zsh", said)
+
+
+class UnwritableActivityLogTests(Sandbox):
+    # The activity log in the handoff repository (log/<month>.md) cannot be written: a read-only handoff folder, a
+    # full disk. dev free had deleted the worktree when the log line raised, so it crashed (exit 70, a devkit bug
+    # filed) and never reached the items after it. The removal stays in the audit log, dev free says once that the
+    # activity log missed it, and the later items are freed.
+    def test_dev_free_goes_on_after_a_removal_the_activity_log_cannot_take(self):
+        r = self.repo()
+        wt = self.worktree(r, r.parent / "kit-a", "feat/a")
+        write(wt / "node_modules" / "x.js", 60)
+        write(self.home / ".npm" / "_cacache" / "index", 20)
+        rep = self.measure(self.project("acme/kit-consulting", r, [self.wt(wt, "canonical", "feat/a")]))
+        disk.save(rep)
+        disk.mark_seen(rep)
+        worktrees, cache = item(rep, "worktrees"), item(rep, "cache")
+        self.assertLess(worktrees["n"], cache["n"])  # the worktree goes first, the cache after it
+        logdir = self.root / "handoff-log"
+        logdir.mkdir()
+        logdir.chmod(0o555)
+        try:
+            rc, said = free(worktrees["n"], cache["n"])
+        except OSError as e:
+            self.fail(f"dev free crashed on the activity log: {e!r}")
+        finally:
+            logdir.chmod(0o755)
+        self.assertEqual(rc, 0, said)
+        self.assertFalse(wt.exists())
+        self.assertIn("npm cache clean --force", self.calls())
+        self.assertEqual(list(logdir.iterdir()), [])
+        self.assertTrue(any(f"removed worktree {core.tilde(wt)}" in " ".join(map(str, rec)) for rec in self.audited),
+                        self.audited)
+        self.assertEqual(said.count("could not write the activity log"), 1, said)
 
 
 class BranchWordsTests(Sandbox):

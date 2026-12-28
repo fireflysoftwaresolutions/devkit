@@ -18,6 +18,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TREE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TREE / "lib"))
@@ -123,6 +124,40 @@ class StaleIndexLockTests(unittest.TestCase):
             note.write_text("# acme/api\n")
             self.assertEqual(quietly(cli.commit_push, quiet=True, urgent=True), "pushed")
             self.assertIn("projects/acme/api.md", _git(macs.here, "ls-tree", "-r", "--name-only", "origin/main"))
+
+
+class IndexLockChangedMeanwhileTests(unittest.TestCase):
+    # The checks that a stale lock is a killed git's (lsof, twice) take time. A git that starts meanwhile removes the
+    # old lock and makes its own, or writes the one there: the file devkit deletes is then that git's, which loses its
+    # index write. devkit looks at the lock again right before it deletes it, and keeps one that is not the file it
+    # judged stale.
+    def recover_while(self, change):
+        with TwoMacs() as macs:
+            lock = left_lock(macs.here, 3600)
+
+            def no_git_but_the_lock_changes(root):
+                change(lock)
+                return False
+            with mock.patch.object(work, "_git_works_in", no_git_but_the_lock_changes):
+                removed = quietly(work.recover_index_lock, "dev sync")
+            return removed, lock.exists()
+
+    def test_a_lock_another_git_made_meanwhile_is_kept(self):
+        def made_anew(lock):  # same name and time, another file
+            then = lock.stat().st_mtime
+            fresh = lock.with_name("index.lock.new")
+            fresh.write_text("")
+            os.utime(fresh, (then, then))
+            os.replace(fresh, lock)
+        self.assertEqual(self.recover_while(made_anew), (False, True))
+
+    def test_a_lock_a_git_wrote_meanwhile_is_kept(self):
+        def written(lock):  # the same file, changed now
+            with lock.open("a") as f:
+                f.write("DIRC")
+            now = time.time()
+            os.utime(lock, (now, now))
+        self.assertEqual(self.recover_while(written), (False, True))
 
 
 if __name__ == "__main__":

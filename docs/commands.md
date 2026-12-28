@@ -1658,6 +1658,9 @@ that the branch map shows as not backed up, with the checks of `dev backup` and 
 `--offline` or `--no-push` skip it. It backs up only the projects whose backup policy is `on` (by default a
 private repository; a public one asks first, through `dev backup`), and it never asks. A push that is rejected because another machine pushed first is rebased and
 tried once more; a push that still fails is recorded in the audit trail and shown in "Needs attention" until a push succeeds.
+When you run `dev sync` yourself and its commit or push of the handoff repository fails, it ends with a warning line
+instead of the check mark and exits with `1`, and the "synced" time `dev` shows stays at the last sync that worked;
+the hourly sync prints the same warning (unless `--quiet`) and exits with `0`.
 
 You rarely need to run it: devkit queues a background sync at every commit, push, merge, tag, PR,
 release, and handoff change (see [Teams and machines › Near-real-time sync](teams.md#near-real-time-sync)), and the

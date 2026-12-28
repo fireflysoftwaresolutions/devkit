@@ -98,6 +98,10 @@
 - `dev sync` commits and pushes the handoff repository again after a git that was stopped left `.git/index.lock`
   behind: devkit removes the lock once nothing uses it, and records it. A commit that git still refuses is said and
   shown under Needs attention, instead of a sync that reported success and pushed nothing.
+- A `dev sync` you run whose commit or push of the handoff repository fails ends with a warning line and exits with
+  `1`, and the "synced" time stays at the last sync that worked, instead of a check mark and a success time.
+- `dev free`, `dev gc --apply` and the nightly cleanup no longer stop halfway, after removing a worktree, when the
+  activity log cannot be written (a full disk, a read-only handoff folder): they warn once and go on.
 - A read-only state or handoff folder no longer crashes `dev sync`, `dev task start`, or `dev note set`. `dev sync`
   names the files it could not write and still commits and pushes the others.
 - A devkit crash whose report cannot be stored (a read-only state folder, a full disk) says what failed and how to

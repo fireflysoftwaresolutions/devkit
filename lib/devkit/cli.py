@@ -312,7 +312,7 @@ def _waiting(root: Path) -> bool:
     return bool(_handoff_changes(root)[0]) or _ahead(root) > 0
 
 
-def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: str = "") -> bool:
+def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: str = "") -> bool | None:
     """Stage and commit every change but a file over the size limit, which is left out (unstaged when someone staged
     it) and recorded once: a critical, blocked `handoff.push` that names it. A team policy file no Mac could load is
     moved out of the repository first (work.hold_broken_policies): the repository keeps the version it last pulled,
@@ -322,7 +322,8 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: s
     writer commits it with its own message and audit record. `policies`: what work.hold_broken_policies returned
     when the caller ran it under the same lock, so a file it could not move is not recorded twice. `message`: the
     commit's message (an import's), else a sync's. Every devkit writer that commits the whole handoff commits here,
-    under work._repo_lock. -> whether it committed."""
+    under work._repo_lock. -> True when it committed, False when nothing waited, None when git refused to stage or
+    commit (said and recorded as a sync problem); a caller that asks only whether it committed reads it as a bool."""
     from . import audit, identity, work
     paths, held = _handoff_changes(root)
     policies = work.hold_broken_policies(root, paths) if policies is None else policies
@@ -379,11 +380,11 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: s
     # git refused to stage or commit (it cannot write its index: a full disk, another git's index.lock): the changes
     # stay on this Mac as they are, and the sync says so and records it instead of finding nothing to commit
     problem = "the handoff repository's changes could not be committed: " + \
-        (((err or out).strip().splitlines() or ["git failed"])[0][:200])
+        (((err or out).strip().splitlines() or ["git failed"])[0][:200].rstrip("."))  # the sentence below adds one
     work.sync_problem(problem, "handoff.commit")
     if not quiet:
         ui.warn(f"{problem}. They stay on this Mac; the next dev sync tries again.")
-    return False
+    return None
 
 
 def commit_waiting(root: Path) -> bool:
@@ -484,9 +485,11 @@ def commit_push(push: bool = True, quiet: bool = False, urgent: bool = False, re
     (work.hold_broken_policies), and named at every sync that is not quiet until the developer drops it. A rebase
     left stopped is aborted first, a pull settles every conflict in a private checkout (work.rebase_fetched), and
     every failure is recorded in handoff-push-failed.json, which `dev status` shows until a
-    push succeeds. The commit, the fetch and the push hold work._repo_lock; the rebase holds the notes lock first, so
-    it runs after that lock is released. `reason`: why it pushes (the audit record says it).
-    -> "pushed" | "committed" (no remote, or push off) | "deferred" | "nothing" | "failed"."""
+    push succeeds; a push that succeeds after this run's own commit failed keeps that record, since the changes still
+    wait uncommitted. The commit, the fetch and the push hold work._repo_lock; the rebase holds the notes lock first,
+    so it runs after that lock is released. `reason`: why it pushes (the audit record says it).
+    -> "pushed" | "committed" (no remote, or push off) | "deferred" | "nothing" | "failed" (the commit, the pull or
+    the push failed: a commit that failed is "failed" even when the push of earlier commits went through)."""
     from . import audit, work
     root = work.HANDOFF  # the repository work.pull_rebase works on, read now (tests point it elsewhere)
     if not (root / ".git").exists():
@@ -510,7 +513,7 @@ def commit_push(push: bool = True, quiet: bool = False, urgent: bool = False, re
         committed = _commit_handoff(root, st, quiet, policies)
         _save_push_state(st)
         if not remote:
-            return "committed" if committed else "nothing"
+            return "failed" if committed is None else "committed" if committed else "nothing"
         core.git(root, *work.NO_AUTO_GC, "fetch", "-q", "origin", timeout=60)
     ok, err = work.rebase_fetched()
     ahead = core.gitout(root, "rev-list", "--count", "@{u}..HEAD")
@@ -523,7 +526,7 @@ def commit_push(push: bool = True, quiet: bool = False, urgent: bool = False, re
         result = "pushed" if ok else "failed"
         if ok:
             audit.record("handoff.push", core.handoff_repo(), f"{ahead} commit(s)" + (f" · {reason}" if reason else ""))
-            if failed.exists():
+            if failed.exists() and committed is not None:  # this run's failed commit keeps its record
                 failed.unlink()
         elif not _refused_again(failed, refused := work.refusal_pairs(root) if err.startswith(work.POLICY_REFUSED)
                                 else None):  # the same refusal again is only said (below)
@@ -541,7 +544,7 @@ def commit_push(push: bool = True, quiet: bool = False, urgent: bool = False, re
     _pushed(root)
     if not ok and not quiet:
         ui.warn(f"handoff push failed: {err}")
-    return result
+    return "failed" if committed is None else result
 
 
 def flush_handoff(at: float, quiet: bool = True, clock=time.time, sleep=time.sleep) -> str:
@@ -2070,6 +2073,8 @@ def cmd_sync(a):
             if not a.quiet:
                 ui.warn(f"not synced: {_sync_holder()}, so this one did nothing. When it ends, run `dev sync` again")
             return 1 if _by_hand(a) else 0  # a hook's or a queued one leaves its work to the sync that runs
+        from . import work
+        work.recover_rebase("dev sync")  # first: the map's reads below would recover it as "a read"
         reg = _sync_map(a)
         try:  # the calls a killed session left open end, with the audit its SessionEnd would have made
             from . import identity
@@ -2158,10 +2163,11 @@ def cmd_sync(a):
         except Exception as e:  # never let the view break the sync
             if not a.quiet:
                 ui.warn(f"dashboard: {e}")
-        _sync_handoff(a)
-        with contextlib.suppress(OSError):  # a read-only state folder or a full disk: the sync itself is done
-            (STATE / "last-sync.json").write_text(json.dumps({"ts": time.time(), "changed": changed,
-                                                             "gc": [m for _, m in results]}))
+        unsynced = _sync_handoff(a) == "failed"
+        if not unsynced:  # a failed commit or push keeps the last sync that worked: the home screen's "synced X ago"
+            with contextlib.suppress(OSError):  # a read-only state folder or a full disk: the sync itself is done
+                (STATE / "last-sync.json").write_text(json.dumps({"ts": time.time(), "changed": changed,
+                                                                 "gc": [m for _, m in results]}))
         if a.scheduled:
             from . import canary
             canary.prune()
@@ -2175,10 +2181,13 @@ def cmd_sync(a):
                     ui.warn(f"continuity: {e}")
         left = _nested_repositories(work.HANDOFF) if (work.HANDOFF / ".git").exists() else []
         if not a.quiet:
-            print(f"{ui.WARN if left else ui.OK} synced {len(reg['projects'])} projects · {len(changed)} file(s) changed"
-                  + (f" · gc: {len(results)} action(s)" if results else "") + f" · {tilde(HANDOFF / 'PROJECTS.md')}"
-                  + (f" · {len(left)} folder(s) not backed up" if left else ""))
-    return 1 if left and _by_hand(a) else 0
+            print(f"{ui.WARN if left or unsynced else ui.OK} synced {len(reg['projects'])} projects · "
+                  f"{len(changed)} file(s) changed" + (f" · gc: {len(results)} action(s)" if results else "")
+                  + f" · {tilde(HANDOFF / 'PROJECTS.md')}"
+                  + (f" · {len(left)} folder(s) not backed up" if left else "")
+                  + (" · not all handoff changes reached the remote (the warning above says why); the next dev sync "
+                     "tries again" if unsynced else ""))
+    return 1 if (left or unsynced) and _by_hand(a) else 0  # a hook's, a queued and the scheduled sync exit 0
 
 
 def _with_fresh_prs(reg: dict) -> dict:
