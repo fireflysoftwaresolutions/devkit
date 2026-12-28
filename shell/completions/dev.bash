@@ -502,11 +502,12 @@ _dev_spec() {
     'visual describe') o='-h --help -p --project --outline --interactive --regions --json' v='-p=l:projects:-:: --project=l:projects:-::' p='n' ;;
     'visual marks') o='-h --help -p --project --tier' v='-p=l:projects:-:: --project=l:projects:-:: --tier=c:high,standard' p='n' ;;
     'visual judge') o='-h --help -p --project --pass --first-look --note --model' v='-p=l:projects:-:: --project=l:projects:-:: --pass=n --first-look=n --note=n --model=n' p='n' ;;
-    'visual finding') c='add ls show set close task' o='-h --help -p --project' v='-p=l:projects:-:: --project=l:projects:-::' ;;
+    'visual finding') c='add ls show set move close task' o='-h --help -p --project' v='-p=l:projects:-:: --project=l:projects:-::' ;;
     'visual finding add') o='-h --help -p --project --element --mark --selector --region --from --page --node --edge --journey --evidence-capture --pass --rule --severity --title --impact --evidence --fix --guide --root --audit' v='-p=l:projects:-:: --project=l:projects:-:: --element=n --mark=n --selector=n --region=n --from=n --page=n --node=n --edge=n --journey=n --evidence-capture=n --pass=n --rule=n --severity=c:P0,P1,P2,P3 --title=n --impact=n --evidence=n --fix=n --guide=n --root=n --audit=n' p='n' ;;
     'visual finding ls') o='-h --help -p --project --status --severity --pass --audit --json' v='-p=l:projects:-:: --project=l:projects:-:: --status=n --severity=n --pass=n --audit=n' ;;
     'visual finding show') o='-h --help -p --project --json' v='-p=l:projects:-:: --project=l:projects:-::' p='n' ;;
     'visual finding set') o='-h --help -p --project --status --why --commit --severity --root' v='-p=l:projects:-:: --project=l:projects:-:: --status=n --why=n --commit=n --severity=n --root=n' p='n' ;;
+    'visual finding move') o='-h --help -p --project --to --element --mark --selector --region --why' v='-p=l:projects:-:: --project=l:projects:-:: --to=n --element=n --mark=n --selector=n --region=n --why=n' p='n' ;;
     'visual finding close') o='-h --help -p --project --as --why --of --decision' v='-p=l:projects:-:: --project=l:projects:-:: --as=n --why=n --of=n --decision=n' p='n' ;;
     'visual finding task') o='-h --help -p --project' v='-p=l:projects:-:: --project=l:projects:-::' p='n' ;;
     'visual verify') o='-h --help -p --project --accept --route --on --why --remote' v='-p=l:projects:-:: --project=l:projects:-:: --route=n --on=n --why=n' p='n' ;;
@@ -516,7 +517,7 @@ _dev_spec() {
     'visual scrub') o='-h --help -p --project --apply --all' v='-p=l:projects:-:: --project=l:projects:-::' ;;
     'visual ls') o='-h --help -p --project --json' v='-p=l:projects:-:: --project=l:projects:-::' ;;
     'doctor') o='-h --help' ;;
-    'install') o='-h --help --only --version --unverified --why --skip-packages --yes -y --commit-template' v='--only=m:config,tools,cli,git,handoff,instructions,skills,claude,codex,desktop,docker,docs,launchd,prompt,shell,bugs --version=l:versions:-:: --why=n --commit-template=c:yes,no' ;;
+    'install') o='-h --help --only --version --unverified --why --check-pin --skip-packages --yes -y --commit-template' v='--only=m:config,tools,cli,git,handoff,instructions,skills,claude,codex,desktop,docker,docs,launchd,prompt,shell,bugs --version=l:versions:-:: --why=n --commit-template=c:yes,no' ;;
     'docs') o='-h --help --online --fix --no-prose' p='c:check *f' ;;
     'sec') o='-h --help --history --config -v --verbose' v='--config=n' p='c:scan l:projects:-::' ;;
     'diagram') o='-h --help' p='*l:-:-:render,check,new:f' ;;
