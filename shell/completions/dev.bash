@@ -290,7 +290,7 @@ _dev_spec() {
     'flow') c='size map check decisions change promise topic' o='-h --help' ;;
     'flow size') o='-h --help --risk --why' v='--risk=n --why=n' p='c:fix,feature,product' ;;
     'flow map') o='-h --help --age' ;;
-    'flow check') o='-h --help' p='*n' ;;
+    'flow check') o='-h --help --tests --json' v='--tests=f' p='*n' ;;
     'flow decisions') o='-h --help' p='n' ;;
     'flow change') o='-h --help --steps' v='--steps=n' p='*n' ;;
     'flow promise') o='-h --help --step' v='--step=n' p='*n' ;;

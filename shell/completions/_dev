@@ -803,6 +803,8 @@ _dev__flow__map() {
 _dev__flow__check() {
   _arguments -s -S : \
     '(- *)'{-h,--help}'[show this help message and exit]' \
+    '--tests=[where a spec'\''s tests live]:dir:_files' \
+    '--json[each document'\''s findings, warnings and criteria-to-test trace]' \
     '*:files: '
 }
 

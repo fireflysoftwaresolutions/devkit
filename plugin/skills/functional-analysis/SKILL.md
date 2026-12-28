@@ -34,10 +34,11 @@ The spec template's sections, and what goes in each:
 | Problem | The question behind the request, with evidence: what users cannot do today and what it costs them |
 | Users and scenarios | The actors and their goals; a use case or user story per goal, with its main, alternative, and exception flows |
 | Requirements | Business rules `R1`, `R2`, …, each testable, with its priority (must, should, could) |
+| Slices | The pieces a user can use on their own, in build order; each with its criteria and one "Check it live" line |
 | Out of scope | The non-goals, said plainly, so nobody builds them |
 | User experience | Flows and states (empty, loading, error, success), copy, accessibility; links to the designs |
 | API and data | The data and its states (a table of states and the events that move them); the contract and schema changes |
-| Acceptance criteria | Given/When/Then criteria; each one has an id and names the rule it proves |
+| Acceptance criteria | The spec's `- Key:`, then Given/When/Then criteria; each has an id `<KEY>-AC-<n>` and names the rule it proves |
 | Metrics | Non-functional needs with numbers, and how the team can tell it works after release |
 | Risks and open questions | Each open question with its decision id once asked |
 
@@ -88,12 +89,23 @@ Performance (a percentile and a load), volume, availability, security and person
 AA unless the project says otherwise), compatibility (browsers, API versions), and what is logged or measured.
 "Fast," "secure," and "scalable" are not requirements until they have a number or a named standard.
 
+## Slices: each one has a "Check it live" line
+
+Split the feature into slices a user can use on their own, in the order they are built. Each slice lists its
+criteria and has one "Check it live" line: the one thing a person does in the running product to see the slice work,
+such as "Open Invoices, pick October, choose Export: a file with 1,204 rows downloads." A slice nobody can check live
+is not a slice yet: merge it with the next one.
+
+| Slice | Criteria | Check it live |
+| --- | --- | --- |
+| 1. Export a month that has ended | EXPORT-AC-1, EXPORT-AC-3 | Open Invoices, pick October, choose Export: the CSV downloads |
+
 ## Acceptance criteria
 
 Each criterion has an id, names the rule it proves, and uses concrete values:
 
 ```gherkin
-AC-3 (R2) Refuse a month that has not ended
+EXPORT-AC-3 (R2) Refuse a month that has not ended
   Given a finance clerk on the invoice list on 2026-11-08
   When they export the month 2026-12
   Then the export is refused with "Choose a month that has ended"
@@ -101,8 +113,12 @@ AC-3 (R2) Refuse a month that has not ended
 ```
 
 - **One behavior per criterion,** with an outcome someone can observe: a value, a message, a stored state, an event.
-- **Ids are `AC-<n>`,** unique in the spec. When the repository keeps more than one spec, prefix the spec's short key
-  (`EXPORT-AC-3`). Never reuse or renumber an id: a dropped criterion keeps its id, marked dropped.
+- **Ids are `<KEY>-AC-<n>`.** The spec states its key once, in its `- Key:` field: 2 to 12 upper-case letters and
+  digits, a letter first, unique among the project's specs (`EXPORT`). `n` counts from 1; a criterion split in two
+  takes a letter (`EXPORT-AC-4b`). Never reuse or renumber an id: a dropped criterion keeps its id, marked dropped. A
+  bare id with no key matches every spec's criteria, so the trace cannot tell which one a test proves.
+- **A criterion of a later release** says so in its text, `(second release)`, so the trace lists it as deferred
+  instead of untraced.
 - **Every rule has at least one criterion,** and every criterion names its rule.
 - **Ask what wrong program would pass the examples.** Write its name down; when there is one, add the case that stops it.
   Refusing 2026-12 in November is also what a program that compares month numbers does: add the current month, and
@@ -110,18 +126,26 @@ AC-3 (R2) Refuse a month that has not ended
 
 ## Traceability: every criterion has a test
 
-The criterion's id appears in the name or the docstring of the test that proves it, so anyone can find the test
-from the spec and the spec from the test:
+The criterion's id appears in the name, the docstring, or a comment on the line before the test that proves it, so
+anyone can find the test from the spec and the spec from the test. It is the one id of a plan that delivered code
+may carry:
 
 ```python
-def test_ac3_refuses_a_month_that_has_not_ended():
-    """AC-3: a month that has not ended is refused, and no file is created."""
+def test_export_ac_3_refuses_a_month_that_has_not_ended():
+    """EXPORT-AC-3: a month that has not ended is refused, and no file is created."""
 ```
 
-In frameworks with text names, put the exact id in the name: `it("AC-3: refuses a month that has not ended")`,
-`@DisplayName("AC-3: refuses a month that has not ended")`. `dev grep -F "AC-3" tests/` finds the test.
+In frameworks with text names, put the exact id in the name: `it("EXPORT-AC-3: refuses a month that has not ended")`,
+`@DisplayName("EXPORT-AC-3: refuses a month that has not ended")`. A name with underscores carries the key and the
+number with underscores: `export_ac_3`.
 
-- The **QA engineer (Mouse)** maps each criterion to its test and lists every criterion without one.
+`dev flow check <spec>` reads the ids, never the prose, so it works in any language. Run it from the repository
+(or pass `--tests <folder>`): it lists each criterion no test names, each id in the tests that no spec of the
+project defines, and each bare `AC-<n>` as a warning, and exits 1 on the first two. `--json` gives each criterion
+with its tests (path and line) and its state: `traced`, `untraced`, `deferred`, `unknown` or `bare`.
+
+- The **QA engineer (Mouse)** runs the trace, then judges whether each named test proves its criterion: the trace
+  finds only a missing name, never a weak test.
 - The **Code reviewer (Seraph)** refuses a feature whose criteria have no test.
 
 ## Open questions become decisions
@@ -152,6 +176,8 @@ The hand-off names the spec's path and who takes it next:
 ## Done when
 
 - Every rule is numbered and testable, and every row of the edge-case checklist is answered.
-- Every criterion has an id, the rule it proves, and concrete values in Given/When/Then, and no named wrong program passes.
+- Every criterion has an id `<KEY>-AC-<n>`, the rule it proves, and concrete values in Given/When/Then, and no named
+  wrong program passes.
+- Every slice has its criteria and one "Check it live" line.
 - Open questions were asked as decisions, not guessed, and the spec is revised with the answers.
 - The hand-off names the Software architect, the UX designer, the QA engineer, and the tech lead.

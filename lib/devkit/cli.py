@@ -3210,10 +3210,28 @@ def cmd_flow(a):
         if a.flow_cmd == "check":
             from . import flowdocs
             run = pg.normalize(pg.load_run(*pg.current_session()) or {})
-            found = [(f, x) for f in a.files for x in flowdocs.check(f, run)]
-            for f, x in found:
-                print(f"  {ui.FAIL} {tilde(f)} · {x}")
-            print(f"{len(a.files)} document(s) · " + (f"{len(found)} to settle" if found else "nothing left to settle"))
+            tests = Path(a.tests).expanduser() if a.tests else flowdocs.test_root(Path.cwd())
+            project = pg._project()
+            mine = HANDOFF / "plans" / project if project else None  # the project's specs, when the spec is one
+            docs = []
+            for f in a.files:
+                held = mine if mine and Path(f).expanduser().resolve().is_relative_to(mine.resolve()) else None
+                docs.append({"file": f, **flowdocs.report(f, run, tests, held)})
+            found = sum(len(d["findings"]) for d in docs)
+            warned = sum(len(d["warnings"]) for d in docs)
+            if a.json:
+                print(json.dumps({"documents": [{k: d[k] for k in ("file", "key", "findings", "warnings", "trace")}
+                                                for d in docs], "findings": found, "warnings": warned}, indent=2))
+                return 1 if found else 0
+            for d in docs:
+                for x in d["findings"]:
+                    print(f"  {ui.FAIL} {tilde(d['file'])} · {x}")
+                for x in d["warnings"]:
+                    print(f"  {ui.WARN} {tilde(d['file'])} · {x}")
+                if d["key"]:
+                    print(f"  {flowdocs.trace_line(d)}")
+            print(f"{len(a.files)} document(s) · " + (f"{found} to settle" if found else "nothing left to settle")
+                  + (f" · {warned} warning(s)" if warned else ""))
             return 1 if found else 0
         if a.flow_cmd == "size":
             run = pg.set_size(a.size, a.why or "", a.risk or "")
@@ -5446,8 +5464,11 @@ def build_parser(only: str = None):
     x.add_argument("--why", required=True, help="the reason (kept in the run's history)")
     x = fsp.add_parser("map", help="the architecture of an existing project as its code shows it, and what to ask")
     x.add_argument("--age", action="store_true", help="only say how many commits the map is behind")
-    x = fsp.add_parser("check", help="what a map, decisions, architecture, differences, alignment or gate document lacks")
+    x = fsp.add_parser("check", help="what a map, decisions, architecture, differences, alignment or gate document lacks, "
+                                     "and which criteria of a spec no test names")
     x.add_argument("files", nargs="+")
+    x.add_argument("--tests", metavar="DIR", help="where a spec's tests live (default: the repository of this folder)")
+    x.add_argument("--json", action="store_true", help="each document's findings, warnings and criteria-to-test trace")
     x = fsp.add_parser("decisions", help="name the run's decisions document: the last word, named in later briefs")
     x.add_argument("file")
     x = fsp.add_parser("change", help="tell the working lanes once what the developer changed, after the decisions "

@@ -24,7 +24,7 @@ plans](teams.md#versioned-plans)).
 | Kind | Use it for | Sections |
 | --- | --- | --- |
 | `plan` (default) | A change that spans many files or days | Summary · Context · Goals · Non-goals · Approach · Steps (table: step, owner, estimate, verified by) · Verification · Risks (table: likelihood, impact, mitigation) · Rollout and rollback · Open questions |
-| `spec` | A feature, before anyone builds it | Summary · Problem · Users and scenarios · Requirements (a table of R1…, with must, should, or could) · Out of scope · User experience · API and data · Acceptance criteria (Given … when … then …) · Metrics · Risks and open questions |
+| `spec` | A feature, before anyone builds it | Summary · Problem · Users and scenarios · Requirements (a table of R1…, with must, should, or could) · Slices (each with its criteria and one "Check it live" line) · Out of scope · User experience · API and data · Acceptance criteria (the spec's `- Key:`, then `<KEY>-AC-<n>` Given … when … then …) · Metrics · Risks and open questions |
 | `spike` | A time-boxed question | Question · Timebox · Options to evaluate · Method · Findings · Recommendation (with confidence) |
 | `bugfix` | A bug worth a written fix plan | Symptom · Reproduction · Expected vs. actual · Root cause (with `file:line`) · Fix · Verification · Prevention |
 | `adr` | An architecture decision record | Status · Deciders · Date · Context · Decision · Options considered (table: pros, cons) · Consequences |
@@ -35,7 +35,8 @@ plans](teams.md#versioned-plans)).
 | `gate` | The review before product code | Questions and findings, each settled · Verdict |
 
 `dev flow check <file>` names what one of the last five still lacks (see
-[The crew › How work flows](crew.md#how-work-flows)).
+[The crew › How work flows](crew.md#how-work-flows)). Run on a spec from its repository, it lists each acceptance
+criterion that no test names, and each id in the tests that no spec of the project defines.
 
 ```bash
 dev plan new "Invoice export" --kind spec
