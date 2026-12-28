@@ -559,7 +559,9 @@ class LockAndDriftTests(unittest.TestCase):
         # the refusal is the only record of this attempt: no `accepted` record written before the list write failed
         self.assertEqual([r["outcome"] for r in recs], ["blocked"])  # the audit trail's word for refused
         rec = recs[-1]
-        self.assertIn("not accepted: the acceptance list could not be written ([Errno 28] No space left on device)",
+        self.assertIn("not accepted: the acceptance list could not be written (ext-accepted.json cannot be written: "
+                      "No space left on device in ", rec["detail"])
+        self.assertIn("free space on that disk or make the folder writable, then try again), so it stays as drift",
                       rec["detail"])
 
     def test_each_listed_acceptance_is_cut_to_one_short_line_without_control_characters(self):
