@@ -120,6 +120,11 @@ class _Style:
         else:
             self.amber = "38;5;130" if deep else "38;5;215"
         self.amber_text = self.amber if theme else ""
+        # help, hints and descriptions: ui's quiet role, never faint where the theme is unknown or light (faint is
+        # 3.95:1 on Terminal.app's white); rules alone stay faint (rule())
+        depth = "truecolor" if self.true and theme else "256" if self.true or "256color" in os.environ.get(
+            "TERM", "") else "16"
+        self.quiet = ui._ROLES["quiet"].get((depth, theme or "unknown"), "") if self.color else ""
 
     def _c(self, code, s):
         return f"\x1b[{code}m{s}\x1b[0m" if self.color and code else str(s)
@@ -146,6 +151,12 @@ def bold(s):
 
 
 def dim(s):
+    """Help, hints, descriptions and quiet marks (– ○): the quiet role."""
+    return STYLE._c(STYLE.quiet, s)
+
+
+def rule(s):
+    """Rules and separators only: faint."""
     return STYLE._c("2", s)
 
 
@@ -174,7 +185,7 @@ def step_header(n: int, total: int, title: str, width: int) -> list:
     bar_w = max(10, min(56, width - 4))
     full = round(bar_w * n / max(1, total))
     return [f"  {bold(f'Step {n} of {total}')} {dim('·')} {bold(title)}",
-            "  " + accent("━" * full) + dim("─" * (bar_w - full))]
+            "  " + accent("━" * full) + rule("─" * (bar_w - full))]
 
 
 # --------------------------------------------------------------------------- keys

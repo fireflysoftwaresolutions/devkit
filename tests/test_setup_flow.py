@@ -302,7 +302,7 @@ class ChoicesTests(unittest.TestCase):
         first, last = r.raw.split("Apply this plan?")[0], r.raw.split("Apply this plan?")[-2]
         self.assertNotIn("\x1b[33mAgents", first)
         self.assertIn("\x1b[33mAgents", last)
-        self.assertIn("was Claude Code (no prompts), Codex (no prompts)", plain(last))
+        self.assertIn("was Claude Code and Codex, both without prompts", plain(last))
 
     def test_ac9_quitting_at_the_review_changes_nothing(self):
         """INSTALL-AC-9: Quit without changes: no config file, no command, exit code 1."""
@@ -1683,7 +1683,7 @@ class LineFrontEndTests(unittest.TestCase):
 
 
 GOLDEN_W3_80 = """\
-  ✦ devkit  setup                                       esc back · ctrl-c quits
+  ✦ devkit  setup                                                  ctrl-c quits
 
   Step 1 of 3 · Agents
   ━━━━━━━━━━━━━━━━━━━─────────────────────────────────────
@@ -1706,7 +1706,7 @@ GOLDEN_W3_80 = """\
   ↑↓ move · enter choose · esc back"""
 
 GOLDEN_W3_60 = """\
-  ✦ devkit  setup                   esc back · ctrl-c quits
+  ✦ devkit  setup                              ctrl-c quits
 
   Step 1 of 3 · Agents
   ━━━━━━━━━━━━━━━━━━━─────────────────────────────────────

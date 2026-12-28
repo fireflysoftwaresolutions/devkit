@@ -987,7 +987,7 @@ class InstallScriptTests(unittest.TestCase):
         rc, out = self.m.run(["/bin/bash", str(clone / "install.sh"), "--skip-packages"])
         self.assertEqual(rc, 0, out)
         self.assertIn("not a release: dev install pins it for the hooks only after its tests pass here", out)
-        after = out[out.index("5 of 5  Your setup"):]
+        after = out[out.index("Step 5 of 5 · Choose your agents and tools"):]
         self.assertNotIn("Summary", after)
         self.assertNotIn("exit code", after)
         self.assertNotIn("read-only copy of devkit", after)

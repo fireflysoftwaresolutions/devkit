@@ -690,6 +690,13 @@ def cmd_home(a):
     reg = _reg(prs=True)
     ps = reg["projects"]
     p, w = registry.project_for_cwd(reg, os.getcwd())
+    if not ps and not p:  # an empty workspace: the two ways to start, not a row of zeros
+        print(ui.section("Workspace"))
+        print("  No projects yet.")
+        for cmd, does in (("dev new <name>", "starts a project"), ("dev clone <owner/repo>", "brings one in from GitHub")):
+            print(f"    {ui.bold(cmd.ljust(26))}  {ui.dim(does)}")
+        print(f"\n  {ui.dim('dev status · dev ls · dev dashboard · dev help')}\n")
+        return
     if p:
         co = w or p["main"]
         print(ui.section(p["id"].split("/")[-1] + ui.dim(f"  {p['id']}") if "/" in p["id"] else p["id"]))

@@ -167,13 +167,13 @@ class LastWordsTests(InstallCase):
         rc, out = self.finish(install_skills=skills)
         self.assertEqual(rc, setup.INSTALL_PROBLEMS)
         end = out[out.index("Pinned copies") if "Pinned copies" in out else 0:]
-        self.assertIn("devkit 26.11.3 is installed, but 1 thing did not finish:", end)
+        self.assertIn("devkit 26.11.3 is installed, but 1 part needs you:", end)
         self.assertIn("- Skills: clone example/skills: Could not resolve host", end)
 
     def test_a_clean_install_says_so_and_leaves_nothing_due(self):
         rc, out = self.finish()
         self.assertEqual(rc, 0, out)
-        self.assertIn("devkit 26.11.3 is installed\n", out)
+        self.assertIn("devkit 26.11.3 is installed.\n", out)
         self.assertEqual(setup.install_due(self.src), "")
 
     # an install stopped before its last step (a kill, a required step that failed) stays due: the checkout is at the
@@ -194,7 +194,8 @@ class LastWordsTests(InstallCase):
             raise RuntimeError("settings.json cannot be written")
         rc, out = self.finish(setup_claude=broken)
         self.assertEqual(rc, 1)
-        self.assertIn("devkit 26.11.3 did not finish installing: claude: settings.json cannot be written", out)
+        self.assertIn("devkit 26.11.3 did not finish installing.\n    Reason: claude: settings.json cannot be written",
+                      out)
         self.assertIn("stopped before its last step", setup.install_due(self.src))
         self.finish()
         self.assertEqual(setup.install_due(self.src), "")

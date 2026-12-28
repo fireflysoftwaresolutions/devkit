@@ -49,6 +49,9 @@ Environment:
                 pins a branch only after its tests pass here (bin/dev ci --run), and the installer
                 stops before the sign-in when it would not
   GH_TOKEN      a GitHub token for installs without a terminal (read by the GitHub CLI)
+  DEVKIT_THEME  dark or light: the colors for your terminal's background, when the terminal
+                does not say (Terminal.app does not); the setup gets it too
+  DEVKIT_PLAIN  1: words only, no block-letter wordmark (for a screen reader)
 
 Without a terminal (CI, scripts), it starts at once, Homebrew installs non-interactively, the
 GitHub sign-in is skipped unless the GitHub CLI is already signed in, and the wizard takes every
@@ -58,19 +61,110 @@ EOF
 
 # --------------------------------------------------------------------------- output
 
+# The colors of devkit's roles by the terminal's depth and theme, as lib/devkit/ui.py decides them. The theme comes
+# from DEVKIT_THEME, else COLORFGBG ("fg;bg": bg 7 or 15 is light); truecolor values only with a known theme, and a
+# theme nobody tells takes the values that read on white and on black alike (Terminal.app tells none). C_ACC is the
+# spark (the i's dot, the needs-you !), C_Q quiet text (never faint where the theme is unknown: faint is 3.95:1 on
+# Terminal.app's white), C_DIM rules only. A known theme goes on to the setup in DEVKIT_THEME.
 colors() {
-  C_B="" C_DIM="" C_ACC="" C_OK="" C_WARN="" C_BAD="" C_OFF=""
-  if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
-    C_B=$'\033[1m' C_DIM=$'\033[2m' C_ACC=$'\033[1;38;2;255;179;74m' C_OK=$'\033[32m' C_WARN=$'\033[33m'
-    C_BAD=$'\033[31m' C_OFF=$'\033[0m'
+  local depth=16 spark="" quiet="" good=32 bad=31 bg
+  C_B="" C_DIM="" C_ACC="" C_OK="" C_WARN="" C_BAD="" C_Q="" C_OFF="" THEME=""
+  case "${DEVKIT_THEME:-}" in
+    dark | light) THEME="$DEVKIT_THEME" ;;
+    *)
+      bg="${COLORFGBG:-}"
+      bg="${bg##*;}"
+      case "$bg" in
+        7 | 15) THEME=light ;;
+        '' | *[!0-9]*) ;;
+        *) THEME=dark ;;
+      esac
+      ;;
+  esac
+  if [ -n "$THEME" ]; then export DEVKIT_THEME="$THEME"; fi
+  if [ ! -t 1 ] || [ -n "${NO_COLOR:-}" ] || [ "${TERM:-dumb}" = dumb ]; then return 0; fi
+  case "${COLORTERM:-}" in truecolor | 24bit) depth=24 ;; esac
+  case "$depth/${TERM:-}" in 16/*256color*) depth=256 ;; esac
+  if [ "$depth" = 24 ] && [ -z "$THEME" ]; then depth=256; fi
+  case "$depth/${THEME:-unknown}" in
+    24/dark) spark='38;2;255;179;74' quiet='38;2;191;184;171' good='38;2;124;198;143' bad='38;2;229;103;95' ;;
+    24/light) spark='38;2;163;95;0' quiet='38;2;98;100;91' good='38;2;47;125;74' bad='38;2;179;38;30' ;;
+    256/dark) spark='38;5;215' quiet='38;5;250' good='38;5;114' bad='38;5;203' ;;
+    256/light) spark='38;5;130' quiet='38;5;241' good='38;5;28' bad='38;5;160' ;;
+    256/unknown) spark='38;5;130' good='38;5;28' bad='38;5;160' ;;
+    16/dark) spark=33 quiet=2 ;;
+  esac
+  C_B=$'\033[1m' C_DIM=$'\033[2m' C_OFF=$'\033[0m'
+  C_ACC=$'\033[1'"${spark:+;$spark}m" C_OK=$'\033['"${good}m" C_BAD=$'\033['"${bad}m"
+  C_WARN="$C_ACC"
+  if [ -n "$quiet" ]; then C_Q=$'\033['"${quiet}m"; fi
+}
+
+# Whether the terminal shows UTF-8: the locale's variables, else `locale charmap`.
+is_utf8() {
+  case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    *[Uu][Tt][Ff]-8* | *[Uu][Tt][Ff]8*) return 0 ;;
+  esac
+  [ "$(locale charmap 2>/dev/null || true)" = UTF-8 ]
+}
+
+# The first lines: in a terminal that shows UTF-8, the wordmark with the i's dot in the spark, the tagline, then
+# "devkit installer" (with the version of a checkout, $1) quiet; the words alone without a terminal, with TERM=dumb,
+# without UTF-8 or with DEVKIT_PLAIN set (a screen reader reads ▀▄█ as "upper half block").
+banner() {
+  local meta="devkit installer${1:+ $1}" tagline="Every repo in its place. Every agent on the same page."
+  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && { [ -z "${DEVKIT_PLAIN:-}" ] || [ "$DEVKIT_PLAIN" = 0 ]; } &&
+    is_utf8; then
+    printf '\n      ██                  ██      %s▀▀%s   ▄▄\n' "$C_ACC" "$C_OFF"
+    printf '  ▄█▀▀██  ▄█▀▀█▄  ██  ██  ██ ▄█▀  ██  ▀██▀▀\n'
+    printf '  ██  ██  ██▀▀▀▀  ▀█  █▀  ██▀█▄   ██   ██\n'
+    printf '  ▀█▄▄██  ▀█▄▄▄▄   ▀██▀   ██  ██  ██   ▀█▄▄\n'
+    printf '\n  %s\n  %s%s%s\n' "$tagline" "$C_Q" "$meta" "$C_OFF"
+  else
+    printf '%s\n%s\n' "$meta" "$tagline"
   fi
 }
 
-# One of the five steps: "N of 5  <name>", then, on a first run, one plain sentence on what it does and why.
+# The text width: the window's columns, at most 100, minus 1; 80 columns when the window does not say.
+text_width() {
+  local cols
+  cols="$( (stty size 2>/dev/null </dev/tty) 2>/dev/null | cut -d ' ' -f 2 || true)"
+  case "$cols" in
+    '' | *[!0-9]* | 0) cols=80 ;;
+  esac
+  if [ "$cols" -gt 100 ]; then cols=100; fi
+  printf '%s\n' "$((cols - 1))"
+}
+
+# Text wrapped between words at the text width: `indent` spaces before each line, at most `max` lines (0: all).
+wrapped() {
+  local text="$1" indent="${2:-4}" max="${3:-0}" pad
+  pad="$(printf '%*s' "$indent" '')"
+  printf '%s\n' "$text" | fold -s -w "$((TW - indent))" | sed -e 's/ *$//' -e "s/^/$pad/" |
+    awk -v m="$max" 'm == 0 || NR <= m'
+}
+
+# A notice's first line: `mark` (a colored glyph), then the sentence in bold, wrapped under itself.
+headline() {
+  printf '%s\n' "$2" | fold -s -w "$((TW - 4))" | sed -e 's/ *$//' | {
+    first=1
+    while IFS= read -r line; do
+      if [ "$first" = 1 ]; then printf '  %s %s%s%s\n' "$1" "$C_B" "$line" "$C_OFF"; else
+        printf '    %s%s%s\n' "$C_B" "$line" "$C_OFF"; fi
+      first=0
+    done
+  }
+}
+
+# A command or path to copy, on a line of its own, never wrapped.
+cmd_line() { printf '      %s%s%s\n' "$C_B" "$1" "$C_OFF"; }
+
+# One of the five steps: "Step N of 5 · <name>", with the names the welcome lists, then, on a first run, one quiet
+# sentence on what it does and why.
 step() {
-  STEP="$2"
-  printf '\n%s%s of 5  %s%s\n' "$C_B" "$1" "$2" "$C_OFF"
-  if [ "$FIRST" = 1 ] && [ -n "${3:-}" ]; then printf '  %s%s%s\n' "$C_DIM" "$3" "$C_OFF"; fi
+  STEP_N="$1" STEP="$2"
+  printf '\n  %sStep %s of 5 · %s%s\n' "$C_B" "$1" "$2" "$C_OFF"
+  if [ "$FIRST" = 1 ] && [ -n "${3:-}" ]; then printf '  %s%s%s\n' "$C_Q" "$3" "$C_OFF"; fi
 }
 ok()   { printf '  %s✓%s %s\n' "$C_OK" "$C_OFF" "$*"; }
 note() { printf '  %s!%s %s\n' "$C_WARN" "$C_OFF" "$*"; }
@@ -83,9 +177,10 @@ tildify() {
   esac
 }
 
-# In a terminal, a line that says what runs now (a command whose output goes to the log); unbusy clears it.
+# In a terminal, a quiet line that says what runs now (a command whose output goes to the log), such as "Installing
+# the GitHub CLI (a few minutes)"; unbusy clears it. No spinner glyph: one that cannot turn reads as a hang.
 busy() {
-  if [ -t 1 ]; then printf '  %s⠹%s %s' "$C_ACC" "$C_OFF" "$1"; BUSY=1; fi
+  if [ -t 1 ]; then printf '  %s%s%s' "$C_Q" "$1" "$C_OFF"; BUSY=1; fi
 }
 unbusy() {
   if [ "$BUSY" = 1 ]; then printf '\r\033[K'; BUSY=0; fi
@@ -152,28 +247,33 @@ run_logged() {
   log_done
 }
 
-# A step that did not finish: what did not happen, the reason (the failed command's own error line from the log, or
-# `reason`), the fix, and where the full output is. Exits 1: every step of the installer is needed for the next.
+# A step that did not finish: which step, the reason (`what` did not happen, then the failed command's own error line
+# from the log, or `reason`), wrapped at the text width and cut at 3 lines, the fix with the command on a line of its
+# own, and where the full output is. Exits 1: every step of the installer is needed for the next.
 fail_step() {
-  local what="$1" rc="$2" cmd="${3:-the command}" reason="${4:-}"
+  local what="$1" rc="$2" cmd="${3:-the command}" reason="${4:-}" title="The installer did not finish."
   trap - ERR INT
   unbusy
   drop_download
   [ -n "$reason" ] || reason="$(tail -n +"$((LOG_MARK + 1))" "$LOG" 2>/dev/null | error_line || true)"
   [ -n "$reason" ] || reason="$cmd stopped with exit code $rc and gave no reason."
+  if [ -n "$what" ]; then reason="${what%.}: $reason"; fi
+  if [ -n "$STEP_N" ]; then title="Step $STEP_N of 5 did not finish: $STEP"; fi
   {
-    printf '\n'
-    printf '  %s✗%s %s\n' "$C_BAD" "$C_OFF" "$what"
-    printf '    Reason: %s\n' "$reason"
+    printf '\n  %s✗%s %s%s%s\n' "$C_BAD" "$C_OFF" "$C_B" "$title" "$C_OFF"
+    wrapped "Reason: $reason" 4 3
     if [ "$DOWNLOADED" = 1 ]; then
-      printf '    Fix: run the installer again:\n      %s\n' "$(again_cmd)"
+      printf '    Fix: run the installer again; finished steps are not repeated:\n'
+      cmd_line "$(again_cmd)"
     else
-      printf '    Fix: run the installer again (the same command you started with).\n'
+      wrapped "Fix: run the same command you started with again; finished steps are not repeated."
     fi
-    printf '    If it fails the same way, send the full output file to your devkit contact.\n'
-    printf '    Running it again is safe: finished steps are not repeated.\n'
-    if [ "$LOG" != /dev/null ]; then printf '    Full output: %s\n' "$(tildify "$LOG")"; fi
-    printf '\n'
+    if [ "$LOG" != /dev/null ]; then
+      printf '    Full output: %s\n' "$(tildify "$LOG")"
+      printf '    If it fails the same way, send that file to your devkit contact.\n\n'
+    else
+      printf '    If it fails the same way, send this output to your devkit contact.\n\n'
+    fi
   } >&2
   exit 1
 }
@@ -183,7 +283,7 @@ fail_step() {
 on_error() {
   local rc=$? cmd="$BASH_COMMAND"
   [ "${BASH_SUBSHELL:-0}" -eq 0 ] || exit "$rc"
-  fail_step "\"$STEP\" did not finish." "$rc" "$cmd"
+  fail_step "" "$rc" "$cmd"
 }
 
 # Ctrl+C during a step: it stops there; what is done stays done.
@@ -194,14 +294,18 @@ on_interrupt() {
   drop_download
   {
     printf '\n'
-    printf '  %s!%s Stopped during "%s".\n' "$C_WARN" "$C_OFF" "$STEP"
-    printf '    Nothing is broken.\n'
-    if [ "$DOWNLOADED" = 1 ]; then
-      printf '    To continue, run:  %s\n' "$(again_cmd)"
-      printf '    Finished steps are not repeated.\n\n'
+    if [ -n "$STEP_N" ]; then
+      headline "${C_WARN}!${C_OFF}" "Stopped during step $STEP_N of 5, $STEP. Nothing is broken."
     else
-      printf '    To continue, run the same command again. Finished steps are not repeated.\n\n'
+      headline "${C_WARN}!${C_OFF}" "Stopped. Nothing is broken."
     fi
+    if [ "$DOWNLOADED" = 1 ]; then
+      printf '    To go on, run this; finished steps are not repeated:\n'
+      cmd_line "$(again_cmd)"
+    else
+      wrapped "To go on, run the same command you started with again; finished steps are not repeated."
+    fi
+    printf '\n'
   } >&2
   exit 130
 }
@@ -269,36 +373,49 @@ tools_present() {
   command -v git >/dev/null 2>&1 && command -v gh >/dev/null 2>&1 && [ -x "$(dirname "$(dirname "$b")")/bin/python3" ]
 }
 
-# The consent: what the installer will do, then it waits for Enter. Ctrl+C here ends it with nothing changed.
+# The consent: what the installer will do, in the five steps' own names, then it waits for Enter. Ctrl+C here ends it
+# with nothing changed. On a run after an earlier one, the steps already done say so at the right edge.
 welcome() {
-  local tools=0 done_mark=" ${C_DIM}(already done)${C_OFF}" where
+  local tools=0 where
   where="$(tildify "$DEVKIT_HOME")"
   if tools_present; then tools=1; fi
   printf '\n'
   if [ "$tools" = 1 ] && [ "$DOWNLOADED" = 1 ]; then
-    printf 'This sets up devkit on this Mac.\nThis takes a minute, then continues your setup.\n\n'
+    wrapped "This goes on with your setup. Steps 1 to 3 are done, so it takes a minute before the setup opens." 2
+    printf '\n'
+    plan_row 1 "Check this Mac" 1
   else
-    printf 'This sets up devkit on this Mac. It takes about 15 to 30 minutes, most of it\ninstalling on its own.\n\n'
+    wrapped "This sets up devkit on this Mac in five steps. It takes 15 to 30 minutes, most of it installing on its own." 2
+    printf '\n'
+    plan_row 1 "Check this Mac"
   fi
-  printf '  %s1%s  Check this Mac\n' "$C_DIM" "$C_OFF"
-  if [ "$tools" = 1 ]; then
-    printf '  %s2%s  Install Homebrew, git, Python and the GitHub CLI%s\n' "$C_DIM" "$C_OFF" "$done_mark"
-  else
-    printf '  %s2%s  Install Homebrew, git, Python and the GitHub CLI, if they are missing\n' "$C_DIM" "$C_OFF"
-  fi
-  if [ "$DOWNLOADED" = 1 ]; then
-    printf '  %s3%s  Download devkit to %s%s\n' "$C_DIM" "$C_OFF" "$where" "$done_mark"
-  else
-    printf '  %s3%s  Download devkit to %s\n' "$C_DIM" "$C_OFF" "$where"
-  fi
-  printf '  %s4%s  Sign you in to GitHub, in your browser\n' "$C_DIM" "$C_OFF"
-  printf '  %s5%s  Ask which agents and tools you use, then install and set them up\n\n' "$C_DIM" "$C_OFF"
-  if ! find_brew >/dev/null; then printf 'Your Mac password may be asked once, to install Homebrew.\n'; fi
-  printf 'Nothing has changed yet.\n\n'
+  if [ "$tools" = 1 ]; then plan_row 2 "Install the developer tools" 1; else
+    plan_row 2 "Install the developer tools: Homebrew, git, Python and the GitHub CLI"; fi
+  if [ "$DOWNLOADED" = 1 ]; then plan_row 3 "Download devkit" 1; else plan_row 3 "Download devkit to $where"; fi
+  plan_row 4 "Sign in to GitHub, in your browser"
+  plan_row 5 "Choose your agents and tools, then install them"
+  printf '\n'
+  wrapped "In step 5 you choose and review everything before it is installed." 2
+  if ! find_brew >/dev/null; then wrapped "Homebrew may ask once for the password you use to log in to this Mac." 2; fi
+  wrapped "Nothing has changed yet." 2
+  printf '\n'
   trap welcome_stopped INT
-  printf '%sPress Enter%s to start, or Ctrl+C to stop. ' "$C_B" "$C_OFF"
+  printf '  %sPress Enter%s to start, or %sCtrl+C%s to stop. ' "$C_B" "$C_OFF" "$C_B" "$C_OFF"
   if ! read_answer; then welcome_stopped; fi
   trap - INT
+}
+
+# One step of the welcome's plan: its number, quiet, and its name; a step already done ($3 = 1) is quiet too and
+# says "done" at the right edge of the text width.
+plan_row() {
+  local pad
+  if [ "${3:-0}" = 1 ]; then
+    pad=$((TW - 7 - ${#2} - 4))
+    if [ "$pad" -lt 2 ]; then pad=2; fi
+    printf '    %s%s  %s%*s%s%s\n' "$C_Q" "$1" "$2" "$pad" '' 'done' "$C_OFF"
+  else
+    printf '    %s%s%s  %s\n' "$C_Q" "$1" "$C_OFF" "$2"
+  fi
 }
 
 welcome_stopped() {
@@ -378,7 +495,7 @@ refuse_unsupported_mac() {
 
 # Step 1: what refuse_unsupported_mac found, said once the person chose to start.
 check_mac() {
-  step 1 "This Mac" "devkit runs on macOS; this checks the system before anything changes."
+  step 1 "Check this Mac" "devkit runs on macOS; this checks the system before anything changes."
   local arch ver
   case "$MACHINE" in
     arm64) arch="Apple silicon" ;;
@@ -409,8 +526,7 @@ find_brew() {
 }
 
 prepare_tools() {
-  step 2 "Homebrew, git, Python and the GitHub CLI" \
-    "devkit needs git, Python and the GitHub CLI; Homebrew installs them."
+  step 2 "Install the developer tools" "devkit needs git, Python and the GitHub CLI; Homebrew installs them."
   ensure_homebrew
   ensure_tools
 }
@@ -426,8 +542,12 @@ ensure_homebrew() {
       export NONINTERACTIVE=1
     elif [ "$YES" = 1 ]; then
       # --yes: Homebrew's installer asks nothing (NONINTERACTIVE, so no "Press RETURN"), and its sudo then cannot ask
-      # for the password: sudo asks for it here, once, and Homebrew's sudo uses that sign-in.
-      with_tty sudo -v || fail_step "Homebrew did not install." $? sudo \
+      # for the password: sudo asks for it here, once, and Homebrew's sudo uses that sign-in. Homebrew clears a
+      # sign-in only when none was cached as it started, so one cached here would stay for every later step (the
+      # setup, brew bundle, npm's install scripts, the agents' installers): when nobody had signed in before
+      # (sudo -n -v fails), the installer clears it again (forget_sudo).
+      if ! with_tty "$SUDO" -n -v 2>/dev/null; then SUDO_OURS=1; fi
+      with_tty "$SUDO" -v || fail_step "Homebrew did not install." $? sudo \
         "sudo did not accept the password, or this account is not an administrator of this Mac."
       export NONINTERACTIVE=1
     fi
@@ -436,6 +556,7 @@ ensure_homebrew() {
     log_done
     # Homebrew's installer talks to the person (the password), so its output stays on the screen.
     with_tty /bin/bash -c "$installer" || rc=$?
+    forget_sudo
     [ "$rc" = 0 ] || fail_step "Homebrew did not install." "$rc" "Homebrew's installer" \
       "Homebrew's installer stopped; its own messages are above."
     brew_bin="$(find_brew)" || die "Homebrew's installer finished, but brew is in neither /opt/homebrew nor /usr/local."
@@ -446,6 +567,12 @@ ensure_homebrew() {
   v="$(brew --version)"
   ok "${v%%$'\n'*} in $BREW_PREFIX"
   analytics_off
+}
+
+# The admin sign-in the installer cached for Homebrew's installer (SUDO_OURS), cleared: right after that installer,
+# whatever its result, and again when the installer ends (a failed step, Ctrl+C, the end), best effort.
+forget_sudo() {
+  if [ "$SUDO_OURS" = 1 ]; then with_tty "$SUDO" -k 2>/dev/null || true; fi
 }
 
 # HOMEBREW_NO_ANALYTICS reaches only the commands of this installer and devkit's agents and shell: Homebrew's own
@@ -475,7 +602,7 @@ add_brew_to_zprofile() {
 # Installs one Homebrew formula, its output in the log. Homebrew asks nothing: the welcome was the consent, and
 # HOMEBREW_NO_ASK turns off its "Do you want to proceed?".
 install_formula() {
-  busy "Installing $1 …"
+  busy "Installing $1 (a few minutes)"
   run_logged "$1 did not install." brew install "$2"
 }
 
@@ -499,7 +626,7 @@ ensure_tools() {
 }
 
 get_devkit() {
-  step 3 "devkit" "devkit itself: the newest release, in your Development folder."
+  step 3 "Download devkit" "The newest release, in your Development folder."
   local ref tags where at
   where="$(tildify "$DEVKIT_HOME")"
   if unfinished_clone; then rm -rf "$DEVKIT_HOME"; fi
@@ -513,7 +640,7 @@ get_devkit() {
     die "$where exists and is not a git checkout, so it was left untouched. Move it away, or choose another folder with DEVKIT_HOME."
   fi
   ref="${DEVKIT_REF:-}"
-  busy "Downloading devkit …"
+  busy "Downloading devkit"
   if [ -z "$ref" ]; then
     log_start git ls-remote --tags --refs "$DEVKIT_REPO"
     tags="$(git ls-remote --tags --refs "$DEVKIT_REPO" 2>>"$LOG")" || fail_step "devkit did not download." $? git
@@ -608,7 +735,7 @@ update_existing() {
     fi
     return 0
   fi
-  busy "Looking for a newer devkit …"
+  busy "Looking for a newer devkit"
   run_logged "devkit did not update." git -C "$DEVKIT_HOME" fetch --quiet --tags
   unbusy
   target="${DEVKIT_REF:-}"
@@ -629,7 +756,7 @@ update_existing() {
 }
 
 use_checkout() {
-  step 3 "devkit" "devkit itself: the checkout this script is in."
+  step 3 "Download devkit" "devkit itself: the checkout this script is in."
   ok "this checkout: $(tildify "$DEVKIT_HOME") ($(describe))"
   if [ -z "$(git -C "$DEVKIT_HOME" tag --points-at HEAD 2>/dev/null | newest_release || true)" ]; then
     note "not a release: dev install pins it for the hooks only after its tests pass here (bin/dev ci --run)"
@@ -642,7 +769,7 @@ use_checkout() {
 # (any exit code but 0 and 1) goes on, and its wizard reports a refused pin as before.
 check_pin() {
   local says rc=0 reason
-  busy "Checking that dev install accepts this checkout …"
+  busy "Checking that dev install accepts this checkout"
   says="$("$PY" "$DEVKIT_HOME/bin/dev" install --check-pin </dev/null 2>&1)" || rc=$?
   unbusy
   [ "$rc" = 1 ] || return 0
@@ -694,6 +821,7 @@ say_install_left() {
 on_exit() {
   local rc=$?
   trap - EXIT ERR
+  forget_sudo || true
   say_install_left || true
   exit "$rc"
 }
@@ -712,12 +840,12 @@ gh_signed_in() {
 # Sets GITHUB=0 when the GitHub CLI is not signed in and there is no terminal to sign in from. In a terminal, a
 # sign-in that does not finish offers to try again or to quit; the installer never goes on without GitHub.
 sign_in_github() {
-  step 4 "GitHub sign-in"
+  step 4 "Sign in to GitHub"
   local login
   GITHUB=1
   if ! gh_signed_in; then
     if [ -z "$TTY" ]; then
-      note "no terminal to sign in from: skipped"
+      printf '  %s–%s Skipped: there is no terminal to sign in from.\n' "$C_Q" "$C_OFF"
       GITHUB=0
       return 0
     fi
@@ -728,34 +856,55 @@ sign_in_github() {
 }
 
 github_login() {
-  local help clip=() code="Type the one-time code shown below."
+  local help clip=() code='Type the one-time code. It is on the line that starts with "First copy".'
   help="$(gh auth login --help 2>/dev/null || true)"
   case "$help" in
-    *--clipboard*) clip=(--clipboard) code="Paste the one-time code shown below (it is copied for you)." ;;
+    *--clipboard*)
+      clip=(--clipboard)
+      code='Paste the one-time code. It is on the line that starts with "First copy", and it is copied for you.'
+      ;;
   esac
-  printf '  %sdevkit keeps your project notes in a private GitHub repository.%s\n\n' "$C_DIM" "$C_OFF"
-  printf '  Your browser opens GitHub. There:\n'
-  printf '    1. %s\n' "$code"
-  printf "    2. Choose Authorize. If your company's organization is listed,\n"
-  printf '       authorize it too.\n'
+  printf '  %sdevkit keeps your project notes in a private GitHub repository.%s\n\n' "$C_Q" "$C_OFF"
+  numbered 1 "Press Enter when the GitHub CLI asks; your browser opens GitHub."
+  numbered 2 "$code"
+  numbered 3 "Choose Authorize. If your company's organization is listed, authorize it too."
   printf '  Then come back here. This waits up to 10 minutes; Ctrl+C stops it.\n\n'
   while :; do
+    # gh's own lines stay as gh writes them, at column 0 (its prompt has no newline), between two quiet rules
+    printf '  %sGitHub CLI%s %s%s%s\n' "$C_Q" "$C_OFF" "$C_DIM" "$(rule $((TW - 13)))" "$C_OFF"
     gh_login ${clip[@]+"${clip[@]}"}
+    printf '  %s%s%s\n' "$C_DIM" "$(rule $((TW - 2)))" "$C_OFF"
     if [ "$GH_RC" = 0 ] && gh_signed_in; then return 0; fi
-    printf '\n  %s✗%s You are not signed in to GitHub.\n' "$C_BAD" "$C_OFF"
-    printf '    Reason: %s\n' "$GH_REASON"
-    printf '    devkit needs GitHub for your project notes, so it cannot go on without it.\n\n'
-    printf '  Press Enter to try again, or type q and press Enter to quit. '
+    printf '\n'
+    headline "${C_BAD}✗${C_OFF}" "You are not signed in to GitHub."
+    wrapped "Reason: $GH_REASON"
+    wrapped "devkit needs GitHub for your project notes, so the setup cannot go on without it."
+    printf '\n  Press Enter to try again, or type q and press Enter to quit. '
     read_answer || ANSWER=q
     case "$ANSWER" in
       q | Q | quit)
-        printf '\n  Stopped before setup. devkit is downloaded; nothing else is set up yet.\n'
-        printf '  To continue, run:  %s\n\n' "$(again_cmd)"
+        printf '\n'
+        headline "${C_WARN}!${C_OFF}" "Stopped before the setup. devkit is downloaded; nothing else is set up."
+        printf '    To go on later, run:\n'
+        cmd_line "$(again_cmd)"
+        printf '\n'
         exit 2
         ;;
     esac
     printf '\n'
   done
+}
+
+# "  N. <text>", the text wrapped under itself.
+numbered() {
+  printf '%s\n' "$2" | fold -s -w "$((TW - 5))" | sed -e 's/ *$//' -e "1s/^/  $1. /" -e '2,$s/^/     /'
+}
+
+# A rule of n box-drawing characters.
+rule() {
+  local out="" i=0
+  while [ "$i" -lt "$1" ]; do out="${out}─"; i=$((i + 1)); done
+  printf '%s' "$out"
 }
 
 # One browser sign-in to GitHub, with the terminal for its questions, its error lines kept, and a time limit (a
@@ -810,17 +959,16 @@ gh_login() {
   rm -rf "$dir"
 }
 
+# Without a terminal, or with --yes, the installer adds no line of its own: the setup's notice says why it asks
+# nothing and how to choose instead.
 run_setup() {
-  step 5 "Your setup"
+  step 5 "Choose your agents and tools"
   local args=()
   args=(${SETUP_ARGS[@]+"${SETUP_ARGS[@]}"})
   if [ -z "$TTY" ] && [ "$YES" = 0 ]; then
-    note "no terminal for questions: the wizard takes every default (--yes)"
     args+=(--yes)
-  elif [ "$YES" = 1 ]; then
-    printf '  Opening the setup wizard: it takes every default (--yes).\n'
-  else
-    printf '  Opening the setup wizard. Press Enter to keep a recommended answer.\n'
+  elif [ "$YES" = 0 ]; then
+    wrapped "The setup opens full screen: ↑↓ to move, Enter to choose. Nothing is installed until you choose Apply." 2
   fi
   # The wizard's "run it again" lines name this local installer; DEVKIT_MOVED_FROM, the version this run moved the
   # checkout from, lets its quit and failure texts say that the agents still run that version.
@@ -841,21 +989,25 @@ summary() {
   printf '\n'
   case "$1" in
     no-setup)
-      note "devkit is downloaded; nothing else is set up yet (--no-setup)."
-      printf '    To set it up, run:  %s\n\n' "$(tildify "$DEVKIT_HOME/install.sh")"
+      headline "${C_WARN}!${C_OFF}" "devkit is downloaded; nothing else is set up yet (--no-setup)."
+      printf '    To set it up, run:\n'
+      cmd_line "$(tildify "$DEVKIT_HOME/install.sh")"
+      printf '\n'
       ;;
     no-github)
-      note "Not finished: the GitHub CLI is not signed in, and there is no terminal to sign in from."
-      printf '\n  %sTo finish%s, in a terminal:\n' "$C_B" "$C_OFF"
-      printf '  1. gh auth login -h github.com -p https -w -s repo,read:org,workflow,gist   (or set GH_TOKEN)\n'
-      printf '  2. %s\n\n' "$(again_cmd)"
+      headline "${C_WARN}!${C_OFF}" "Not finished: the GitHub CLI is not signed in, and there is no terminal to sign in from."
+      printf '    To finish, in a terminal, run these two commands:\n'
+      cmd_line "gh auth login -h github.com -p https -w -s repo,read:org,workflow,gist"
+      cmd_line "$(again_cmd)"
+      printf '    In CI, set GH_TOKEN instead of the first command.\n\n'
       ;;
     wizard)
       {
-        printf '  %s✗%s The setup wizard could not start.\n' "$C_BAD" "$C_OFF"
-        printf '    Reason: dev setup stopped with exit code %s before its own summary.\n' "$SETUP_RC"
-        printf '    Full output: %s\n' "$(tildify "$log")"
-        printf '    To try again, run:  %s\n\n' "$(again_cmd)"
+        headline "${C_BAD}✗${C_OFF}" "The setup could not start."
+        wrapped "Reason: dev setup stopped with exit code $SETUP_RC before its own summary."
+        printf '    Fix: run the installer again; finished steps are not repeated:\n'
+        cmd_line "$(again_cmd)"
+        printf '    Full output: %s\n\n' "$(tildify "$log")"
       } >&2
       ;;
   esac
@@ -874,12 +1026,14 @@ main() {
   # Test hooks only; not supported settings. DEVKIT_TEST_BREW_PATHS: "<Apple silicon brew>:<Intel brew>" in a
   # temporary folder, so that the tests never reach this Mac's Homebrew; find_brew skips an entry that is not an
   # absolute path. DEVKIT_TEST_GH_LIMIT: the GitHub sign-in's time limit in seconds (gh_login), instead of 10 minutes.
+  # DEVKIT_TEST_SUDO: a stand-in for /usr/bin/sudo, the only sudo the installer calls (never one first on PATH).
   # (Parameter expansion, not a here-string: bash 3.2 writes a here-string to a temporary file, which a full disk
   # refuses.)
   if [ -n "${DEVKIT_TEST_BREW_PATHS:-}" ]; then
     BREW_ARM="${DEVKIT_TEST_BREW_PATHS%%:*}" BREW_INTEL="${DEVKIT_TEST_BREW_PATHS#*:}"
   fi
-  SETUP_ARGS=() NO_SETUP=0 YES=0 STEP="start" BREW_PREFIX="" PY="" SETUP_RC=0 GITHUB=0 BUSY=0 MACHINE=""
+  SUDO="${DEVKIT_TEST_SUDO:-/usr/bin/sudo}" SUDO_OURS=0
+  SETUP_ARGS=() NO_SETUP=0 YES=0 STEP="start" STEP_N="" TW=79 BREW_PREFIX="" PY="" SETUP_RC=0 GITHUB=0 BUSY=0 MACHINE=""
   LOG=/dev/null LOG_MARK=0 DOWNLOAD="" DOWNLOADED=0 FIRST=1 ARGS="" READER="" MOVED_FROM=""
   # each argument quoted for the shell, so that "run it again" gives back an argument with spaces whole
   if [ "$#" -gt 0 ]; then ARGS="$(printf '%q ' "$@")" && ARGS="${ARGS% }"; fi
@@ -893,7 +1047,7 @@ main() {
     esac
   done
   colors
-  printf '%sdevkit installer%s\n' "$C_B" "$C_OFF"
+  TW="$(text_width)"
 
   # From a clone (./install.sh): set up that checkout. Through a pipe, or as a file on its own: get devkit first.
   src="${BASH_SOURCE[0]:-}"
@@ -910,6 +1064,7 @@ main() {
     DEVKIT_REPO="${DEVKIT_REPO:-$DEFAULT_REPO}"
     if [ -e "$DEVKIT_HOME/.git" ] && [ -f "$DEVKIT_HOME/bin/dev" ]; then DOWNLOADED=1; fi
   fi
+  if [ "$MODE" = local ]; then banner "$(cat "$DEVKIT_HOME/VERSION" 2>/dev/null || true)"; else banner; fi
   if [ "$DOWNLOADED" = 1 ] && tools_present; then FIRST=0; fi
 
   # Questions go to the terminal, also when this script arrives through a pipe; without a terminal, nothing asks.

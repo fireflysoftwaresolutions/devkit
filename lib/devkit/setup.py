@@ -133,10 +133,13 @@ class quiet_mode:
 
 FAILED = []  # (the step, what it said) of each ✗ line since `dev install` started, for its last words
 _STEP = [""]
+_PART = [""]  # the part of run_install that runs now ("skills"), the id `dev install --only` takes
+PART_OF = {}  # each step header printed since `dev install` started -> its part's id, for the fix in the last words
 
 
 def step(title):
     _STEP[0] = title
+    PART_OF[title] = _PART[0]
     if not _QUIET[0]:
         print(f"\n{ui.bold(ui.cyan('▸'))} {ui.bold(title)}")
 
@@ -149,6 +152,13 @@ def done(msg):
 def note(msg):
     if not _QUIET[0]:
         print(f"  {ui.WARN} {msg}")
+
+
+def skipped(msg):
+    """A part with nothing to do here (the app is not installed, the agent is off): a neutral line, never a warning;
+    the wizard shows no row for it."""
+    if not _QUIET[0]:
+        print(f"  {ui.dim(ui.glyph('none'))} {msg}: skipped")
 
 
 def fail(msg):
@@ -887,6 +897,10 @@ def record_commit_template(answer: str, added=()) -> None:
                  + "\n")
 
 
+def _repos(n: int) -> str:
+    return f"{n} repositor{'y' if n == 1 else 'ies'}"
+
+
 def _names(rs) -> str:
     return ", ".join(Path(r).name for r in rs[:6]) + (f" (+{len(rs) - 6} more)" if len(rs) > 6 else "")
 
@@ -955,7 +969,7 @@ def offer_commit_template(repos=None, ask=None, say=None, interactive=None, answ
         else:
             report("note", f"{Path(r).name}: git config commit.template failed: {err}")
     record_commit_template("yes", res["set"])
-    report("done", f"commit.template set in {len(res['set'])} repositories: {_names(res['set'])} · "
+    report("done", f"commit.template set in {_repos(len(res['set']))}: {_names(res['set'])} · "
                    f"{len(ours) + len(res['set'])} use devkit's{kept} · take it out: dev setup commit-template --remove")
     return res
 
@@ -969,7 +983,7 @@ def setup_commit_template(assume_yes: bool = False, remove: bool = False, ask=No
         ours, _, _ = _commit_template_rows(repos)
         gone = [r for r in ours if core.git(r, "config", "--local", "--unset", "commit.template")[0] == 0]
         record_commit_template("no")
-        say(f"  {ui.OK} devkit's commit template is off; taken out of {len(gone)} repositories"
+        say(f"  {ui.OK} devkit's commit template is off; taken out of {_repos(len(gone))}"
             + (f": {_names(gone)}" if gone else "") + ". Turn it on again: dev setup commit-template")
         return 0
     if not assume_yes:
@@ -1989,7 +2003,7 @@ def _install_skills():
     managed_f.write_text(json.dumps({n: sorted(only.get(n, {"claude", "codex"})) for n in sorted(wanted)}))
     both = [n for n in wanted if n not in only]
     extra = "; " + ", ".join(f"{n} → {'/'.join(sorted(a))} only" for n, a in sorted(only.items())) if only else ""
-    done(f"{len(both)} skills linked into {tilde(CLAUDE_HOME / 'skills')} and {tilde(AGENTS_HOME / 'skills')}{extra}")
+    _skills_said(len(both), extra, failed_here=any(t == _STEP[0] for t, _ in FAILED))
     print("    " + ui.dim(", ".join(sorted(wanted))))
 
 
@@ -2139,6 +2153,18 @@ def write_claude_settings(include_hooks=True):
                 from None
     _note_defaults_written(new)
     return new != cur
+
+
+def _skills_said(linked: int, extra: str = "", failed_here: bool = False):
+    """How many skills the agents have now: a check mark only when some are linked and none of them failed."""
+    if not linked:
+        note("No skills linked: the skill sources could not be read (above); dev install --only skills tries again")
+        return
+    said = f"{linked} skills linked into {tilde(CLAUDE_HOME / 'skills')} and {tilde(AGENTS_HOME / 'skills')}{extra}"
+    if failed_here:
+        note(f"{said}; the ones above are not")
+    else:
+        done(said)
 
 
 def _plugins_said(there: int, missing: int):
@@ -3408,11 +3434,11 @@ def setup_desktop():
     the outcome (installed and current, opened for install, or how to install it by hand), which the wizard shows."""
     step(DESKTOP_STEP)
     if not agent_on("claude"):
-        note("Claude is turned off in devkit — skipped")
+        skipped("Claude is turned off in devkit")
         return
     app = claude_app()
     if not app:
-        note("Claude Desktop is not installed — skipped")
+        skipped("Claude Desktop is not installed")
         return
     from . import desktop
     st = desktop.status()
@@ -3833,7 +3859,8 @@ def run_install(only=None, unverified_why=None, version=None, as_pinned=False, c
         fail(str(e))
         return 2
     if not as_pinned:
-        print(ui.banner("install"))
+        if sys.stdout.isatty():  # a person's terminal; the wizard and a log read the part lines alone
+            print(ui.header("install", right=core.VERSION))
         from . import hooks
         if not hooks.confirm_restart(assume_yes=assume_yes):
             fail("stopped before any change: restart those sessions, or run dev install again and go on")
@@ -3893,9 +3920,11 @@ def _run_install(only, unverified_why, version, as_pinned, commit_template, assu
     FAILED.clear()
     EXT_CHANGED.clear()
     PIN_MOVES.clear()  # this run's moves only (move_npm_pins), for the summary below
+    PART_OF.clear()
     for name, fn in steps:
         if only and name not in only:
             continue
+        _PART[0] = name
         if name == "tools" and skip_packages:
             note("package installation skipped for this run; saved tool selections stay unchanged")
             continue
@@ -3921,6 +3950,7 @@ def _run_install(only, unverified_why, version, as_pinned, commit_template, assu
                 failed = failed or f"{name}: {e}"
     if EXT_CHANGED:
         ask_extension_changes()
+    _PART[0] = ""
     if not only:
         step("Pinned copies")
         removed = prune_pins()
@@ -3938,30 +3968,76 @@ def _run_install(only, unverified_why, version, as_pinned, commit_template, assu
     if not only and not failed:
         record_finished()
     _last_words(failed, whole=not only)
-    print(f"\n{ui.ARROW} Run {ui.bold('dev doctor')} to verify, and open a new terminal (or `exec zsh`).")
     return (1 if failed else INSTALL_PROBLEMS if problems or FAILED else 0), None
 
 
 PROBLEMS_SHOWN = 8
 
 
-def _last_words(failed: str, whole: bool):
-    """How the install ended, after pages of output: whether devkit is installed, each thing that did not finish (its
-    ✗ line scrolled away long ago), and the running sessions that still have the hooks they started with."""
-    n = len(FAILED)
-    if n:
-        what = f"{n} thing{'s' if n > 1 else ''} did not finish"
-        print(f"\n{ui.WARN} " + (f"devkit {core.VERSION} is installed, but {what}:" if whole and not failed else
-                                f"{what[0].upper()}{what[1:]}:"))
-        for title, msg in FAILED[:PROBLEMS_SHOWN]:  # not "✗": the wizard counts those lines, and has counted these
-            print(f"  - {title}: {' '.join(msg.split())[:200]}")
+def _grouped(msgs) -> list:
+    """A part's problems with failures that share a reason as one: "a: x", "b: x", "c: x" -> "a, b and c: x"; from
+    four on, "a, b and 2 more: x"."""
+    by, order = {}, []
+    for m in msgs:
+        m = " ".join(str(m).split())
+        subject, sep, reason = m.partition(": ")
+        key = reason if sep and subject and " " not in subject else m
+        if key not in by:
+            order.append(key)
+            by[key] = []
+        by[key].append(subject if key != m else "")
+    out = []
+    for key in order:
+        names = [n for n in by[key] if n]
+        if len(names) < 2:
+            out.append(f"{names[0]}: {key}" if names else key)
+        elif len(names) <= 3:
+            out.append(f"{', '.join(names[:-1])} and {names[-1]}: {key}")
+        else:
+            out.append(f"{names[0]}, {names[1]} and {len(names) - 2} more: {key}")
+    return out
+
+
+def _last_words(failed: str, whole: bool, tty: bool = None):
+    """How the install ended, after pages of output: the outcome first (installed, installed but parts need you, or
+    not finished), then each part that needs the person with its fix, failures that share a reason as one line; then
+    the running sessions that still have the hooks they started with. In a terminal the parts are rows with their
+    glyph; for the wizard and a log (`tty` False) they are `  - <part>: <what>` lines, never `✗` lines, which the
+    wizard has counted already under the part they followed."""
+    tty = sys.stdout.isatty() if tty is None else tty
+    parts = {}
+    for title, msg in FAILED:
+        parts.setdefault(title, []).append(msg)
+    n = len(parts)
+    need = f"{n} part{'s' if n != 1 else ''} need{'s' if n == 1 else ''} you"
+    if failed:
+        print(f"\n  {ui.FAIL} {ui.bold(f'devkit {core.VERSION} did not finish installing.')}")
+        print("\n".join(ui.para(f"Reason: {' '.join(failed.split())}", indent=4)))
+    elif n:
+        head = f"devkit {core.VERSION} is installed, but {need}" if whole else need[0].upper() + need[1:]
+        print(f"\n  {ui.WARN} {ui.bold(head + '.')}" if tty else f"\n{ui.WARN} {head}:")
+    elif whole:
+        print(f"\n  {ui.OK} {ui.bold(f'devkit {core.VERSION} is installed.')}")
+        print("    Open a new Terminal window, so the dev command is loaded.")
+    if not n:
+        print("    dev doctor checks the whole setup at any time.")
+    elif tty:
+        print()
+        for title, msgs in list(parts.items())[:PROBLEMS_SHOWN]:
+            mark = ui.WARN if title in OPTIONAL_PARTS else ui.FAIL
+            for i, line in enumerate(ui.wrap("; ".join(_grouped(msgs)), ui.text_width() - 1 - 31)):
+                print(f"  {mark if i == 0 else ' '} {part_name(title).ljust(27) if i == 0 else ' ' * 27}  {line}")
+            part = PART_OF.get(title, "")
+            print(f"      Fix: dev install{f' --only {part}' if part else ''}")
+        if n > PROBLEMS_SHOWN:
+            print(f"  and {n - PROBLEMS_SHOWN} more parts, marked ✗ above")
+        print("\n  Each command is safe to repeat. dev doctor checks every part again.")
+    else:
+        for title, msgs in list(parts.items())[:PROBLEMS_SHOWN]:
+            print(f"  - {title}: {'; '.join(_grouped(msgs))[:200]}")
         if n > PROBLEMS_SHOWN:
             print(f"  - and {n - PROBLEMS_SHOWN} more, marked ✗ above")
         print("  Fix what they say, then run `dev install` again; it is safe to repeat.")
-        if failed:
-            print(f"  {ui.FAIL} devkit {core.VERSION} did not finish installing: {failed}")
-    elif whole:
-        print(f"\n{ui.OK} devkit {core.VERSION} is installed")
     if whole:
         from . import hooks
         old = [s for s in hooks.sessions_to_restart() if s["devkit"] != core.VERSION]
@@ -4322,7 +4398,8 @@ def _gh_account(said: str) -> str:
 
 
 def doctor() -> int:
-    print(ui.banner("doctor"))
+    if sys.stdout.isatty():
+        print(ui.header("doctor", right=core.VERSION))
     from . import profiles, wizard
     cfg, errors = core.config_snapshot()
     stop, unknown_keys = config_diagnosis(errors)

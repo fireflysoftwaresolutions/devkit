@@ -318,8 +318,10 @@ SNAPSHOT_RERUN = {
     "gc": {"auto": True}, "sync": {"interval_minutes": 60}, "ai": {"enabled": False, "asked": True}}
 # The line prompts' questions and answers with --yes, as `dev setup` prints them for installs without a terminal.
 GOLDEN_YES = """\
-Good <time>, Ada. This wizard sets up devkit on this Mac. Press Enter to keep the value in [brackets]; nothing \
-changes until you confirm.
+  ! No questions: there is no terminal to answer from, so devkit takes the recommended answer to
+    each.
+    To choose yourself, run this in a terminal:
+      dev setup
 
    1 This machine
      macOS 26.1 · arm64 · 12 CPU · 36 GB RAM · Homebrew yes
@@ -474,7 +476,7 @@ class LineModeTests(unittest.TestCase):
 
     def test_yes_prints_the_line_prompts_unchanged(self):
         out = line_mode()[2]
-        self.assertEqual(out[:out.index("  Applying your plan")], GOLDEN_YES)
+        self.assertEqual(out[out.index("  ! No questions"):out.index("  Applying your plan")], GOLDEN_YES)
         self.assertIn("✓ devkit is ready.", out)
 
     def test_typed_answers_in_the_line_prompts(self):

@@ -97,7 +97,8 @@ class PythonLinkTests(_Mac):
         (self.m.prefix / "bin" / "python3").unlink()  # brew install python exits 0, but python3 is not linked
         rc, out = self.m.pipe("--no-setup")
         self.assertEqual(rc, 1, out)
-        self.assertIn("✗ Python is not linked.", out)
+        self.assertIn("✗ Step 2 of 5 did not finish: Install the developer tools", out)
+        self.assertIn("Reason: Python is not linked: Homebrew installed Python", " ".join(out.split()))
         self.assertIn("brew link python", out)
         self.assertNotIn("No such file or directory", out)
         self.assertNotIn("3 of 5", out)
@@ -119,9 +120,9 @@ class FullDiskTests(_Mac):
                            cwd=str(self.m.root), start_new_session=True, preexec_fn=_full_disk, timeout=60)
         out = p.stdout.decode("utf-8", "replace")
         self.assertEqual(p.returncode, 1, out)
-        self.assertIn("1 of 5  This Mac", out)
+        self.assertIn("Step 1 of 5 · Check this Mac", out)
         self.assertIn("! The install log could not be written", out)
-        self.assertIn("✗ devkit did not download.", out)  # the clone cannot write its files either
+        self.assertIn("✗ Step 3 of 5 did not finish: Download devkit", out)  # the clone cannot write its files either
         reason = next(ln for ln in out.splitlines() if ln.strip().startswith("Reason:"))
         self.assertNotIn("gave no reason", reason)  # git's own error line, kept without the log
 
@@ -149,7 +150,7 @@ class MovedCheckoutTests(_Mac):
         self.assertEqual(self.m.release(), "v26.11.10")
         (setup,) = self.m.setups()
         self.assertEqual(setup["moved_from"], "26.11.2")
-        last = out.split("the wizard takes every default")[1]
+        last = out.split("Step 5 of 5 · Choose your agents and tools")[1]
         self.assertIn("your agents still run devkit 26.11.2", last)
         self.assertIn(f"To finish the update, run:  {DEVKIT}/bin/dev install", last)
 
@@ -194,7 +195,7 @@ class ArgumentTests(_Mac):
         self.assertEqual(rc, 1, out)
         (setup,) = self.m.setups()
         self.assertEqual(setup["argv"][:4], ["setup", "--skip-packages", "--profile", "my work"])
-        again = out.split("To try again, run:")[1].splitlines()[0].strip()
+        again = out.split("Fix: run the installer again; finished steps are not repeated:")[1].splitlines()[1].strip()
         self.assertEqual(shlex.split(again), [f"{DEVKIT}/install.sh", "--skip-packages", "--profile", "my work"])
 
 
@@ -204,9 +205,6 @@ CURL_HOMEBREW = """#!/bin/sh
 echo "curl $*" >> "$STUB_LOG"
 echo 'echo "homebrew installer (noninteractive: ${NONINTERACTIVE:-no})" >> "$STUB_LOG"'
 echo 'mv "$STUB_HIDDEN_BREW" "$STUB_BREW_AT"'
-"""
-SUDO = """#!/bin/sh
-echo "sudo $*" >> "$STUB_LOG"
 """
 
 
@@ -219,11 +217,11 @@ class TerminalPolishTests(_Mac):
         self.assertNotIn(inst.WELCOME, out)
         self.assertEqual([c for c in self.m.calls() if not c.startswith(("uname ", "sysctl "))], [])
 
-    def test_yes_in_a_terminal_says_the_wizard_takes_every_default(self):
+    def test_yes_in_a_terminal_leaves_the_setup_to_say_it_asks_nothing(self):
         rc, out = self.terminal("--yes", "--skip-packages")
         self.assertEqual(rc, 0, out)
-        self.assertNotIn("Press Enter to keep a recommended answer", out)
-        self.assertIn("Opening the setup wizard: it takes every default (--yes).", out)
+        self.assertNotIn("The setup opens full screen", out)  # it asks nothing: the setup's own notice says so
+        self.assertEqual(out.rstrip().splitlines()[-1], "  Step 5 of 5 · Choose your agents and tools")
 
     def test_yes_in_a_terminal_installs_homebrew_with_the_password_asked_once_and_no_return_to_press(self):
         at = self.m.brew_paths[0]
@@ -231,11 +229,11 @@ class TerminalPolishTests(_Mac):
         hidden = at.with_name("brew.hidden")
         at.rename(hidden)
         self.stub("curl", CURL_HOMEBREW)
-        self.stub("sudo", SUDO)
         rc, out = self.terminal("--yes", "--no-setup", STUB_HIDDEN_BREW=str(hidden), STUB_BREW_AT=str(at), **env)
         self.assertEqual(rc, 0, out)
         calls = [c for c in self.m.calls() if c.startswith(("sudo", "homebrew installer"))]
-        self.assertEqual(calls, ["sudo -v", "homebrew installer (noninteractive: 1)"])
+        self.assertEqual(calls.count("sudo -v"), 1, calls)  # the password, asked once (sudo -n -v never asks)
+        self.assertLess(calls.index("sudo -v"), calls.index("homebrew installer (noninteractive: 1)"))
 
 
 if __name__ == "__main__":

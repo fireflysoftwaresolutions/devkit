@@ -111,6 +111,19 @@ case "$1 $2" in
   "--version ") echo "gh version 2.80.0 (2026-10-01)" ;;
 esac
 """,
+    # The installer's sudo (DEVKIT_TEST_SUDO), so that no test reaches /usr/bin/sudo: it records each call, `-n -v`
+    # (is a sign-in cached?) succeeds only with STUB_SUDO_CACHED=1, everything else succeeds.
+    "sudo-standin": """#!/bin/sh
+echo "sudo $*" >> "$STUB_LOG"
+if [ "$*" = "-n -v" ] && [ -z "${STUB_SUDO_CACHED:-}" ]; then exit 1; fi
+exit 0
+""",
+    # A sudo first on PATH, as a planted one would be: the installer must never call it (it calls sudo by its absolute
+    # path), and with it here no installer, old or new, reaches /usr/bin/sudo in a test.
+    "sudo": """#!/bin/sh
+echo "PATH sudo $*" >> "$STUB_LOG"
+exit 1
+""",
 }
 
 # The stand-in for devkit's bin/dev in the fixture repository: it records how `dev setup` was started. `dev install
@@ -124,7 +137,8 @@ if sys.argv[1:3] == ["install", "--check-pin"]:
 home = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 rec = {"argv": sys.argv[1:], "stdin_tty": sys.stdin.isatty(), "home": home,
        "python": os.environ.get("STUB_PYTHON", ""), "version": open(os.path.join(home, "VERSION")).read().strip(),
-       "installer": os.environ.get("DEVKIT_INSTALLER", ""), "moved_from": os.environ.get("DEVKIT_MOVED_FROM", "")}
+       "installer": os.environ.get("DEVKIT_INSTALLER", ""), "moved_from": os.environ.get("DEVKIT_MOVED_FROM", ""),
+       "theme": os.environ.get("DEVKIT_THEME", "")}
 # what a program that watches its input with kqueue (Claude Code's runtime) gets from this stdin
 try:
     select.kqueue().control([select.kevent(0, select.KQ_FILTER_READ, select.KQ_EV_ADD)], 0, 0)
@@ -198,6 +212,7 @@ class Machine:
                    LANG="en_US.UTF-8", STUB_LOG=str(self.log), STUB_PREFIX=str(self.prefix),
                    STUB_GH_SIGNED_IN=str(self.signed_in), SETUP_LOG=str(self.setup_log), REAL_LIB=LIB,
                    DEVKIT_REPO=f"file://{self.remote}", DEVKIT_TEST_BREW_PATHS=":".join(map(str, self.brew_paths)),
+                   DEVKIT_TEST_SUDO=str(self.stubs / "sudo-standin"),
                    # if a real gh or brew were ever reached (a hardcoded path), it must not prompt, update, or reach
                    # the network: every HTTP(S) request goes to a closed local port and fails at once
                    GH_PROMPT_DISABLED="1", GH_CONFIG_DIR=str(self.home / ".config" / "gh"),
@@ -205,7 +220,8 @@ class Machine:
                        "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")})
         for k in ("NO_PROXY", "no_proxy"):
             env.pop(k, None)
-        for k in ("DEVKIT_HOME", "DEVKIT_REF", "DEVKIT_MOVED_FROM", "DEVKIT_INSTALLER", "NO_COLOR", "CI", "GH_TOKEN"):
+        for k in ("DEVKIT_HOME", "DEVKIT_REF", "DEVKIT_MOVED_FROM", "DEVKIT_INSTALLER", "NO_COLOR", "CI", "GH_TOKEN",
+                  "COLORTERM", "COLORFGBG", "DEVKIT_THEME", "DEVKIT_PLAIN"):  # the terminal's theme: each test's own
             env.pop(k, None)
         env.update(extra)
         # the stubs are this Mac's only tools: one a test removed (brew) stays absent in devkit's processes too
@@ -258,9 +274,10 @@ class BootstrapTests(unittest.TestCase):
         # the wizard learns the local installer, for its "run it again" lines
         self.assertEqual(setup["installer"], str(self.m.devkit / "install.sh"))
         self.assertEqual(out.splitlines()[0], "devkit installer")
-        headings = [ln for ln in out.splitlines() if re.match(r"\d of 5  ", ln)]
-        self.assertEqual(headings, ["1 of 5  This Mac", "2 of 5  Homebrew, git, Python and the GitHub CLI",
-                                    "3 of 5  devkit", "4 of 5  GitHub sign-in", "5 of 5  Your setup"])
+        headings = [ln for ln in out.splitlines() if re.match(r"  Step \d of 5 · ", ln)]
+        self.assertEqual(headings, ["  Step 1 of 5 · Check this Mac", "  Step 2 of 5 · Install the developer tools",
+                                    "  Step 3 of 5 · Download devkit", "  Step 4 of 5 · Sign in to GitHub",
+                                    "  Step 5 of 5 · Choose your agents and tools"])
         self.assertIn("✓ macOS 26.1 on Apple silicon", out)
         self.assertNotIn("Intel", out)  # on Apple silicon, no Intel warning and no Intel claim
         self.assertIn("✓ Homebrew 4.6.0 in", out)
@@ -275,7 +292,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertNotIn("Press Enter to start", out)
         self.assertNotIn("Nothing has changed yet", out)
-        self.assertEqual(out.splitlines()[:3], ["devkit installer", "", "1 of 5  This Mac"])
+        self.assertEqual(out.splitlines()[:4], ["devkit installer", TAGLINE, "", "  Step 1 of 5 · Check this Mac"])
 
     def test_after_the_wizard_ran_the_installer_adds_nothing_and_keeps_its_exit_code(self):
         """INSTALL-AC-42: the wizard's summary is the last thing on screen, whatever its outcome (R25, R27)."""
@@ -286,14 +303,14 @@ class BootstrapTests(unittest.TestCase):
                 self.assertNotIn("Summary", out)
                 self.assertNotIn("exit code", out)
                 last = out.rstrip().splitlines()[-1]
-                self.assertIn("the wizard takes every default", last)  # the line before the wizard started
+                self.assertEqual(last, SETUP_STEP)  # the line before the wizard started
 
     def test_a_wizard_that_could_not_start_says_so_with_the_local_installer(self):
         """INSTALL-AC-49: once devkit is downloaded, "run it again" names its local install.sh, never the URL."""
         rc, out = self.m.pipe("--skip-packages", STUB_SETUP_RC="3")
         self.assertEqual(rc, 1, out)
-        after = out.split("the wizard takes every default")[1]
-        self.assertIn("The setup wizard could not start.", after)
+        after = out.split(SETUP_STEP)[1]
+        self.assertIn("The setup could not start.", after)
         self.assertIn("~/Development/fireflysoftwaresolutions/devkit/install.sh --skip-packages", after)
         self.assertIn("~/.local/state/devkit/logs/", after)
         self.assertNotIn("raw.githubusercontent.com", out)
@@ -335,11 +352,12 @@ class BootstrapTests(unittest.TestCase):
         the person started with (INSTALL-AC-49: never a URL they may not have used)."""
         rc, out = self.m.pipe("--yes", DEVKIT_REPO=f"file://{self.m.root}/missing")
         self.assertEqual(rc, 1, out)
-        self.assertIn("✗ devkit did not download.", out)
-        self.assertRegex(out, r"Reason: fatal: '.*missing' does not appear to be a git repository")
-        self.assertIn("Fix: run the installer again (the same command you started with).", out)
-        self.assertIn("If it fails the same way, send the full output file to your devkit contact.", out)
-        self.assertIn("Running it again is safe: finished steps are not repeated.", out)
+        self.assertIn("✗ Step 3 of 5 did not finish: Download devkit", out)
+        self.assertRegex(" ".join(out.split()), r"Reason: devkit did not download: fatal: '.*missing' does not appear "
+                                                r"to be a git repository")
+        self.assertIn("Fix: run the same command you started with again; finished steps are not repeated.",
+                      " ".join(out.split()))
+        self.assertIn("If it fails the same way, send that file to your devkit contact.", out)
         self.assertIn("Full output: ~/.local/state/devkit/logs/install.log", out)
         self.assertEqual(out.count("Reason:"), 1)
         self.assertNotIn("raw.githubusercontent.com", out)
@@ -361,8 +379,9 @@ class BootstrapTests(unittest.TestCase):
             'echo "==> Cleaning up"; exit 1; fi'))
         rc, out = self.m.pipe("--no-setup")
         self.assertEqual(rc, 1, out)
-        self.assertIn("✗ Python did not install.", out)
-        self.assertIn("Reason: Error: python@3.15: the bottle needs the Xcode Command Line Tools", out)
+        self.assertIn("✗ Step 2 of 5 did not finish: Install the developer tools", out)
+        self.assertIn("Reason: Python did not install: Error: python@3.15: the bottle needs the Xcode Command Line "
+                      "Tools", " ".join(out.split()))
         self.assertNotIn("==> Fetching python", out)
         log = (self.m.home / ".local" / "state" / "devkit" / "logs" / "install.log").read_text()
         self.assertIn("==> Fetching python", log)
@@ -379,6 +398,7 @@ class BootstrapTests(unittest.TestCase):
         rc, out = self.m.pipe("--help")
         self.assertEqual(rc, 0)
         for word in ("--yes", "--skip-packages", "--no-setup", "DEVKIT_HOME", "DEVKIT_REPO", "DEVKIT_REF",
+                     "DEVKIT_THEME  dark or light", "DEVKIT_PLAIN  1: words only",
                      "| bash -s -- [options]", "devkit is for Macs with Apple silicon.",
                      "An Intel Mac can run it only if it already has Homebrew"):
             self.assertIn(word, out)
@@ -486,7 +506,7 @@ exec /usr/bin/git "$@"
 
     def test_a_download_that_failed_halfway_leaves_nothing_and_the_next_run_installs(self):
         out = self.stop_the_first_run()
-        self.assertIn("Reason: fatal: unable to write file VERSION", out)
+        self.assertIn("Reason: devkit did not download: fatal: unable to write file VERSION", out)
         self.assertFalse(self.m.devkit.exists())
         self.assertEqual(list(self.m.devkit.parent.iterdir()), [])
         self.assert_the_next_run_installs()
@@ -559,7 +579,7 @@ class HomebrewAnalyticsTests(unittest.TestCase):
         rc, out = self.m.pipe("--no-setup")
         self.assertEqual(rc, 0, out)
         self.assertIn("! Homebrew analytics stay on: run brew analytics off", out)
-        self.assertIn("3 of 5  devkit", out)
+        self.assertIn("  Step 3 of 5 · Download devkit", out)
 
 
 class IntelMacTests(unittest.TestCase):
@@ -726,6 +746,8 @@ def _take_terminal():
 
 
 ESCAPES = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+TAGLINE = "Every repo in its place. Every agent on the same page."
+SETUP_STEP = "  Step 5 of 5 · Choose your agents and tools"
 WELCOME = "Press Enter to start, or Ctrl+C to stop."
 RETRY = "Press Enter to try again, or type q and press Enter to quit."
 
@@ -784,7 +806,9 @@ class TerminalTests(unittest.TestCase):
         # the terminal by its own device: macOS's kqueue refuses /dev/tty, and Claude Code's sign-in crashed on it
         if sys.platform == "darwin":
             self.assertEqual(setup["stdin_kqueue"], "ok")
-        self.assertIn("5 of 5  Your setup\n  Opening the setup wizard. Press Enter to keep a recommended answer.", out)
+        self.assertIn(SETUP_STEP, out)
+        self.assertIn("The setup opens full screen: ↑↓ to move, Enter to choose. Nothing is installed until you "
+                      "choose Apply.", " ".join(out.split(SETUP_STEP)[1].split()))
 
     def test_the_welcome_waits_for_enter_before_anything_changes(self):
         """INSTALL-AC-10: the welcome says what will happen, then waits; nothing ran before Enter but the read-only
@@ -800,14 +824,12 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(looked, {"calls": [], "devkit": False, "state": False})
         welcome = out.split(WELCOME)[0]
-        for line in ("devkit installer", "This sets up devkit on this Mac. It takes about 15 to 30 minutes, most of it",
-                     "  1  Check this Mac", "  2  Install Homebrew, git, Python and the GitHub CLI, if they are missing",
-                     "  3  Download devkit to ~/Development/fireflysoftwaresolutions/devkit",
-                     "  4  Sign you in to GitHub, in your browser",
-                     "  5  Ask which agents and tools you use, then install and set them up", "Nothing has changed yet."):
+        for line in ("devkit installer", "    1  Check this Mac",
+                     "    2  Install the developer tools: Homebrew, git, Python and the GitHub CLI",
+                     "    3  Download devkit to ~/Development/fireflysoftwaresolutions/devkit", "Nothing has changed yet."):
             self.assertIn(line, welcome)
-        self.assertNotIn("Your Mac password", welcome)  # Homebrew is here already: no password to ask for it
-        self.assertLess(out.index(WELCOME), out.index("1 of 5  This Mac"))
+        self.assertNotIn("password", welcome)  # Homebrew is here already: no password to ask for it
+        self.assertLess(out.index(WELCOME), out.index("Step 1 of 5 · Check this Mac"))
         self.assertEqual(len(self.m.setups()), 1)
 
     def test_ctrl_c_at_the_welcome_changes_nothing(self):
@@ -815,7 +837,7 @@ class TerminalTests(unittest.TestCase):
         (self.m.stubs / "brew").unlink()  # a Mac without Homebrew: its installer will ask for the password
         rc, out = self.terminal(keys=[(WELCOME, b"\x03")])
         self.assertEqual(rc, 1, out)
-        self.assertIn("Your Mac password may be asked once, to install Homebrew.", out)
+        self.assertIn("Homebrew may ask once for the password you use to log in to this Mac.", out)
         self.assertIn("Stopped. Nothing has changed.", out)
         # only the read-only look at the processor ran, which refuses a Mac devkit cannot run on before the welcome
         self.assertEqual([c for c in self.m.calls() if not c.startswith(("uname ", "sysctl "))], [])
@@ -827,11 +849,11 @@ class TerminalTests(unittest.TestCase):
         env = self.m.move_brew(self.m.brew_paths[0])  # Homebrew where it installs, with its Python
         rc, out = self.terminal(keys=[(WELCOME, b"\x03")], **env)
         self.assertEqual(rc, 1, out)
-        self.assertIn("  2  Install Homebrew, git, Python and the GitHub CLI (already done)", out)
-        self.assertIn("  3  Download devkit to ~/Development/fireflysoftwaresolutions/devkit (already done)", out)
-        self.assertIn("This takes a minute, then continues your setup.", out)
+        self.assertRegex(out, r"    2  Install the developer tools +done\n")
+        self.assertRegex(out, r"    3  Download devkit +done\n")
+        self.assertIn("Steps 1 to 3 are done", out)
         self.assertNotIn("15 to 30 minutes", out)
-        self.assertNotIn("(already done)", out.split("  2  ")[0])  # checking this Mac is never skipped
+        self.assertNotRegex(out, r"    [45]  .* done\n")  # the sign-in and the setup run on every run
 
     def test_yes_in_a_terminal_starts_without_the_welcome(self):
         """INSTALL-AC-11, R5: --yes is the consent."""
@@ -839,17 +861,15 @@ class TerminalTests(unittest.TestCase):
         rc, out = self.terminal("--yes", "--skip-packages")
         self.assertEqual(rc, 0, out)
         self.assertNotIn(WELCOME, out)
-        self.assertIn("1 of 5  This Mac", out)
+        self.assertIn("  Step 1 of 5 · Check this Mac", out)
 
     def test_a_failed_github_sign_in_can_be_tried_again(self):
         """INSTALL-AC-41: the sign-in says why it did not finish, and Enter starts it again."""
         rc, out = self.terminal(keys=[(WELCOME, b"\r"), (RETRY, b"\r")], STUB_GH_LOGIN="fail-once")
         self.assertEqual(rc, 0, out)
-        for line in ("Your browser opens GitHub. There:",
-                     "1. Paste the one-time code shown below (it is copied for you).",
+        for line in ('2. Paste the one-time code. It is on the line that starts with "First copy",',
                      "Then come back here. This waits up to 10 minutes; Ctrl+C stops it.",
-                     "✗ You are not signed in to GitHub.", "Reason: GitHub said: error: device code expired",
-                     "devkit needs GitHub for your project notes, so it cannot go on without it.", RETRY,
+                     "✗ You are not signed in to GitHub.", "Reason: GitHub said: error: device code expired", RETRY,
                      "✓ Signed in to GitHub as ada"):
             self.assertIn(line, out)
         self.assertEqual(len([c for c in self.m.calls() if c.startswith("gh auth login -h")]), 2)
@@ -860,8 +880,8 @@ class TerminalTests(unittest.TestCase):
         rc, out = self.terminal(keys=[(WELCOME, b"\r"), (RETRY, b"q\r")], STUB_GH_LOGIN="fail-once")
         self.assertEqual(rc, 2, out)
         self.assertEqual(self.m.setups(), [])
-        self.assertIn("Stopped before setup. devkit is downloaded; nothing else is set up yet.", out)
-        self.assertIn("To continue, run:  ~/Development/fireflysoftwaresolutions/devkit/install.sh", out)
+        self.assertIn("Stopped before the setup. devkit is downloaded; nothing else is set up.", out)
+        self.assertIn("To go on later, run:\n      ~/Development/fireflysoftwaresolutions/devkit/install.sh\n", out)
         self.assertNotIn("raw.githubusercontent.com", out)
 
     def test_ctrl_c_stops_only_the_github_sign_in(self):
@@ -888,9 +908,9 @@ class TerminalTests(unittest.TestCase):
                                                  'if [ "$1" = install ]; then exec sleep 30; fi'))
         rc, out = self.terminal(keys=[(WELCOME, b"\r"), ("Installing Python", b"\x03")])
         self.assertEqual(rc, 130, out)
-        self.assertIn('! Stopped during "Homebrew, git, Python and the GitHub CLI".', out)
-        self.assertIn("Nothing is broken.", out)
-        self.assertIn("To continue, run the same command again. Finished steps are not repeated.", out)
+        self.assertIn("! Stopped during step 2 of 5, Install the developer tools. Nothing is broken.", out)
+        self.assertIn("To go on, run the same command you started with again; finished steps are not repeated.",
+                      " ".join(out.split()))
         self.assertFalse(self.m.devkit.exists())
 
 

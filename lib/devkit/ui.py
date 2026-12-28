@@ -26,15 +26,6 @@ gray = _c("90")
 OK, FAIL, WARN, INFO, ARROW = green("✓"), red("✗"), yellow("!"), cyan("•"), cyan("→")
 ACTIVE, IDLE = green("●"), gray("○")
 
-_PAL24 = {# Firefly brand: amber is the light (the spark), paper and charcoal the ink, stone the quiet text
-          "amber": (255, 179, 74), "paper": (243, 241, 235), "charcoal": (16, 17, 15), "stone": (191, 184, 171),
-          # the spark on light and unknown themes: 5.0:1 on white, 4.2:1 on black (the setup wizard's amber on light)
-          "amber_deep": (163, 95, 0),
-          # the quiet text on light: the brand kit's light muted (#62645B), 6.0:1 on white
-          "stone_deep": (98, 100, 91)}
-_PAL256 = {# the spark on light and unknown themes: (175, 95, 0), 4.71:1 on white, 4.46:1 on black (the wizard's marks)
-           "amber_deep": 130}
-FRAME_INNER = 68
 TAGLINE = "Every repo in its place. Every agent on the same page."
 TIPS = [
     "`dcd <query>` jumps into any project; `dwt <branch>` creates a worktree and jumps into it.",
@@ -55,27 +46,62 @@ def width() -> int:
     return shutil.get_terminal_size((100, 24)).columns
 
 
-def _fg(rgb, text, bold_=False):
-    return f"\x1b[{'1;' if bold_ else ''}38;2;{rgb[0]};{rgb[1]};{rgb[2]}m{text}\x1b[0m"
-
-
-def _fg256(n, text, bold_=False):
-    return f"\x1b[{'1;' if bold_ else ''}38;5;{n}m{text}\x1b[0m"
-
-
 def logo_inline() -> str:
-    """Compact one-line logo for narrow terminals and sub-headers (the setup wizard's header); the spark as in
-    wordmark(). With 256 colors on a dark terminal, bold cyan; on a light or unknown one, whose cyan can be too light
-    on white, the text bold in the terminal's own text color."""
-    s = "✦ devkit"
-    if TRUECOLOR:
-        spark = _PAL24["amber"] if known_theme() == "dark" else _PAL24["amber_deep"]
-        return _fg(spark, "✦", True) + " " + bold("devkit")
-    if not COLOR:
-        return s
-    if known_theme() == "dark":
-        return bold(cyan(s))
-    return _fg256(_PAL256["amber_deep"], "✦", True) + " " + bold("devkit")
+    """The one-line mark, `✦ devkit`: the spark in its role, bold, and devkit in bold in the terminal's text color.
+    It starts every screen header (header()) and the compact banner."""
+    return spark(glyph("devkit")) + " " + bold("devkit")
+
+
+# The colors of devkit's roles per (depth, theme), from the Firefly brand: a theme the terminal does not tell
+# ("unknown") takes values that read on white and on black alike, also in truecolor; "" is the terminal's own text
+# color. `spark` (the focus, the i's dot, the needs-you mark; always bold): amber #FFB34A on dark, amber deep #A35F00
+# on light (5.0:1 on white), 130 with 256 colors on light or unknown (4.71:1 on white, 4.46:1 on black). `quiet` (help
+# and meta text): stone #BFB8AB on dark, stone deep #62645B on light (6.0:1 on white), never faint where the theme is
+# unknown (faint is 3.95:1 on Terminal.app's white). `letters` (the wordmark only): paper #F3F1EB, charcoal #10110F.
+_ROLES = {
+    "spark": {("truecolor", "dark"): "38;2;255;179;74", ("truecolor", "light"): "38;2;163;95;0",
+              ("256", "dark"): "38;5;215", ("256", "light"): "38;5;130", ("256", "unknown"): "38;5;130",
+              ("16", "dark"): "33"},
+    "quiet": {("truecolor", "dark"): "38;2;191;184;171", ("truecolor", "light"): "38;2;98;100;91",
+              ("256", "dark"): "38;5;250", ("256", "light"): "38;5;241", ("16", "dark"): "2"},
+    "letters": {("truecolor", "dark"): "38;2;243;241;235", ("truecolor", "light"): "38;2;16;17;15"},
+}
+
+
+def _role(name: str) -> str:
+    """The SGR parameters of a role on this terminal, "" for its own text color."""
+    theme = known_theme() or "unknown"
+    depth = "truecolor" if TRUECOLOR and theme != "unknown" else \
+        "256" if TRUECOLOR or "256color" in os.environ.get("TERM", "") else "16"
+    return _ROLES[name].get((depth, theme), "")
+
+
+def _paint(params: str, s) -> str:
+    return f"\x1b[{params}m{s}\x1b[0m" if COLOR and params else str(s)
+
+
+def spark(s) -> str:
+    """The brand's spark: the focus, the i's dot, ✦ and the needs-you `!`; bold, amber where the terminal shows it."""
+    return _paint(";".join(x for x in ("1", _role("spark")) if x), s)
+
+
+def quiet(s) -> str:
+    """Help, hints, meta lines: a quieter color where the theme is known, the terminal's text color where it is not."""
+    return _paint(_role("quiet"), s)
+
+
+def plain_form(tty: bool = None) -> bool:
+    """Whether a screen prints words only, no block art: DEVKIT_PLAIN set (a screen reader reads ▀▄█ as "upper half
+    block"), TERM=dumb, an output that is not UTF-8, or no terminal (`tty`: whether the screen is one; default
+    stdout). NO_COLOR alone keeps the art: it is about color."""
+    if os.environ.get("DEVKIT_PLAIN", "") not in ("", "0") or os.environ.get("TERM") == "dumb" or not UTF8:
+        return True
+    if tty is None:
+        try:
+            tty = sys.stdout.isatty()
+        except (AttributeError, ValueError):
+            tty = False
+    return not tty
 
 
 def known_theme() -> str:
@@ -88,48 +114,63 @@ def known_theme() -> str:
     return ("light" if bg in ("7", "15") else "dark") if bg.isdigit() else ""
 
 
-# The devkit wordmark in half blocks, drawn by hand on the Manrope letterforms; ✦ (amber) is the dot of the i.
+# The devkit wordmark in half blocks on an 8-pixel grid, two pixel rows per terminal row: ascenders in the first row,
+# an x-height of three, 2-column strokes, 2 columns between letters. The i's dot (SPARK_AT: row, first and last
+# column + 1) is the spark, exactly on the stem.
 WORDMARK = [
-    "     ██                 ██       ✦  ██  ",
-    " ▄▄▄▄██  ▄▄▄▄▄  ▄▄   ▄▄ ██  ▄▄  ▄▄ ▄██▄▄",
-    "██   ██ ██▄▄▄██ ██   ██ ██▄█▀   ██  ██  ",
-    "██   ██ ██▀▀▀▀▀ ▀█▄ ▄█▀ ███▄    ██  ██  ",
-    "▀█▄▄▄██ ▀█▄▄▄▄   ▀███▀  ██ ▀█▄  ██  ▀█▄▄",
+    "    ██                  ██      ▀▀   ▄▄",
+    "▄█▀▀██  ▄█▀▀█▄  ██  ██  ██ ▄█▀  ██  ▀██▀▀",
+    "██  ██  ██▀▀▀▀  ▀█  █▀  ██▀█▄   ██   ██",
+    "▀█▄▄██  ▀█▄▄▄▄   ▀██▀   ██  ██  ██   ▀█▄▄",
 ]
+SPARK_AT = (0, 32, 34)
+FULL_MIN = 64  # the narrowest window that shows the wordmark; below it, the one-line mark
 
 
 def wordmark() -> list:
-    """The wordmark rows, inked for the terminal's theme: paper and the amber spark on dark, charcoal and the deep amber
-    spark on light. When the theme is unknown, the terminal's own text color, which reads on its background whatever
-    it is, and the deep amber spark. With 256 colors, always the terminal's text color: the spark in its yellow on
-    dark, in the deep amber (index 130) on light and unknown."""
-    theme = known_theme()
-    if TRUECOLOR and not theme:
-        return [r.replace("✦", _fg(_PAL24["amber_deep"], "✦", True)) for r in WORDMARK]
-    if TRUECOLOR:
-        dark = theme == "dark"
-        ink, spark = (_PAL24["paper"], _PAL24["amber"]) if dark else (_PAL24["charcoal"], _PAL24["amber_deep"])
-        return [_fg(ink, r.replace("✦", "\x00"), False).replace("\x00", _fg(spark, "✦", True) +
-                                                                       f"\x1b[38;2;{ink[0]};{ink[1]};{ink[2]}m")
-                for r in WORDMARK]
-    if COLOR:
-        spark = yellow("✦") if theme == "dark" else _fg256(_PAL256["amber_deep"], "✦", True)
-        return [r.replace("✦", spark) for r in WORDMARK]
-    return list(WORDMARK)
+    """The wordmark rows: the i's dot in the spark, the letters in paper on a dark theme and charcoal on a light one in
+    truecolor, the terminal's own text color otherwise (it reads on its background, whatever that is)."""
+    row, a, b = SPARK_AT
+    letters = _role("letters")
+    out = []
+    for i, r in enumerate(WORDMARK):
+        parts = [(r[:a], letters), (r[a:b], None), (r[b:], letters)] if i == row else [(r, letters)]
+        out.append("".join(spark(t) if code is None else _paint(code, t) for t, code in parts if t))
+    return out
 
 
-def banner(context: str = "", framed: bool = True) -> str:
-    """Welcome: the devkit wordmark, the tagline, then version, context and copyright in one quiet line."""
-    from .core import COPYRIGHT, VERSION
-    meta = f"v{VERSION}" + (f" · {context}" if context else "")
-    if width() < len(WORDMARK[0]) + 6:
-        return f"\n  {logo_inline()}  {dim(meta)}\n"
-    out = [""] + ["  " + r for r in wordmark()] + [""]
-    theme = known_theme()
-    quiet = _PAL24["stone"] if theme == "dark" else _PAL24["stone_deep"]
-    out.append("  " + (_fg(quiet, TAGLINE, False) if TRUECOLOR and theme else TAGLINE))
-    out.append("  " + dim(f"{meta}  ·  {COPYRIGHT}"))
-    return "\n".join(out) + "\n"
+def compact(context: str = "") -> str:
+    """The one-line form: `✦ devkit  26.12.2 · setup`, the version and context quiet."""
+    from .core import VERSION
+    return f"{logo_inline()}  " + quiet(f"{VERSION}" + (f" · {context}" if context else ""))
+
+
+def banner(context: str = "", form: str = None, tty: bool = None, cols: int = None) -> str:
+    """The welcome banner, ending in a newline: the wordmark, the tagline, then `devkit <version> · <context>`.
+
+    `form`: "full" (8 lines, a blank line first), "compact" (the one-line mark and the tagline), or "mark" (the
+    one-line mark alone); by default full at FULL_MIN columns (`cols`, default the terminal's) and wider, compact
+    below. Without a terminal (`tty`, default stdout), with TERM=dumb, without UTF-8 or with DEVKIT_PLAIN, always the
+    plain words. No copyright: it is in `dev version` and the foot of `dev help`."""
+    from .core import VERSION
+    sep = " · " if UTF8 else " - "
+    meta = f"devkit {VERSION}" + (f"{sep}{context}" if context else "")
+    if plain_form(tty):
+        return f"  {meta}\n  {TAGLINE}\n"
+    form = form or ("full" if (cols or width()) >= FULL_MIN else "compact")
+    if form == "mark":
+        return f"  {compact(context)}\n"
+    if form == "compact":
+        return f"  {compact(context)}\n  {TAGLINE}\n"
+    return "\n".join(["", *("  " + r for r in wordmark()), "", "  " + TAGLINE, "  " + quiet(meta)]) + "\n"
+
+
+def header(screen: str, right: str = "", cols: int = None) -> str:
+    """A screen's header, ending in a blank line: `  ✦ devkit  <screen>`, then `right` (a hint, a version) ending at
+    the text width, quiet."""
+    left = f"  {logo_inline()}  {screen}"
+    gap = text_width(cols) - 1 - visible_len(left) - len(right)
+    return left + (" " * gap + quiet(right) if right and gap >= 2 else "") + "\n"
 
 
 def greeting(name: str = "") -> str:
@@ -244,6 +285,20 @@ def para(text: str, cols: int = None, indent: int = 2, first: str = "") -> list:
 
 def command(cmd: str, indent: int = 5) -> str:
     return " " * indent + cyan(cmd)
+
+
+def notice(mark: str, sentence: str, lines=(), command: str = None, cols: int = None) -> list:
+    """Something devkit decided, stopped or needs: `  <mark> <sentence>` in bold, then each of `lines` indented under
+    it, then `command` on a line of its own, two columns further in and never wrapped (it is copied whole). Lines wrap
+    between words at the text width."""
+    room = text_width(cols) - 1 - 4
+    head = wrap(sentence, room)
+    out = [f"  {mark} {bold(head[0])}"] + [f"    {bold(x)}" for x in head[1:]]
+    for ln in lines:
+        out += [f"    {x}" for x in wrap(ln, room)]
+    if command:
+        out.append(f"      {bold(command)}")
+    return out
 
 
 def rule_title(title: str, cols: int = None) -> str:

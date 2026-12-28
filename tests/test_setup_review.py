@@ -157,18 +157,21 @@ class ScreenWidthTests(unittest.TestCase):
 
     def test_a_welcome_row_that_fits_stays_on_one_line_at_80_columns(self):
         text = wizard.preview(width=80, color=False)["W-2"]
-        self.assertIn("  ✓ Mac          macOS 26.2 · Apple silicon · 10 CPUs · 16 GB memory · Homebrew\n", text)
+        self.assertIn("  ✓ Mac          macOS 26.2 · Apple silicon · 10 CPUs · 16 GB memory\n", text)
 
-    def test_the_banner_shows_the_whole_copyright_at_80_and_60_columns(self):
-        with mock.patch.object(ui, "width", lambda: 120):  # the large wordmark, whatever this terminal is
+    def test_the_welcome_banner_fits_at_80_and_60_columns_with_no_copyright(self):
+        """The wordmark at 80 columns, the one-line mark and the tagline at 60; the copyright is in dev version and
+        dev help, never on a setup screen. The resume screen starts with the screen header."""
+        with mock.patch.dict(os.environ, {"TERM": "xterm-256color"}), mock.patch.object(ui, "UTF8", True):
+            os.environ.pop("DEVKIT_PLAIN", None)
+            first = {80: ui.WORDMARK[1], 60: f"✦ devkit  {core.VERSION} · setup"}
             for width in (80, 60):
                 for name in ("W-2", "W-17"):
                     with self.subTest(width=width, screen=name):
                         lines = wizard.preview(width=width, color=False)[name].splitlines()
-                        at = lines.index(f"  v{core.VERSION} · setup")
-                        rights = lines[at + 1:lines.index("", at)]
-                        self.assertEqual(" · ".join(x.strip() for x in rights), core.COPYRIGHT)
-                        self.assertEqual(len(rights), 1 if width == 80 else 2)  # at 60, broken at the " · "
+                        top = first[width] if name == "W-2" else "✦ devkit  setup"
+                        self.assertTrue([x for x in lines[:3] if x.strip().startswith(top)], lines[:3])
+                        self.assertNotIn("©", "\n".join(lines))
                         self.assertEqual([x for x in lines if len(x) > width - 1 or x.endswith("…")], [])
 
     def test_the_review_says_which_permissive_modes_turning_an_agent_off_removes(self):
