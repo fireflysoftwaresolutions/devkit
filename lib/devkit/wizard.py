@@ -227,7 +227,7 @@ def detect() -> dict:
     except Exception:
         prov = {"claude": {"installed": core.have("claude")}, "codex": {"installed": core.have("codex")}}
     return {"cpus": cpus, "ram": ram, "macos": macos, "arch": arch, "brew": core.have("brew"), "gh": gh,
-            "providers": prov, "config": core.read_json(CONFIG_FILE, None)}
+            "providers": prov, "config": core.read_json(CONFIG_FILE, None), "pin": pin_refusal()}
 
 
 def run(assume_yes=False, skip_packages=False, resume=False) -> int:
@@ -244,7 +244,7 @@ def run(assume_yes=False, skip_packages=False, resume=False) -> int:
         try:
             rc = _run_lines(assume_yes, skip_packages, resume, unattended=agent)
         except _Quit:  # Ctrl+D in the line questions: nothing has changed yet
-            print(f"  {ui.WARN} Nothing changed. Run {again_command()} when you are ready.")
+            print(f"  {ui.WARN} {nothing_changed()}")
             return 1
     if rc == 0 and not assume_yes:  # its `dev install` has no terminal to ask from: the developer answers here
         setup.offer_bug_consent()
@@ -304,6 +304,60 @@ def again_command() -> str:
     install.sh), never a URL; else dev setup."""
     inst = os.environ.get("DEVKIT_INSTALLER", "").strip()
     return str(core.tilde(Path(inst))) if inst else "dev setup"
+
+
+def moved_note() -> str:
+    """When install.sh moved the checkout to a newer release (DEVKIT_MOVED_FROM) and the `dev install` that pins it
+    has not run: the agents still run the version before, and the command that finishes the update. "" otherwise."""
+    moved = os.environ.get("DEVKIT_MOVED_FROM", "").strip()
+    if not moved:
+        return ""
+    from . import setup
+    try:
+        due = setup.install_due(core.source_home())
+    except Exception:  # a record that cannot be read: say it, the command is safe to run
+        due = "unknown"
+    if not due:
+        return ""
+    old = core.install_record().get("version") or moved
+    return (f"The checkout is at devkit {core.VERSION} now, but your agents still run devkit {old}. To finish the "
+            f"update, run {core.tilde(core.source_home() / 'bin' / 'dev')} install.")
+
+
+def nothing_changed() -> str:
+    """What a setup that ends before Apply says about this Mac: nothing changed, unless the installer moved the
+    checkout (moved_note)."""
+    return moved_note() or f"Nothing changed. Run {again_command()} when you are ready."
+
+
+def quit_help() -> str:
+    """The help of "Quit the setup?"."""
+    note = moved_note()
+    return f"Your answers are not saved. {note}" if note else \
+        "Nothing has changed on this Mac. Your answers are not saved."
+
+
+def pin_refusal() -> str:
+    """Why `dev install` would refuse to pin this checkout (`dev install --check-pin`, the check it makes first:
+    local changes, a commit that is neither a release nor tested), with its fix; "" when it would pin it, and when
+    this devkit has no such check (any exit code but 1: its `dev install` says it at the end)."""
+    said = []
+    rc = _exec(_dev("install", "--check-pin"), said.append, None, env=_child_env(), timeout=150)
+    if int(rc) != 1:
+        return ""
+    lines = [tui.clean(x) for x in said]
+    found = [x[2:].strip() for x in lines if x.startswith("✗ ")]
+    return found[-1] if found else next((x for x in reversed(lines) if x), "dev install --check-pin refused it")
+
+
+def refusal_lines(reason: str, width: int = 0) -> list:
+    """A checkout `dev install` would refuse: the setup did not start, why, and that nothing changed. `width` wraps
+    the reason (the line front end leaves it to the terminal)."""
+    wrap = (lambda text: tui.wrap(text, width - 5)) if width else (lambda text: [text])
+    return ([f"  {tui.bad('✗')} dev install would refuse this checkout, so the setup did not start."]
+            + ["    " + x for x in wrap(reason)]
+            + ["    " + x for x in wrap(nothing_changed().replace("Nothing changed.", "Nothing has changed on this "
+                                                                                       "Mac.", 1))])
 
 
 def local_installer() -> str:
@@ -437,6 +491,9 @@ def _run_lines(assume_yes=False, skip_packages=False, resume=False, *, unattende
     print(f"  {ui.bold(ui.greeting(name))} This wizard sets up devkit on this Mac. Press Enter to keep the value in "
           f"[brackets]; nothing changes until you confirm.")
     d = detect()
+    if d.get("pin"):  # dev install would refuse the checkout: stop before the questions, not after the whole setup
+        print("\n" + "\n".join(refusal_lines(d["pin"])))
+        return 1
     p = Prompter(assume_yes)
     if p.yes and not assume_yes:
         print(f"  {ui.WARN} No terminal to answer from, so every question takes its default (as with --yes). "
@@ -537,7 +594,7 @@ def _run_lines(assume_yes=False, skip_packages=False, resume=False, *, unattende
         changed = sorted(k for k in set(new) | set(d["config"]) if new.get(k) != d["config"].get(k))
         print(f"     {ui.dim('changes'.ljust(12))} {', '.join(changed)}")
     if not p.yesno("Apply this plan?", True):
-        print(f"  {ui.WARN} Nothing changed. Run {again_command()} when you are ready.")
+        print(f"  {ui.WARN} {nothing_changed()}")
         return 1
     w = _Wizard(tui.Terminal(), skip_packages, lines=True, unattended=unattended, yes=assume_yes)
     w.d, w.a, w.run_state = d, a, SetupRun.start(a, skip_packages)
@@ -548,6 +605,9 @@ def _resume_lines(run, assume_yes=False, *, unattended=False) -> int:
     """`dev setup --resume` (or `dev setup` with an unfinished setup) in the line prompts: the saved answers, and
     every step that is not done, after a quick check of the ones that are."""
     d = detect()
+    if d.get("pin"):
+        print("\n" + "\n".join(refusal_lines(d["pin"])))
+        return 1
     if not d["gh"].get("login"):
         print(f"\n  {ui.FAIL} devkit needs your GitHub account, and you are not signed in. Run "
               f"{' '.join(GH_LOGIN)}, then dev setup --resume.")
@@ -884,7 +944,7 @@ def survey() -> dict:
     from . import providers, toolchain
     r = _parallel({"hw": _hw, "gh": lambda: core.gh_user() if core.have("gh") else {},
                    "providers": lambda: providers.status(include_account=False), "seen": toolchain.detect,
-                   "stacks": detect_stacks, "docker": detect_docker})
+                   "stacks": detect_stacks, "docker": detect_docker, "pin": pin_refusal})
 
     def get(k, fallback):
         v = r.get(k)
@@ -896,7 +956,7 @@ def survey() -> dict:
             "config": core.read_json(CONFIG_FILE, None),
             "seen": get("seen", {"hosts": ["github"], "clouds": [], "evidence": {}}),
             "stacks_found": get("stacks", {"counts": {}, "repos": 0}),
-            "docker": get("docker", {"colima": core.have("colima"), "running": False})}
+            "docker": get("docker", {"colima": core.have("colima"), "running": False}), "pin": get("pin", "")}
 
 
 def tui_defaults(d, detected=True) -> Answers:
@@ -1564,7 +1624,11 @@ class _Wizard:
         except (_Quit, tui.Cancelled, KeyboardInterrupt):
             outcome = "quit"
         if outcome == "quit":
-            self.term.write(f"\n  Nothing changed. Run {tui.bold(again_command())} when you are ready.\n\n")
+            self.term.write("\n" + "\n".join("  " + x for x in tui.wrap(nothing_changed(), self.term.size()[0] - 3))
+                            + "\n\n")
+            return 1
+        if outcome == "refused":
+            self.term.write("\n" + "\n".join(refusal_lines(self.d["pin"], self.term.size()[0])) + "\n\n")
             return 1
         if outcome == "later":
             self.term.write(f"\n  Your setup is saved as it is. To continue it, run {tui.bold('dev setup --resume')}."
@@ -1578,6 +1642,8 @@ class _Wizard:
 
     def _interactive(self, saved_run=None, old=False):
         self.screen.busy(self.intro, "Looking at this Mac: agents, GitHub, your repositories, Docker …", self._survey)
+        if self.d.get("pin"):  # dev install would refuse the checkout: no question is worth asking
+            return "refused"
         while not self.d["gh"].get("login"):
             pick = self.screen.ask(tui.Select("Sign in to GitHub to continue", [
                 tui.Option("login", "Sign in to GitHub", desc="Runs gh auth login here, then continues the setup."),
@@ -1652,8 +1718,7 @@ class _Wizard:
             try:
                 return self.screen.ask(prompt, static)
             except (tui.Cancelled, KeyboardInterrupt):
-                q = tui.Confirm("Quit the setup?", True, help="Nothing has changed on this Mac. Your answers are not "
-                                                              "saved.", back=False, yes="Keep going", no="Quit",
+                q = tui.Confirm("Quit the setup?", True, help=quit_help(), back=False, yes="Keep going", no="Quit",
                                 hints=["←→ switch", "enter confirm", "ctrl-c quit"])
                 try:
                     keep = self.screen.ask(q, static)
@@ -2337,7 +2402,8 @@ class _Wizard:
                 run.set(st.sid, "done", detail=tui.clean(cl.items[i].detail), **self.extra.get(st.sid, {}))
                 return "next"
             cl.finish(i, "fail", "failed", self._fail_lines(st, fail))
-            run.set(st.sid, "failed", tui.clean(fail.reason), st.fix, means=fail.means or st.means, crash=fail.crash)
+            run.set(st.sid, "failed", tui.clean(fail.reason), st.fix, means=fail.means or st.means, crash=fail.crash,
+                    **self.extra.get(st.sid, {}))
             return "next"
 
     def _fail_lines(self, st, fail) -> list:
@@ -2715,8 +2781,11 @@ class _Wizard:
         return _Fail(_reason(rc, tail, "Claude Code's installer" if k == "claude" else "brew install"))
 
     def _configure(self, cl, i, log=None):
-        """`dev install`. Its ✗ lines are problems in parts it went on from (dev doctor checks them again); an exit
-        code other than 0 means it stopped: the reason is its crash, its error line, or what it last wrote."""
+        """`dev install`. Its ✗ lines are problems in parts it went on from (dev doctor checks them again), each under
+        its part's header: when only optional parts have them (setup.OPTIONAL_PARTS) the step ends with a warning that
+        names them; a part devkit needs (the handoff repository, an agent's settings…) makes the step fail, so the
+        summary never says ready. An exit code other than 0 and 3 means it stopped: the reason is its crash, its
+        error line, or what it last wrote."""
         from . import setup
         parts, fails, after, desk = [], [], deque(maxlen=20), []
         cl.start(i, "dev install")
@@ -2732,7 +2801,7 @@ class _Wizard:
             if parts:  # what came after the first part's header: never the banner
                 after.append(s)
             if s.startswith("✗ "):
-                fails.append(s[2:])
+                fails.append((parts[-1] if parts else "", s[2:]))
             state = {"✓ ": "ok", "! ": "warn", "✗ ": "fail"}.get(s[:2])
             if state and parts and parts[-1] == setup.DESKTOP_STEP:  # the extension's outcome, for the summary
                 desk[:] = [state, s[2:]]
@@ -2745,16 +2814,29 @@ class _Wizard:
                 return _Fail(reason, crash=crash)
             return _Fail(_reason(rc, list(after), "dev install"))
         if rc == INSTALL_PROBLEMS and not fails:  # it finished with problems it did not name on a line
-            fails.append("an optional part did not finish")
-        if desk:
+            fails.append(("", "an optional part did not finish"))
+        names = list(dict.fromkeys(setup.part_name(p) for p, _ in fails if p))
+        needed = list(dict.fromkeys(setup.part_name(p) for p, _ in fails if p and p not in setup.OPTIONAL_PARTS))
+        if desk:  # the extension's outcome stands on its own: the summary shows it, also when the step fails
             self.extra["configure"] = {"desktop": desk[1], "desktop_state": desk[0]}
+        if needed:  # devkit is not set up as it needs: the step fails, with the parts named
+            one = next(m for p, m in fails if p and setup.part_name(p) == names[0])
+            return _Fail(_parts_said(names) + (f": {one}" if len(names) == 1 else
+                                               "" if len(names) > 4 else "; dev doctor checks them"),
+                         means=f"devkit needs {' and '.join(needed[:2])}{' and more' if len(needed) > 2 else ''}; "
+                               f"the rest of devkit is set up.")
+        extra = {"desktop": desk[1], "desktop_state": desk[0]} if desk else {}
         # a ✗ outcome is among the problems already
         seen = [{"ok": tui.ok("✓ "), "warn": tui.warn("! ")}[desk[0]] + desk[1]] if desk and desk[0] != "fail" else []
         if fails:
-            cl.finish(i, "warn", f"{len(fails)} problem{'s' if len(fails) != 1 else ''}; dev doctor checks them",
-                      [tui.bad("✗ ") + f for f in fails[:4]] + seen)
+            extra["problems"] = True
+            said = _parts_said(names) + ("" if len(names) > 4 else "; dev doctor checks them") if names else \
+                f"{len(fails)} problem{'s' if len(fails) != 1 else ''}; dev doctor checks them"
+            cl.finish(i, "warn", said, [tui.bad("✗ ") + m for _, m in fails[:4]] + seen)
         else:
             cl.finish(i, "ok", "rules, hooks and skills", seen)
+        if extra:
+            self.extra["configure"] = extra
         return None
 
     def _docker(self, cl, i):
@@ -2960,6 +3042,12 @@ def _rows(mark, title, detail, width, narrow, cut=False) -> list:
     return [tui.fit(line, width - 1) if cut else line]
 
 
+def _parts_said(names) -> str:
+    """'Handoff repository, Docker on Colima did not finish': at most four parts of `dev install`, then
+    '+N more: dev doctor'."""
+    return f"{', '.join(names[:4])} did not finish" + (f" +{len(names) - 4} more: dev doctor" if len(names) > 4 else "")
+
+
 def _done_rows(run) -> list:
     """(title, detail) for what the run did, merged the way the person thinks of it."""
     by = {s["id"]: s for s in run.steps}
@@ -2975,10 +3063,12 @@ def _done_rows(run) -> list:
     inst = [k for k in ("claude", "codex") if k in done]
     if inst:
         rows.append(("Installed " + " and ".join(AGENT_NAMES[k] for k in inst), ""))
-    if "configure" in done:
-        rows.append(("Set up devkit", by["configure"].get("detail") or "rules, hooks and skills"))
-        if by["configure"].get("desktop"):  # opened for install, already current, or how to install it by hand
-            rows.append(("Claude Desktop extension", by["configure"]["desktop"], by["configure"].get("desktop_state")))
+    if "configure" in done:  # with parts that did not finish, a warning (only optional parts can be left so)
+        rows.append(("Set up devkit", by["configure"].get("detail") or "rules, hooks and skills",
+                     *(["warn"] if by["configure"].get("problems") else [])))
+    if (by.get("configure") or {}).get("desktop"):  # opened for install, current, or how to install it by hand,
+        # also when Set up devkit failed in another part: the person still has to click Install
+        rows.append(("Claude Desktop extension", by["configure"]["desktop"], by["configure"].get("desktop_state")))
     chosen = [k for k in ("claude", "codex") if f"signin-{k}" in by]
     signed = [k for k in chosen if f"signin-{k}" in done]
     if signed and len(signed) == len(chosen):
@@ -3004,10 +3094,12 @@ def summary_lines(run, width, paused=False, log=None, can_sign_in=True, installe
     installer = local_installer() if installer is None else installer
     log_line = f"The full log of this setup: {log if isinstance(log, str) else core.tilde(log or STATE / 'logs' / 'setup.log')}"
     steps = run.steps
+    note = moved_note()  # install.sh moved the checkout, and its install has not run
+    moved = [f"  {x}" for x in _wrapped(note, width - 3)] if note else []
     if paused or run.outcome() == "paused":
         n = sum(1 for s in steps if s.get("state") == "done")
         out = [f"  {tui.warn('!')} {tui.bold(f'Setup paused. {n} of {len(steps)} steps are done.')}",
-               "  Your answers and progress are saved.", "",
+               "  Your answers and progress are saved."] + moved + ["",
                "  To continue, open a new Terminal window and run:", "    dev setup --resume"]
         if installer:
             out += ["  or run the installer again:"] + ["    " + x for x in _path_lines("", installer, width - 5)]
@@ -3044,7 +3136,8 @@ def summary_lines(run, width, paused=False, log=None, can_sign_in=True, installe
     out = []
     if failed_required:
         n = len(failed_required)
-        out += [f"  {tui.bad('✗')} {tui.bold(f'devkit is not ready yet. {n} step' + ('s' if n != 1 else '') + ' failed.')}", ""]
+        out += [f"  {tui.bad('✗')} {tui.bold(f'devkit is not ready yet. {n} step' + ('s' if n != 1 else '') + ' failed.')}"]
+        out += moved + [""]
         out += ["  " + tui.bold("Needs attention")] + [ln for s in needs for ln in item(s)]
         if done:
             out += [""] + done_block()

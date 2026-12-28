@@ -427,6 +427,8 @@ def line_mode(saved=None, yes=True, typed=None, clouds=("aws",), state=None, cal
             return typed(prompt) if answers is None else next(answers)
 
         def fake_exec(argv, on_line=None, log=None, env=None, timeout=None):
+            if dev_args(argv) == ["install", "--check-pin"]:  # the read-only check before the questions: it passes
+                return wizard._Exit(0)  # (tests/test_wizard_install_fixes.py tests a refusal)
             calls.append([str(a) for a in argv])
             rc = call(argv) if call else 0
             if rc == 0 and dev_args(argv)[-1:] == ["doctor"] and on_line:
@@ -1137,11 +1139,13 @@ class FailedStepTests(unittest.TestCase):
         self.assertIn("▸ Codex (CLI + ChatGPT app): settings, hooks, plugins, MCP", log)
 
     def test_an_install_that_finished_with_problems_is_a_warning_that_names_dev_doctor(self):
-        script = "import sys\n" + BANNER + 'print("  ✗ docker: Colima is not installed")\nsys.exit(3)\n'
+        # an optional part (Docker) that did not finish, under its own header as dev install prints it
+        script = "import sys\n" + BANNER + ('print("▸ Docker on Colima")\n'
+                                            'print("  ✗ docker: Colima is not installed")\nsys.exit(3)\n')
         state, reason, notes, _, _ = self.configure(script)
         self.assertEqual(state, "warn")
         self.assertEqual(reason, "")
-        self.assertIn("1 problem; dev doctor checks them", self.item_detail)
+        self.assertIn("Docker on Colima did not finish; dev doctor checks them", self.item_detail)
 
     # the Check the setup step reads `dev doctor`'s rows and its summary line: warnings are no failures, and the step
     # says how many there are instead of "all N checks pass"
@@ -1276,6 +1280,8 @@ DRIVER = textwrap.dedent('''
     core.sh = lambda args, **kw: (1, "", "stubbed")
 
     def fake_exec(argv, on_line=None, log=None, env=None, timeout=None):
+        if [str(a) for a in argv][-2:] == ["install", "--check-pin"]:  # the read-only check: it passes
+            return 0
         record("exec", argv)
         if str(argv[-1]) == "doctor" and on_line:
             on_line("  ✓ 1/1 checks passed")

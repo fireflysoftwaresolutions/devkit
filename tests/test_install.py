@@ -79,15 +79,26 @@ case "$1" in
 esac
 """,
     # `gh auth login` signs in; STUB_GH_LOGIN=fail-once fails the first time with an error line, =hang waits like a
-    # browser page nobody finishes (exec, so that stopping it stops the whole stand-in)
+    # browser page nobody finishes (exec, so that stopping it stops the whole stand-in). STUB_GH_OTHER_HOST=expired:
+    # another account or host has an expired token, so `gh auth status` without --hostname fails, as the real one
+    # does. STUB_GH_OLD=1: a GitHub CLI older than 2.40, which has no --active.
     "gh": """#!/bin/sh
 if [ -t 0 ]; then input=terminal; elif [ -p /dev/stdin ]; then input=pipe; else input=none; fi
 echo "gh $* ($input)" >> "$STUB_LOG"
 case "$1 $2 $3" in
   "auth login --help") echo "  -c, --clipboard   Copy one-time OAuth device code to clipboard"; exit 0 ;;
+  "auth status --help") [ -n "${STUB_GH_OLD:-}" ] || echo "  -a, --active   Display the active account only"
+                        exit 0 ;;
 esac
 case "$1 $2" in
-  "auth status") [ -f "$STUB_GH_SIGNED_IN" ] ;;
+  "auth status")
+    case " $* " in
+      *" --active "*) if [ -n "${STUB_GH_OLD:-}" ]; then echo "unknown flag: --active" >&2; exit 1; fi ;;
+    esac
+    case " $* " in
+      *" --hostname github.com "*) [ -f "$STUB_GH_SIGNED_IN" ] ;;
+      *) [ -f "$STUB_GH_SIGNED_IN" ] && [ -z "${STUB_GH_OTHER_HOST:-}" ] ;;
+    esac ;;
   "auth login")
     echo "! First copy your one-time code: 4F2A-9C1D" >&2
     case "${STUB_GH_LOGIN:-}" in
@@ -102,13 +113,18 @@ esac
 """,
 }
 
-# The stand-in for devkit's bin/dev in the fixture repository: it records how `dev setup` was started.
+# The stand-in for devkit's bin/dev in the fixture repository: it records how `dev setup` was started. `dev install
+# --check-pin` (whether dev install would pin this checkout) exits STUB_PIN_RC (0: it would) and prints
+# STUB_PIN_SAYS; it records nothing.
 DEV = """#!/usr/bin/env python3
 import json, os, select, sys
+if sys.argv[1:3] == ["install", "--check-pin"]:
+    print(os.environ.get("STUB_PIN_SAYS") or "  ✓ dev install accepts this checkout")
+    sys.exit(int(os.environ.get("STUB_PIN_RC") or 0))
 home = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 rec = {"argv": sys.argv[1:], "stdin_tty": sys.stdin.isatty(), "home": home,
        "python": os.environ.get("STUB_PYTHON", ""), "version": open(os.path.join(home, "VERSION")).read().strip(),
-       "installer": os.environ.get("DEVKIT_INSTALLER", "")}
+       "installer": os.environ.get("DEVKIT_INSTALLER", ""), "moved_from": os.environ.get("DEVKIT_MOVED_FROM", "")}
 # what a program that watches its input with kqueue (Claude Code's runtime) gets from this stdin
 try:
     select.kqueue().control([select.kevent(0, select.KQ_FILTER_READ, select.KQ_EV_ADD)], 0, 0)
@@ -189,7 +205,7 @@ class Machine:
                        "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")})
         for k in ("NO_PROXY", "no_proxy"):
             env.pop(k, None)
-        for k in ("DEVKIT_HOME", "DEVKIT_REF", "NO_COLOR", "CI", "GH_TOKEN"):
+        for k in ("DEVKIT_HOME", "DEVKIT_REF", "DEVKIT_MOVED_FROM", "DEVKIT_INSTALLER", "NO_COLOR", "CI", "GH_TOKEN"):
             env.pop(k, None)
         env.update(extra)
         # the stubs are this Mac's only tools: one a test removed (brew) stays absent in devkit's processes too
@@ -771,11 +787,13 @@ class TerminalTests(unittest.TestCase):
         self.assertIn("5 of 5  Your setup\n  Opening the setup wizard. Press Enter to keep a recommended answer.", out)
 
     def test_the_welcome_waits_for_enter_before_anything_changes(self):
-        """INSTALL-AC-10: the welcome says what will happen, then waits; nothing ran before Enter."""
+        """INSTALL-AC-10: the welcome says what will happen, then waits; nothing ran before Enter but the read-only
+        look at the processor (uname, sysctl), which refuses a Mac devkit cannot run on before the welcome asks."""
         looked = {}
 
         def at_welcome():
-            looked.update(calls=self.m.calls(), devkit=self.m.devkit.exists(), state=(self.m.home / ".local").exists())
+            looked.update(calls=[c for c in self.m.calls() if not c.startswith(("uname ", "sysctl "))],
+                          devkit=self.m.devkit.exists(), state=(self.m.home / ".local").exists())
             return b"\r"
         self.m.signed_in.touch()
         rc, out = self.terminal("--skip-packages", keys=[(WELCOME, at_welcome)])
@@ -799,7 +817,8 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("Your Mac password may be asked once, to install Homebrew.", out)
         self.assertIn("Stopped. Nothing has changed.", out)
-        self.assertEqual(self.m.calls(), [])
+        # only the read-only look at the processor ran, which refuses a Mac devkit cannot run on before the welcome
+        self.assertEqual([c for c in self.m.calls() if not c.startswith(("uname ", "sysctl "))], [])
         self.assertFalse(self.m.devkit.exists())
         self.assertFalse((self.m.home / ".local").exists())
 

@@ -164,28 +164,31 @@ class FreshInstallTests(unittest.TestCase):
     def test_each_half_prints_its_lines_as_it_goes_so_a_killed_install_keeps_them(self):
         """`dev install` runs in two processes: the checkout pins the copy, then os.execv starts the pinned copy for
         the steps. A process killed by a signal never flushes what it buffered, and the wizard then showed only the
-        first half's banner. So each step header must reach the reader before the step's work: when the first
-        "Pinned copy" header arrives, nothing is pinned yet; when the second one arrives, the pinned copy has not
-        linked ~/.local/bin/dev yet. The reader kills the install there."""
+        first half's banner. So each line must reach the reader before the work after it: when the first half's
+        "Pinned copy" header arrives, nothing is pinned yet; when the second half's first line arrives ("running
+        from" the copy, under that same header), the pinned copy has not linked ~/.local/bin/dev yet. The reader
+        kills the install there, and what both halves printed before is in its output."""
         self.clone()
         argv = self.sandboxed(sys.executable, "-I", "-S", str(self.devkit / "bin" / "dev"), "install", "--yes")
         p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              env=self.env(), cwd=str(self.home), start_new_session=True)
         record, link = self.home / ".local" / "share" / "devkit" / "install.json", self.home / ".local" / "bin" / "dev"
-        seen, at_header = [], []
+        seen, at_line = [], []
         try:
             for raw in p.stdout:
                 seen.append(raw.decode("utf-8", "replace").rstrip("\n"))
-                if seen[-1].startswith("▸ Pinned copy of devkit"):
-                    at_header.append((record.exists(), os.path.lexists(link)))
-                    if len(at_header) == 2:
+                if seen[-1].startswith("▸ Pinned copy of devkit") or "✓ running from " in seen[-1]:
+                    at_line.append((record.exists(), os.path.lexists(link)))
+                    if len(at_line) == 2:
                         os.killpg(p.pid, signal.SIGKILL)
                         break
         finally:
             p.stdout.close()
             rc = p.wait(60)
         self.assertEqual(rc, -signal.SIGKILL, "\n".join(seen))
-        self.assertEqual(at_header, [(False, False), (True, False)], "\n".join(seen))
+        self.assertEqual(at_line, [(False, False), (True, False)], "\n".join(seen))
+        self.assertEqual(sum(ln.startswith("▸ Pinned copy of devkit") for ln in seen), 1, "\n".join(seen))
+        self.assertIn("pinned in ~/.local/share/devkit/releases/", "\n".join(seen))  # the first half's line, kept
 
 
 if __name__ == "__main__":

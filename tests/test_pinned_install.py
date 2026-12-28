@@ -978,7 +978,8 @@ class InstallScriptTests(unittest.TestCase):
                        capture_output=True)
         (clone / "install.sh").write_bytes((ROOT / "install.sh").read_bytes())
         (clone / "bin" / "dev").write_text(  # `dev setup` as far as it matters here: install.json and the copy
-            "#!/usr/bin/env python3\nimport json, os\nhome = os.environ['HOME']\n"
+            "#!/usr/bin/env python3\nimport json, os, sys\nhome = os.environ['HOME']\n"
+            "if sys.argv[1:3] == ['install', '--check-pin']:\n    sys.exit(0)  # tested here: dev install accepts it\n"
             "pin = os.path.join(home, '.local/share/devkit/releases/26.12.0-dev-abc1234')\n"
             "os.makedirs(os.path.join(pin, 'bin'))\nopen(os.path.join(pin, 'bin', 'dev'), 'w').close()\n"
             "json.dump({'version': '26.12.0-dev', 'commit': 'abc1234def', 'path': pin},\n"

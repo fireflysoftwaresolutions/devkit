@@ -45,7 +45,9 @@ Options:
 Environment:
   DEVKIT_HOME   where devkit goes (default: ~/Development/fireflysoftwaresolutions/devkit)
   DEVKIT_REPO   the repository to clone (default: $DEFAULT_REPO)
-  DEVKIT_REF    a tag or branch to check out instead of the newest release
+  DEVKIT_REF    a release tag (or a branch) to check out instead of the newest release; dev install
+                pins a branch only after its tests pass here (bin/dev ci --run), and the installer
+                stops before the sign-in when it would not
   GH_TOKEN      a GitHub token for installs without a terminal (read by the GitHub CLI)
 
 Without a terminal (CI, scripts), it starts at once, Homebrew installs non-interactively, the
@@ -99,13 +101,20 @@ again_cmd() {
 # --------------------------------------------------------------------------- the log, and failures
 
 # git's and Homebrew's own output goes here, not on the screen; a failed step shows its error line and this path.
+# A log that cannot be written (a full disk, a folder this account cannot write) is no log: the installer goes on,
+# and a failed command's error line comes from its own output instead. The first line is written in a subshell of
+# its own: when the write fails, bash 3.2 flushes what it could not write to the subshell's stdout, here /dev/null.
 open_log() {
-  local f="$HOME/.local/state/devkit/logs/install.log"
-  if mkdir -p "$(dirname "$f")" 2>/dev/null && (umask 077 && : >"$f") 2>/dev/null; then
+  local f="$HOME/.local/state/devkit/logs/install.log" first
+  first="devkit installer, $(date '+%Y-%m-%d %H:%M:%S')"
+  if mkdir -p "$(dirname "$f")" 2>/dev/null && (umask 077 && : >"$f") 2>/dev/null &&
+    (printf '%s\n' "$first" >>"$f") >/dev/null 2>&1; then
     chmod 600 "$f"
     LOG="$f"
+  else
+    LOG=/dev/null
+    note "The install log could not be written ($(tildify "$f")): a failed step shows its own error line instead."
   fi
-  printf 'devkit installer, %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" >>"$LOG"
   log_done
 }
 
@@ -127,14 +136,19 @@ error_line() {
   printf '%s\n' "$first" | cut -c 1-200
 }
 
-# Runs a command with its output in the log, never on the screen; when it fails, the step fails with `what`.
+# Runs a command with its output in the log, never on the screen; when it fails, the step fails with `what`. Without a
+# log, the output is kept in memory for its error line.
 run_logged() {
-  local what="$1" rc=0
+  local what="$1" rc=0 out=""
   shift
   log_start "$@"
-  "$@" </dev/null >>"$LOG" 2>&1 || rc=$?
+  if [ "$LOG" = /dev/null ]; then
+    out="$("$@" </dev/null 2>&1)" || rc=$?
+  else
+    "$@" </dev/null >>"$LOG" 2>&1 || rc=$?
+  fi
   unbusy
-  [ "$rc" = 0 ] || fail_step "$what" "$rc" "$1"
+  [ "$rc" = 0 ] || fail_step "$what" "$rc" "$1" "$(printf '%s\n' "$out" | error_line)"
   log_done
 }
 
@@ -318,21 +332,22 @@ describe() {
 
 # --------------------------------------------------------------------------- steps
 
-check_mac() {
-  step 1 "This Mac" "devkit runs on macOS; this checks the system before anything changes."
-  local os machine sysctl arch ver
+# What macOS devkit cannot run on, refused before the welcome waits for Enter: another system, a terminal under
+# Rosetta, an Intel Mac without Homebrew. Sets MACHINE. Only reads (uname, sysctl), and prints only a refusal.
+refuse_unsupported_mac() {
+  local os sysctl
   os="$(uname -s)"
   if [ "$os" != Darwin ]; then
     fail "This computer runs $os. devkit is for Macs with Apple silicon; nothing was changed."
     exit 1
   fi
-  machine="$(uname -m)"
+  MACHINE="$(uname -m)"
   # Under Rosetta, uname -m says x86_64 on Apple silicon too; hw.optional.arm64 is 1 on Apple silicon only, Rosetta
   # included. Such a terminal would run the Intel Homebrew in /usr/local, or none: it needs a native one. sysctl is in
   # /usr/sbin, which a PATH may leave out. A Terminal that still runs keeps Rosetta in each new window: quit it first.
   sysctl="$(command -v sysctl || true)"
   sysctl="${sysctl:-/usr/sbin/sysctl}"
-  if [ "$machine" = x86_64 ] && [ "$("$sysctl" -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
+  if [ "$MACHINE" = x86_64 ] && [ "$("$sysctl" -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
     fail "This terminal runs under Rosetta, so this Mac with Apple silicon reports an x86_64 processor." \
       "Nothing was changed."
     {
@@ -352,21 +367,27 @@ check_mac() {
     exit 1
   fi
   # Homebrew's own installer stops on Intel Macs (Homebrew/install PR #1140): only a Homebrew already there can serve.
-  if [ "$machine" != arm64 ] && ! find_brew >/dev/null; then
+  if [ "$MACHINE" != arm64 ] && ! find_brew >/dev/null; then
     fail "devkit needs a Mac with Apple silicon for a new install, because Homebrew no longer installs on Intel Macs." \
       "Nothing was changed."
-    printf '    This Mac reports an Intel processor (%s) and has no Homebrew.\n' "$machine" >&2
+    printf '    This Mac reports an Intel processor (%s) and has no Homebrew.\n' "$MACHINE" >&2
     printf '    An Intel Mac that already has Homebrew can still run this installer.\n' >&2
     exit 1
   fi
-  case "$machine" in
+}
+
+# Step 1: what refuse_unsupported_mac found, said once the person chose to start.
+check_mac() {
+  step 1 "This Mac" "devkit runs on macOS; this checks the system before anything changes."
+  local arch ver
+  case "$MACHINE" in
     arm64) arch="Apple silicon" ;;
     x86_64) arch="Intel" ;;
-    *) arch="$machine" ;;
+    *) arch="$MACHINE" ;;
   esac
   ver="$(sw_vers -productVersion 2>/dev/null || true)"
   ok "macOS${ver:+ $ver} on $arch"
-  if [ "$machine" != arm64 ]; then
+  if [ "$MACHINE" != arm64 ]; then
     note "Homebrew no longer supports Intel Macs: devkit uses the Homebrew you have, but some tools may build slowly" \
       "from source."
   fi
@@ -401,7 +422,15 @@ ensure_homebrew() {
     printf '  Homebrew is the standard way to install developer tools on a Mac.\n'
     note "Its installer asks for the password you use to log in to this Mac."
     printf '    Nothing appears while you type it; that is normal. Then press Enter.\n'
-    [ -n "$TTY" ] || export NONINTERACTIVE=1
+    if [ -z "$TTY" ]; then
+      export NONINTERACTIVE=1
+    elif [ "$YES" = 1 ]; then
+      # --yes: Homebrew's installer asks nothing (NONINTERACTIVE, so no "Press RETURN"), and its sudo then cannot ask
+      # for the password: sudo asks for it here, once, and Homebrew's sudo uses that sign-in.
+      with_tty sudo -v || fail_step "Homebrew did not install." $? sudo \
+        "sudo did not accept the password, or this account is not an administrator of this Mac."
+      export NONINTERACTIVE=1
+    fi
     log_start curl -fsSL "$BREW_INSTALLER"
     installer="$(curl -fsSL "$BREW_INSTALLER" 2>>"$LOG")" || fail_step "Homebrew did not download." $? curl
     log_done
@@ -455,6 +484,9 @@ ensure_tools() {
   git --version >/dev/null 2>&1 || install_formula git git
   PY="$BREW_PREFIX/bin/python3"
   [ -x "$PY" ] || install_formula Python python
+  # Homebrew can install python@3.x and still not link python3 (another formula owns the link): brew exits 0
+  [ -x "$PY" ] || fail_step "Python is not linked." 1 brew \
+    "Homebrew installed Python, but $(tildify "$PY") is missing. Run brew link python, then run the installer again."
   command -v gh >/dev/null 2>&1 || install_formula "GitHub CLI" gh
   v="$(git --version)"
   v="${v#git version }"
@@ -555,19 +587,25 @@ unfinished_clone() {
 }
 
 # An existing checkout at a release moves to the newest release (or to DEVKIT_REF); anything else stays as it is.
+# MOVED_FROM: the version it moved from, for the last words when the install of the new one does not run.
 update_existing() {
-  local where="$1" branch current target
+  local where="$1" branch current target newest unused=""
+  if [ -n "${DEVKIT_REF:-}" ]; then unused=", so DEVKIT_REF=$DEVKIT_REF is not used"; fi
   if branch="$(git -C "$DEVKIT_HOME" symbolic-ref -q --short HEAD)"; then
-    note "$where is on branch $branch: left as it is (dev update pulls the branch)"
+    note "$where is on branch $branch$unused: left as it is (dev update pulls the branch)"
     return 0
   fi
   if [ -n "$(git -C "$DEVKIT_HOME" status --porcelain --untracked-files=no)" ]; then
-    note "$where has local changes: left as it is"
+    note "$where has local changes$unused: left as it is"
     return 0
   fi
   current="$(git -C "$DEVKIT_HOME" tag --points-at HEAD | newest_release)"
   if [ -z "$current" ] && [ -z "${DEVKIT_REF:-}" ]; then
+    newest="$(git -C "$DEVKIT_HOME" tag --list 'v*' | newest_release)"
     note "$where is at commit $(describe), not at a release: left as it is"
+    if [ -n "$newest" ]; then
+      printf '    For the newest release: git -C %s checkout %s, then run the installer again.\n' "$where" "$newest"
+    fi
     return 0
   fi
   busy "Looking for a newer devkit …"
@@ -581,7 +619,12 @@ update_existing() {
       return 0
     fi
   fi
+  local from
+  from="${current:-$(git -C "$DEVKIT_HOME" rev-parse --short HEAD)}"
   run_logged "devkit did not update." git -C "$DEVKIT_HOME" -c advice.detachedHead=false checkout --quiet "$target"
+  if [ "$(git -C "$DEVKIT_HOME" rev-parse HEAD)" != "$(git -C "$DEVKIT_HOME" rev-parse "$from^{commit}")" ]; then
+    MOVED_FROM="${from#v}"
+  fi
   ok "$where moved from ${current:-its commit} to $(describe)"
 }
 
@@ -593,13 +636,86 @@ use_checkout() {
   fi
 }
 
+# Stops before the GitHub sign-in and the wizard when `dev install` would refuse to pin this checkout (local changes, a
+# commit that is neither a release nor tested): the wizard would otherwise install everything else first and fail at
+# its end. `dev install --check-pin` is the check `dev install` makes, and pins nothing. A devkit too old to have it
+# (any exit code but 0 and 1) goes on, and its wizard reports a refused pin as before.
+check_pin() {
+  local says rc=0 reason
+  busy "Checking that dev install accepts this checkout …"
+  says="$("$PY" "$DEVKIT_HOME/bin/dev" install --check-pin </dev/null 2>&1)" || rc=$?
+  unbusy
+  [ "$rc" = 1 ] || return 0
+  reason="$(printf '%s\n' "$says" | sed -e $'s/\x1b\\[[0-9;?]*[A-Za-z]//g' -n -e 's/^[[:space:]]*✗[[:space:]]*//p' |
+    tail -n 1)"
+  [ -n "$reason" ] || reason="$(printf '%s\n' "$says" | error_line)"
+  trap - ERR INT
+  {
+    printf '\n  %s✗%s dev install would refuse this checkout, so the setup stops here.\n' "$C_BAD" "$C_OFF"
+    printf '    Reason: %s\n' "${reason:-dev install --check-pin gave no reason.}"
+    printf '    Nothing else changed: the GitHub sign-in and the setup wizard did not run.\n'
+    printf '    When that is fixed, run the installer again:\n      %s\n\n' "$(again_cmd)"
+  } >&2
+  exit 1
+}
+
+# The version the hooks still run, when the checkout moved (MOVED_FROM) and its install has not finished:
+# ~/.local/share/devkit/install.json names another commit, or an install that stopped before its last step. Fails
+# when nothing is left to install.
+install_left() {
+  local head
+  [ -n "$MOVED_FROM" ] && [ -n "$PY" ] || return 1
+  head="$(git -C "$DEVKIT_HOME" rev-parse HEAD 2>/dev/null)" || return 1
+  "$PY" -I -S -c '
+import json, sys
+try:
+    rec = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    rec = {}
+rec = rec if isinstance(rec, dict) else {}
+if rec.get("commit") == sys.argv[2] and rec.get("finished") is not False:
+    sys.exit(1)
+print(rec.get("version") or sys.argv[3])
+' "$HOME/.local/share/devkit/install.json" "$head" "$MOVED_FROM" 2>/dev/null
+}
+
+# The installer's very last words when it moved the checkout and the new version is not installed yet (the wizard
+# stopped, failed, or did not run): the agents run the old one until `dev install` pins the new one.
+say_install_left() {
+  local old new
+  old="$(install_left)" || return 0
+  new="$(cat "$DEVKIT_HOME/VERSION" 2>/dev/null || printf 'the newest release')"
+  printf '\n'
+  note "devkit $new is downloaded, but your agents still run devkit $old."
+  printf '    To finish the update, run:  %s install\n\n' "$(tildify "$DEVKIT_HOME/bin/dev")"
+}
+
+# Every way the installer ends (a failed step, Ctrl+C, the wizard's own end) closes with say_install_left.
+on_exit() {
+  local rc=$?
+  trap - EXIT ERR
+  say_install_left || true
+  exit "$rc"
+}
+
+# Whether the GitHub CLI is signed in to github.com, whose account devkit uses. `gh auth status` alone fails when any
+# account on any host has a problem (an expired GitHub Enterprise token, an older second account), so it asks about
+# github.com's active account only. A GitHub CLI older than 2.40 has no --active, and one account per host.
+gh_signed_in() {
+  gh auth status --hostname github.com --active >/dev/null 2>&1 && return 0
+  case "$(gh auth status --help 2>/dev/null || true)" in
+    *--active*) return 1 ;;
+  esac
+  gh auth status --hostname github.com >/dev/null 2>&1
+}
+
 # Sets GITHUB=0 when the GitHub CLI is not signed in and there is no terminal to sign in from. In a terminal, a
 # sign-in that does not finish offers to try again or to quit; the installer never goes on without GitHub.
 sign_in_github() {
   step 4 "GitHub sign-in"
   local login
   GITHUB=1
-  if ! gh auth status >/dev/null 2>&1; then
+  if ! gh_signed_in; then
     if [ -z "$TTY" ]; then
       note "no terminal to sign in from: skipped"
       GITHUB=0
@@ -625,7 +741,7 @@ github_login() {
   printf '  Then come back here. This waits up to 10 minutes; Ctrl+C stops it.\n\n'
   while :; do
     gh_login ${clip[@]+"${clip[@]}"}
-    if [ "$GH_RC" = 0 ] && gh auth status >/dev/null 2>&1; then return 0; fi
+    if [ "$GH_RC" = 0 ] && gh_signed_in; then return 0; fi
     printf '\n  %s✗%s You are not signed in to GitHub.\n' "$C_BAD" "$C_OFF"
     printf '    Reason: %s\n' "$GH_REASON"
     printf '    devkit needs GitHub for your project notes, so it cannot go on without it.\n\n'
@@ -701,11 +817,15 @@ run_setup() {
   if [ -z "$TTY" ] && [ "$YES" = 0 ]; then
     note "no terminal for questions: the wizard takes every default (--yes)"
     args+=(--yes)
+  elif [ "$YES" = 1 ]; then
+    printf '  Opening the setup wizard: it takes every default (--yes).\n'
   else
     printf '  Opening the setup wizard. Press Enter to keep a recommended answer.\n'
   fi
-  # The wizard's "run it again" lines name this local installer.
+  # The wizard's "run it again" lines name this local installer; DEVKIT_MOVED_FROM, the version this run moved the
+  # checkout from, lets its quit and failure texts say that the agents still run that version.
   export DEVKIT_INSTALLER="$DEVKIT_HOME/install.sh"
+  if [ -n "$MOVED_FROM" ]; then export DEVKIT_MOVED_FROM="$MOVED_FROM"; fi
   SETUP_RC=0
   # Ctrl+C belongs to the wizard now: it stops one of its steps, or asks before it quits. The installer only waits.
   trap ':' INT
@@ -754,9 +874,15 @@ main() {
   # Test hooks only; not supported settings. DEVKIT_TEST_BREW_PATHS: "<Apple silicon brew>:<Intel brew>" in a
   # temporary folder, so that the tests never reach this Mac's Homebrew; find_brew skips an entry that is not an
   # absolute path. DEVKIT_TEST_GH_LIMIT: the GitHub sign-in's time limit in seconds (gh_login), instead of 10 minutes.
-  if [ -n "${DEVKIT_TEST_BREW_PATHS:-}" ]; then IFS=: read -r BREW_ARM BREW_INTEL <<<"$DEVKIT_TEST_BREW_PATHS"; fi
-  SETUP_ARGS=() NO_SETUP=0 YES=0 STEP="start" BREW_PREFIX="" PY="" SETUP_RC=0 GITHUB=0 BUSY=0
-  LOG=/dev/null LOG_MARK=0 DOWNLOAD="" DOWNLOADED=0 FIRST=1 ARGS="$*" READER=""
+  # (Parameter expansion, not a here-string: bash 3.2 writes a here-string to a temporary file, which a full disk
+  # refuses.)
+  if [ -n "${DEVKIT_TEST_BREW_PATHS:-}" ]; then
+    BREW_ARM="${DEVKIT_TEST_BREW_PATHS%%:*}" BREW_INTEL="${DEVKIT_TEST_BREW_PATHS#*:}"
+  fi
+  SETUP_ARGS=() NO_SETUP=0 YES=0 STEP="start" BREW_PREFIX="" PY="" SETUP_RC=0 GITHUB=0 BUSY=0 MACHINE=""
+  LOG=/dev/null LOG_MARK=0 DOWNLOAD="" DOWNLOADED=0 FIRST=1 ARGS="" READER="" MOVED_FROM=""
+  # each argument quoted for the shell, so that "run it again" gives back an argument with spaces whole
+  if [ "$#" -gt 0 ]; then ARGS="$(printf '%q ' "$@")" && ARGS="${ARGS% }"; fi
   local arg src here=""
   for arg in "$@"; do
     case "$arg" in
@@ -797,10 +923,14 @@ main() {
   # command of this installer sends analytics, Homebrew's own installer included (ensure_homebrew saves it too).
   export HOMEBREW_NO_ASK=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_ANALYTICS=1
 
+  # A Mac devkit cannot run on is refused before the welcome asks for Enter.
+  refuse_unsupported_mac
   if [ -n "$TTY" ] && [ "$YES" = 0 ]; then welcome; fi
-  open_log
+  # The traps come before the log: a log that cannot be opened is reported like any other failure.
   trap on_error ERR
   trap on_interrupt INT
+  trap on_exit EXIT
+  open_log
   check_mac
   prepare_tools
   if [ "$MODE" = local ]; then use_checkout; else get_devkit; fi
@@ -808,6 +938,7 @@ main() {
     summary no-setup
     return 0
   fi
+  check_pin
   sign_in_github
   if [ "$GITHUB" = 0 ]; then
     summary no-github

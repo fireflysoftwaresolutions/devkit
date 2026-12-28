@@ -528,7 +528,8 @@ def commit_push(push: bool = True, quiet: bool = False, urgent: bool = False, re
         elif not _refused_again(failed, refused := work.refusal_pairs(root) if err.startswith(work.POLICY_REFUSED)
                                 else None):  # the same refusal again is only said (below)
             audit.record("handoff.push", core.handoff_repo(), err[:300], "failed")
-            failed.write_text(json.dumps({"ts": int(time.time()), "error": err[:300], "refused": refused}))
+            with contextlib.suppress(OSError):  # a full disk fails the push and this record alike: the warning stays
+                failed.write_text(json.dumps({"ts": int(time.time()), "error": err[:300], "refused": refused}))
             try:  # each live session hears of it once, with its next wake or hook
                 from . import watch
                 watch.notice_all("notice", f"push:{int(time.time())}",
@@ -1015,8 +1016,12 @@ def cmd_prompt(a):
         done = prompt.refresh(reg=_reg(prs=False))
         print(f"{ui.OK} the prompt knows {len(done)} project{'s' if len(done) != 1 else ''} on this Mac")
         return 0
+    try:
+        here = os.getcwd()
+    except FileNotFoundError:  # the shell's folder was removed: a prompt helper says nothing, and never fails
+        return 0
     m = prompt.mode()
-    seg, ask = prompt.show(os.getcwd())
+    seg, ask = prompt.show(here)
     print()
     if not m or m == "off":
         print(f"  {ui.glyph('none')} The prompt helper is off. Add it:")
@@ -2287,6 +2292,14 @@ def cmd_install(a):
     if why and not a.unverified:
         ui.err("--why goes with --unverified (the reason to install a commit that is neither a release nor tested)")
         return 2
+    if getattr(a, "check_pin", False):  # read-only: what install.sh and dev setup ask before anything else
+        if a.only or a.version or a.as_pinned:
+            ui.err("--check-pin checks the checkout dev install pins, so it goes without --only, --version and "
+                   "--as-pinned")
+            return 2
+        ok, says = setup.check_pin(unverified_why=why if a.unverified else None)
+        print(f"  {ui.OK} dev install accepts {says}" if ok else f"  {ui.FAIL} {says}")
+        return 0 if ok else 1
     only = {x.strip() for x in a.only.split(",") if x.strip()} if a.only else None
     rc = setup.run_install(only=only, unverified_why=why if a.unverified else None, version=a.version,
                            as_pinned=a.as_pinned, commit_template=getattr(a, "commit_template", None),
@@ -2316,8 +2329,9 @@ def update_checkout(home: Path):
     """Bring the devkit checkout at `home` up to date -> (exit code, message, whether to run `dev install`).
 
     Detached at a release tag (how the installer leaves it): fetch the tags and check out the newest release when it
-    is newer. On a branch: `git pull --ff-only`. Refused, with nothing changed, when tracked files have local changes
-    or HEAD is detached somewhere that is not a release."""
+    is newer. On a branch: `git pull --ff-only`, and `dev install` only when the pull moved HEAD ("Already up to
+    date." installs nothing; cmd_update still finishes an install that is due). Refused, with nothing changed, when
+    tracked files have local changes or HEAD is detached somewhere that is not a release."""
     where = tilde(home)
     rc, dirty, err = core.git(home, "status", "--porcelain", "--untracked-files=no")
     if rc != 0:
@@ -2327,8 +2341,10 @@ def update_checkout(home: Path):
                    f"(git -C {where} status)."), False
     branch = core.gitout(home, "symbolic-ref", "-q", "--short", "HEAD")
     if branch:
+        before = core.gitout(home, "rev-parse", "--verify", "-q", "HEAD")
         rc, out, err = core.git(home, "pull", "--ff-only", timeout=120)
-        return rc, f"{branch}: {out or err}", rc == 0
+        moved = rc == 0 and core.gitout(home, "rev-parse", "--verify", "-q", "HEAD") != before
+        return rc, f"{branch}: {out or err}", moved
     current = newest_release(core.gitout(home, "tag", "--points-at", "HEAD").split())
     if not current:
         at = core.gitout(home, "rev-parse", "--short", "HEAD")
@@ -2378,7 +2394,7 @@ def cmd_update(a):
     print(f"  {ui.OK if rc == 0 else ui.FAIL} {message}")
     if rc != 0:
         return rc
-    if not install:  # the checkout is at the newest release; the hooks may not be, after a rollback or a stopped install
+    if not install:  # the checkout did not move; the hooks may be behind it, after a rollback or a stopped install
         from . import setup
         due = setup.install_due(home)
         if not due:
@@ -5679,7 +5695,8 @@ def build_parser(only: str = None):
     p = add("sync", cmd_sync, "Refresh map + notes, commit and push")
     p.add_argument("--session", help=argparse.SUPPRESS)
     p.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--offline", action="store_true", help="no network (cached PR data)")
+    p.add_argument("--offline", action="store_true", help="no GitHub API calls and no branch backup (cached PR data); "
+                                                          "the handoff repository is still pulled and pushed")
     p.add_argument("--scheduled", action="store_true", help="background mode: refresh PRs and sizes, safe gc")
     p.add_argument("--no-push", action="store_true")
     p.add_argument("--quiet", action="store_true")
@@ -5791,6 +5808,9 @@ def build_parser(only: str = None):
                    help="pin HEAD although it is neither a release nor tested (`dev ci --run`); needs --why")
     p.add_argument("--why", help="the reason for --unverified, recorded in the audit")
     p.add_argument("--as-pinned", action="store_true", help=argparse.SUPPRESS)  # the second half, from the copy
+    p.add_argument("--check-pin", action="store_true",
+                   help="only say whether dev install would pin the checkout (a release, or tested, and no local "
+                        "changes), with the fix when it would not; changes nothing (exit 0 yes, 1 no)")
     p.add_argument("--skip-packages", action="store_true",
                    help="skip Homebrew/npm tool installation for this run without changing saved selections")
     p.add_argument("--yes", "-y", action="store_true",

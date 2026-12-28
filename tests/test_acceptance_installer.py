@@ -89,6 +89,9 @@ def note(**rec):
         f.write(json.dumps(rec) + "\n")
 
 
+if args[:2] == ["install", "--check-pin"]:  # install.sh's check before the sign-in: it passes, the pin is refused later
+    note(cmd="check-pin")
+    sys.exit(0)
 if args[:1] == ["install"]:
     cfg = os.path.join(os.environ["HOME"], ".config", "devkit", "config.json")
     note(cmd="install", args=args, agents=json.load(open(cfg)).get("agents"))
