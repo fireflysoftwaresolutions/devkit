@@ -63,17 +63,26 @@ the command, run it again, or work around a bug.
 
 ### The installer stopped at a step
 
-A step that did not finish shows `✗ <what> did not install.` (or `did not download`), then:
+A step that did not finish shows its number and name, such as `✗ Step 2 of 5 did not finish: Install the developer
+tools` (`✗ The installer did not finish.` before the first step), then:
 
-- `Reason:` the failing command's own error line, such as Homebrew's or git's.
-- `Fix:` what to do, then to run the installer again. Before devkit is downloaded, run the same command you started
-  with; after it, run `~/Development/fireflysoftwaresolutions/devkit/install.sh`. Finished steps are not repeated.
+- `Reason:` what did not install or download, and the failing command's own error line, such as Homebrew's or git's.
+- `Fix:` run the installer again; finished steps are not repeated. Before devkit is downloaded, run the same command
+  you started with; after it, the line below gives the command, `~/Development/fireflysoftwaresolutions/devkit/install.sh`
+  with the options you passed.
 - `Full output: ~/.local/state/devkit/logs/install.log`: everything git and Homebrew printed. If the step fails the
   same way again, send that file to your devkit contact.
 
 `Ctrl-C` at the installer's welcome stops it with nothing changed (exit code `1`). During a step, it shows
-`! Stopped during "<step>".`: nothing is broken, and running the installer again continues (exit code `130`). Once
-the setup wizard runs, `Ctrl-C` belongs to the wizard.
+`! Stopped during step 3 of 5, Download devkit. Nothing is broken.` and the command that goes on (exit code `130`).
+Once the setup wizard runs, `Ctrl-C` belongs to the wizard.
+
+Two stops name their own fix:
+
+| The message says | Cause | Fix |
+| --- | --- | --- |
+| `Python is not linked: Homebrew installed Python, but /opt/homebrew/bin/python3 is missing. Run brew link python, then run the installer again.` | Homebrew installed Python but did not link `python3`, for example because another formula owns the link | Run `brew link python`, then the installer again |
+| `✗ dev install would refuse this checkout, so the setup stops here.` | The checkout has local changes, or is at a commit that is neither a release nor tested on this Mac. The installer checks this (`dev install --check-pin`) before the GitHub sign-in, so nothing else changed | Do what the `Reason:` line says (see [`dev install` refuses to pin devkit](#dev-install-refuses-to-pin-devkit)), then run the installer again |
 
 ### The GitHub sign-in did not finish
 
@@ -81,6 +90,10 @@ the setup wizard runs, `Ctrl-C` belongs to the wizard.
 within 10 minutes, or `GitHub said: <the GitHub CLI's error line>`. Press Return to try again, or type `q` and Return
 to quit (exit code `2`): devkit cannot go on without GitHub. To continue later, run
 `~/Development/fireflysoftwaresolutions/devkit/install.sh`.
+
+The installer asks the GitHub CLI only about github.com's active account (`gh auth status --hostname github.com
+--active`), so an expired token for another host, such as GitHub Enterprise, or an older second account no longer
+sends it back to the sign-in. devkit 26.12.1 and earlier asked about every host and looped on the sign-in then.
 
 ### A setup step failed
 
@@ -198,8 +211,11 @@ runs under Rosetta, the installer stops instead: see
 ### The installer left an existing checkout as it is
 
 The installer moves an existing checkout only when it is at a release tag. It leaves it as it is when it is on a
-branch, has local changes, or is at another commit, and says which. A branch checkout is updated with `dev update`,
-which pulls the branch. To follow releases instead, check out the newest release, for example:
+branch, has local changes, or is at another commit, and says which. One with local changes, or whose commit is
+neither a release nor tested on this Mac (a branch's included), then stops the installer before the GitHub sign-in,
+because `dev install` would refuse to pin it (see [The installer stopped at a step](#the-installer-stopped-at-a-step)). A branch checkout
+is updated with `dev update`, which pulls the branch. To follow releases instead, check out the newest release, for
+example:
 
 ```bash
 git -C ~/Development/fireflysoftwaresolutions/devkit fetch --tags
@@ -261,6 +277,12 @@ prove a live session loaded them; see [Where to use devkit](surfaces.md).
 | `dev` on PATH | `~/.local/bin/dev` is missing or broken, or another `dev` comes earlier on your PATH, so `dev` in a terminal runs something other than what the hooks run | `dev install --only cli`, then open a new terminal |
 | `pinned copy is the installed version` | `install.json` and the copy disagree on the version or commit | `dev install` |
 | `hooks run a pinned copy` | devkit was never pinned on this Mac, or the copy was deleted | `dev install` |
+| `the last install finished` | The last `dev install` stopped before its last step, so some settings can still be the version before's | `dev install` |
+| `the checkout's release is installed` | The installer or `dev update` moved the checkout to a newer release, and the `dev install` that pins it did not run (you quit the setup, or it failed), so the agents still run the version before | `~/Development/fireflysoftwaresolutions/devkit/bin/dev install` |
+
+When the installer moved the checkout to a newer release and the setup then stopped or failed, the installer's last
+words, and the setup's quit and failure messages, say so too: `devkit 26.12.2 is downloaded, but your agents still
+run devkit 26.12.1.`, with the `bin/dev install` that finishes the update.
 
 ### A session says it runs an older devkit
 

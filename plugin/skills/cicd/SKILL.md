@@ -146,7 +146,7 @@ ready is watched to its own run, not the draft's skipped one:
 | infrastructure | network, rate limit, runner: possibly flaky | prove it is not the change (the same job on the base branch, or a second failure in the same place), then rerun once with `dev run rerun <id> --flaky "<evidence>"` |
 | cancelled | the run was cancelled or timed out: a newer push, someone cancelled it, or a job ran past its timeout | read where it stopped (`dev run view <id>`); for a timeout, find what hung or ran slow, reproduce it locally, fix, push once; for a newer push, follow that push's run |
 | not_started | the job never started, so there is no log; its check run's annotation names why | fix the cause its annotation names, then rerun once without a new push |
-| budget (a not_started subclass) | an account limit, not the code | the developer checks billing; do not push again |
+| budget (a not_started subclass) | an account limit, not the code | the developer checks billing; do not push again. To merge before the limit is lifted: `dev ci --run` on the PR's head, rebased on its base, then `dev pr merge <n> --on-local-evidence --why "<reason>"` |
 | workflow_invalid | GitHub could not start the run | run `dev ci audit` and actionlint, fix the file, push once |
 
 A cancelled run or leg is never `not_started`: it stays `cancelled`. `dev run view --failed` and `dev pr checks`

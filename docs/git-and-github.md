@@ -414,6 +414,22 @@ at most). A failing job's log is cut to the failing step: its error lines first,
 checks were reported although workflows run on pull requests, changes were requested, an approving review is
 required, it conflicts with the base or is behind it, or branch protection blocks it.
 
+When GitHub never started the checks for an account limit (a billing lock or a spending limit, the class `budget`),
+no push fixes them, and a plain merge is refused as failing its checks: the refusal says so and names the way past
+it. Run what CI runs on the PR's head, then merge on that evidence, with the reason:
+
+```bash
+dev ci --run                                          # on the PR's branch, at its head
+dev pr merge 142 --on-local-evidence --why "Actions is locked for billing until the 1st; the full suite passed here"
+```
+
+It merges only when every failing check is a GitHub Actions job of the head that never ran a step and whose
+annotation names the limit, the head contains the base as GitHub has it now (otherwise the refusal says to run
+`dev rebase`, `dev ci --run`, and `dev push --force-with-lease`, then the merge again), and a `dev ci --run` (or its
+`--resume`) passed on the head's tree. An attestation (`--ci-passed`), `dev ci --mark-passed`, a commit status, and a
+job that ran on another commit do not count. The audit trail records the reason, the checks, and the
+evidence (`dev audit --action dev.pr.merge.local-evidence`), and the cleanup below runs as for any merge.
+
 `--auto` lets GitHub merge once the checks and reviews the base branch requires pass, which can be before every job
 ends. With checks still running, it is allowed only when GitHub's merge state is `BLOCKED`, so that something on
 GitHub holds the merge until they pass; otherwise it is refused, because GitHub could merge before they end. A

@@ -2,15 +2,17 @@
 
 ### Added
 
-- `dev pr merge --on-local-evidence --why "<reason>"` merges a PR whose checks GitHub never started for an account
-  limit (a billing lock or a spending limit), on the passed local CI evidence of its head tree and on the record in
-  the audit trail. `--keep-branch` now says when GitHub deletes the remote branch anyway.
 - `DEVKIT_PLAIN=1` prints words instead of the block-letter wordmark in the installer, `dev`, `dev help`, and
   `dev setup`, for a screen reader, which reads the blocks out one by one. `NO_COLOR` alone keeps the wordmark.
 - `dev install --check-pin` says whether `dev install` would pin the checkout, and changes nothing. The installer
   runs it before the GitHub sign-in, and `dev setup` before its questions, so a checkout that `dev install` would
   refuse stops the setup in its first minutes, with the reason and the fix, instead of after 15 to 30 minutes of
   installing.
+- `dev pr merge --on-local-evidence --why "<reason>"` merges a PR whose checks GitHub never started for an account
+  limit (a billing lock or a spending limit), on a passed local run of what CI runs (`dev ci --run`) on its head
+  tree, and records why in the audit trail. It merges only when the head contains its base as GitHub has it, and an
+  attestation (`--ci-passed`), `dev ci --mark-passed`, a commit status, or a job of another commit never counts.
+  `--keep-branch` now says when GitHub deletes the remote branch anyway.
 - `dev visual finding move VF-… --to VC-… --why "…"` puts a finding on a capture of its screen as it is now, for a
   screen whose route or steps changed, and `dev visual verify` replays that capture's recipe from then on. It finds
   the finding's element again by its locator, test id, id, selector, or role and name, or takes it from `--element`,
@@ -91,6 +93,10 @@
 - `dev test prove` no longer calls a test of a test helper the change adds "does not test the change": the test ran
   the new helper, which the run without the change keeps. Such a test now cannot be proven, and the message gives the
   `--since <ref>` way to prove it (#137).
+- `dev test prove` and `dev test red` no longer count the unchanged tests of one test class as changed when another
+  class has a changed helper of the same name: a method of a test class reaches only the tests of its class and of the
+  subclasses that inherit it. A change to `setUp`, or to a helper it calls, now counts the tests of the subclasses that
+  inherit it too.
 - A Python docstring that names a document no longer selects tests: changing `AGENTS.md` ran every test of a module
   whose docstring named it (#131).
 - `dev test run --failed` runs every other recorded failure when one test file no longer loads, instead of none of
@@ -100,8 +106,19 @@
   shown under Needs attention, instead of a sync that reported success and pushed nothing.
 - A `dev sync` you run whose commit or push of the handoff repository fails ends with a warning line and exits with
   `1`, and the "synced" time stays at the last sync that worked, instead of a check mark and a success time.
+- No command removes a worktree any more while `dev free` asks about it or deletes inside it: `dev gc --apply`, the
+  nightly cleanup, the hourly sync's cleanup, `dev wt rm`, `dev branch prune`, `dev pr merge`, and `dev release` take
+  the lock `dev free` holds. One that cannot take it within 5 seconds keeps the worktree and says how to remove it
+  later, and `dev free` itself names the commands that hold it.
 - `dev free`, `dev gc --apply` and the nightly cleanup no longer stop halfway, after removing a worktree, when the
   activity log cannot be written (a full disk, a read-only handoff folder): they warn once and go on.
+- On a full disk, `dev du --refresh` and `dev free` no longer fail with a devkit bug notice: they say what they could
+  not save, and `dev free` never acts on an older plan than the one you saw.
+- `dev free` counts the space a folder freed when only part of it could go, and names what stayed, instead of
+  reporting nothing freed. `dev du` and `dev free` offer a checkout's dependency folders and caches that a tool
+  fills again (`node_modules`, `.venv`, `__pycache__`, `.next`, …) as `safe` items, as Disk use says.
+- The cleanup purges old temp folders again: a process working in `/` or in your home folder no longer keeps every
+  temp entry, and an entry is checked again right before it goes.
 - A read-only state or handoff folder no longer crashes `dev sync`, `dev task start`, or `dev note set`. `dev sync`
   names the files it could not write and still commits and pushes the others.
 - A devkit crash whose report cannot be stored (a read-only state folder, a full disk) says what failed and how to
@@ -112,10 +129,13 @@
 - `dev visual verify` no longer judges a finding on a 404 page. When the replayed page answers 404 Not Found or 410
   Gone and the original did not, the finding keeps its status, and the message names `dev visual finding move` and
   `--accept --on` (#148, #158).
-- A crew member that records its closed step again with `dev progress step` (the commit's id added, a corrected
-  Check) keeps the step closed when its report lands, so the tech lead no longer closes the same step twice.
-- A `Waived proof: dev ci --run — <why>` line in the brief file that the launch prompt names, inside the session's
-  scratchpad, meets the proof, so the member is no longer sent back for a run its brief forbids.
+- A crew member that records its closed step again with a ✓ `dev progress step` (the commit's id added, a
+  corrected Check) keeps the step closed when its report lands, so the tech lead no longer closes the same step
+  twice. A ⚠ or ✗ record of a closed step, or one with no Check, is new work: the step ends unverified, and the tech
+  lead hears of it.
+- A `Waived proof: dev ci --run — <why>` line in the brief file that the launch prompt names, in the `briefs/`
+  folder of the session's scratchpad, meets the proof, so the member is no longer sent back for a run its brief
+  forbids. A file anywhere else, a lane's own scratch folder included, does not count.
 - In a permission mode that checks your rules, a crew member that pipes a proof (`dev test prove … | tail`) hears
   before the call runs that it must run the proof alone, instead of being sent back after its report.
 - A short continuation such as `go on`, `carry on`, or `continúa` takes the reply language of your earlier messages,

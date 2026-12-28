@@ -348,9 +348,13 @@ never touched):
 A test counts as new or changed when its own text differs from the same-named test at the base, so a test that moved,
 or that new tests were inserted around, stays unchanged. A changed helper of the test file (a method of a shared test
 class, a module function, a JavaScript function between two `it()` blocks) changes the tests that call it directly or
-through other helpers. A helper the test framework calls rather than a test (a test class's `setUp`, `run` or
+through other helpers. A method of a test class changes only the tests of its class and of the subclasses that
+inherit it, never those of another class with a method of the same name; a subclass that defines its own method of
+that name runs the base one only when its own calls it (`super()`). A module function changes the tests of every
+class that calls it. A helper the test framework calls rather than a test (a test class's `setUp`, `run` or
 `__init__`, a `beforeEach`, a module setup, `load_tests`, `pytestmark`, a pytest hook, any fixture) changes every test
-it runs for.
+it runs for. A test class's `setUp`, `run` or `__init__` also runs for the subclasses that inherit it, and a change to
+a helper it calls changes every test it runs for too.
 A helper the change adds changes only the tests that call it, such as an unchanged test that called a base class's
 method of that name. A test file whose only change is a helper that no test calls has no changed tests, so `prove`
 leaves it out (`no_changed_tests` in `--json`). This holds only for a helper the change adds: a helper that was there

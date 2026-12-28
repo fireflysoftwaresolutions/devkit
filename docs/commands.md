@@ -690,7 +690,8 @@ test of `dev branch prune` finds merged has no unpushed count, and its state say
 Removes a worktree only when it has no uncommitted, untracked, or unpushed work and no process uses it. Commits on no
 remote do not stop it when the branch is merged into `origin/<default>`, as an ancestor or by content (the merge test
 of `dev branch prune`). The local branch is deleted when all its commits are on a remote or it is merged, and the
-output says how. A registered worktree whose folder is gone is pruned. Exits with `1` when removal was refused.
+output says how. A registered worktree whose folder is gone is pruned. While `dev free` or another cleanup runs, it
+keeps the worktree and says to run it again when that one ends. Exits with `1` when removal was refused.
 
 ## Delivery
 
@@ -1200,7 +1201,7 @@ a fresh fetch, that `origin` has nothing you lack, no WIP or fixup commits, a fi
 | `dev pr view [n] [--body] [--json]` | One-line state: branches, checks, review, conflicts, size, author, age, address |
 | `dev pr ls [--all] [--all-projects [--offline]] [--json]` | Your open PRs and those waiting for your review; `--all` adds the others; `--all-projects` covers every project |
 | `dev pr checks [n] [--watch [--fail-fast] [--interval S] [--timeout MIN]] [--lines N] [--json]` | Pass, fail, and pending counts; each failing job with its trimmed log (25 lines), or, for a job that never started, its check run's annotation and the next action. Exits with `0` (passed), `1` (failed), or `8` (pending). When every check was skipped (a draft's run skips the jobs with the draft gate), it reports no checks yet and exits with `8`, never passed. `--watch` waits and prints only the result; it also waits up to two minutes for the real run after `dev pr ready` |
-| `dev pr merge [n] [--squash \| --merge \| --rebase] [--auto] [--on-local-evidence --why "<reason>"] [--keep-branch] [--dry-run]` | Merges when the checks passed and the reviews allow it, with the repository's method (checks that were all skipped have not passed: it waits for the real run); a squash commit gets the PR title and its "What and why"; then deletes the remote branch (and says it did only once `origin` no longer has it: `remote branch not deleted yet` after an auto-merge GitHub completed at once) and, when the merge test finds it merged, the local branch with its clean worktree (or switches to the default branch and updates it); a long-lived branch (the default and permanent branches, and any branch the delivery policy's `branch_model` or `release_flow` names) stays here and on GitHub; and marks the open work items linked to the merged branch as done (`merged in PR #<n> (<short sha>)` in their changelog; the output names them). `--auto` lets GitHub merge once the checks and reviews the base branch requires pass, which can be before every job ends, and closes no item until then. With checks still running, `--auto` is allowed only when GitHub's merge state is `BLOCKED` (something on GitHub holds the merge until they pass); otherwise it is refused, because GitHub could merge before they end. A repository that does not allow auto-merge is refused too. A PR that can merge now (its checks passed and nothing on GitHub holds it) gets a plain merge, with its cleanup. After `gh` returns, devkit reads the PR again: merged, it does the cleanup; waiting, it says so; neither, it exits with `1`. `--on-local-evidence --why "<reason>"` merges a PR whose failing checks GitHub never started for an account limit (a billing lock or a spending limit: each check's job has no step, and its annotation names the limit), on the passed local CI evidence of the PR's head tree, the evidence `dev push` reads; it records the reason, the checks and the evidence in the audit trail (`dev.pr.merge.local-evidence`), then does the usual post-merge work. It is refused without `--why` or with `--auto`; when a check ran and failed, never started for another reason, still runs, or never reported; when no check failed; and when the head's tree has no local CI evidence or the head is not in this checkout. A merge refused for failing checks names it when every failing check never started for an account limit. `--keep-branch` keeps the local branch; in a repository that deletes merged branches (`delete_branch_on_merge`, which `dev delivery apply` sets), GitHub deletes the remote branch anyway, and the merge says so. |
+| `dev pr merge [n] [--squash \| --merge \| --rebase] [--auto] [--on-local-evidence --why "<reason>"] [--keep-branch] [--dry-run]` | Merges when the checks passed and the reviews allow it, with the repository's method (checks that were all skipped have not passed: it waits for the real run); a squash commit gets the PR title and its "What and why"; then deletes the remote branch (and says it did only once `origin` no longer has it: `remote branch not deleted yet` after an auto-merge GitHub completed at once) and, when the merge test finds it merged, the local branch with its clean worktree (or switches to the default branch and updates it); a long-lived branch (the default and permanent branches, and any branch the delivery policy's `branch_model` or `release_flow` names) stays here and on GitHub; and marks the open work items linked to the merged branch as done (`merged in PR #<n> (<short sha>)` in their changelog; the output names them). `--auto` lets GitHub merge once the checks and reviews the base branch requires pass, which can be before every job ends, and closes no item until then. With checks still running, `--auto` is allowed only when GitHub's merge state is `BLOCKED` (something on GitHub holds the merge until they pass); otherwise it is refused, because GitHub could merge before they end. A repository that does not allow auto-merge is refused too. A PR that can merge now (its checks passed and nothing on GitHub holds it) gets a plain merge, with its cleanup. After `gh` returns, devkit reads the PR again: merged, it does the cleanup; waiting, it says so; neither, it exits with `1`. `--on-local-evidence --why "<reason>"` merges a PR whose failing checks GitHub never started for an account limit (a billing lock or a spending limit: each check is a GitHub Actions job of the PR's head with no step, and its annotation names the limit), on a local run of what CI runs (`dev ci --run`, or its `--resume`) that passed on the PR's head tree; it records the reason, the checks and the evidence in the audit trail (`dev.pr.merge.local-evidence`), then does the usual post-merge work. GitHub merges onto the base as it is now, so it merges only a head that contains the base GitHub reports (`baseRefOid`). It is refused without `--why` or with `--auto`; when a check ran and failed, never started for another reason, still runs, never reported, is a job that ran on another commit, or is a commit status rather than a GitHub Actions check run; when no check failed; when the head or the base is not in this checkout; when the head does not contain the base, with the fix `git switch <branch>`, `dev rebase`, `dev ci --run`, `dev push --force-with-lease`, then the merge again; and when the head's tree has no local CI evidence, or only an attestation (`--ci-passed`) or `dev ci --mark-passed`: only evidence a local run produced counts (`dev ci --run`, its `--resume`, or such a run's evidence carried over when only CI host settings changed since). `--why` without `--on-local-evidence` is refused too. A merge refused for failing checks names it when every failing check never started for an account limit. `--keep-branch` keeps the local branch; in a repository that deletes merged branches (`delete_branch_on_merge`, which `dev delivery apply` sets), GitHub deletes the remote branch anyway, and the merge says so. |
 | `dev pr ready [n] [--ci-passed] [--lang L]` | Marks a draft ready after checking its title and required sections. Marking ready starts the one CI run, so it needs local CI evidence for the PR's head, for any PR. For the current branch's PR, the head must be your HEAD, and `--ci-passed` can attest the evidence. For another branch's PR, the head must be in this checkout and have its own evidence (`git switch <branch>`, `dev ci --run`); `--ci-passed` does not count for it |
 | `dev pr comment [n] -m "…" \| --body-file F` | Comments on a PR |
 | `dev pr review [n] --approve \| --request-changes \| --comment [-m "…"]` | Reviews a PR; `--request-changes` and `--comment` need a message |
@@ -1267,7 +1268,8 @@ Tests and unfinished work. See [Testing](testing.md).
 Runs only what a change can break: the tests that failed last time first, and when they pass, the tests that the
 changed files can affect (the blast radius). It finds the project's runner (pytest, unittest, Jest, Vitest, Node's
 `node --test`, Maven, Gradle, Go, PHPUnit, or Pest) and prints a compact result: each failure with `file:line` and its
-first error line, and the path to the full log.
+first error line, each test file that did not load with its error, apart from the failures, and the path to the full
+log. A file that does not load stops no other test (see [Testing](testing.md)).
 
 | Command | Effect |
 | --- | --- |
@@ -1276,7 +1278,7 @@ first error line, and the path to the full log.
 | `dev test plan [--all]` | What would run and why (changed file → tests), with the time estimate; runs nothing. `--all`: the whole suite, its full-run time, and the slowest files |
 | `dev test red [<tests>…] [--since REF] [--show]` | Before the code: runs the new or changed tests as the tree is now, and passes only when each one fails on an assertion, or because a module or name of the project does not exist yet. A test that passes, a typo in a package's name, a syntax error, and a broken setup are refused. Records the tests with the commit; `--show` lists the records |
 | `dev test mutants <file>… [--tests <file>…] [--lines A-B] [--max N] [--accept "<id>: <why>"]` | Plants one small fault at a time in a copy of the tree (an operator, a whole number, a result) and runs the tests that reach the file. Exits 1 while a fault survives without a reason, or when faults were left out (80 per file by default). `--accept` keeps a reason until that line changes. Python follows the syntax tree; other languages change operators and numbers, and a fault that does not compile is not counted |
-| `dev test prove [<tests>…] [--runs N] [--since REF] [--only <file>…] [--timeout MIN]` | For each new or changed test, in a temporary copy: it passes `N` times with your change (default 5) and fails with the production files, the changed test helpers and fixtures, and the changed helper code of a Python test module (outside its tests), restored from the base. Each case of a parametrized test has its own row. A test proves the change only by its own failure, never by another test's error. Verdicts: proves the change, does not test the change, flaky, fails with the change, did not run without the change, and cannot be proven when, without the change, it imports a file the change adds, stops at an import, fails in its setup or teardown (a fixture, `setUp`, a `beforeEach`, a class or module setup) rather than in its body, starts a process that cannot import a changed module, is skipped, or reaches the time limit. `--only` undoes only these changed files, or the ones in these folders, and keeps every other change; put the tests before it. `--timeout` is the minutes each run may take (default 10; the run without the change, at most ten times the longest run with it). A test no runner here can run, or a named file that is no test, is listed as not proven with the reason |
+| `dev test prove [<tests>…] [--runs N] [--since REF] [--only <file>…] [--timeout MIN]` | For each new or changed test, in a temporary copy: it passes `N` times with your change (default 5) and fails with the production files, the changed test helpers and fixtures, and the changed helper code of a Python test module (outside its tests), restored from the base. Each case of a parametrized test has its own row. A test proves the change only by its own failure, never by another test's error. Verdicts: proves the change, does not test the change, flaky, fails with the change, did not run without the change, and cannot be proven when it tests a test helper the change adds, which the run without the change keeps (prove it with `--since <ref>`, the commit before the helper), or when, without the change, it imports a file the change adds, stops at an import, fails in its setup or teardown (a fixture, `setUp`, a `beforeEach`, a class or module setup) rather than in its body, starts a process that cannot import a changed module, is skipped, or reaches the time limit. `--only` undoes only these changed files, or the ones in these folders, and keeps every other change; put the tests before it. `--timeout` is the minutes each run may take (default 10; the run without the change, at most ten times the longest run with it). A test no runner here can run, or a named file that is no test, is listed as not proven with the reason |
 | `dev test audit [<paths>…] [--changed] [--min-severity low\|medium\|high] [--rule RULE]` | Tests that cannot fail: no or trivial assertions, empty bodies, swallowed failures, skips without a reason, sleeps, and more. `--changed`: only test files changed on this branch, staged, unstaged, or untracked. Default severity shown: medium and up. `--rule` repeats |
 
 In a crew lane, `dev test`, `dev test plan`, and `dev test prove` without named tests take only the changed files
@@ -1660,7 +1662,10 @@ private repository; a public one asks first, through `dev backup`), and it never
 tried once more; a push that still fails is recorded in the audit trail and shown in "Needs attention" until a push succeeds.
 When you run `dev sync` yourself and its commit or push of the handoff repository fails, it ends with a warning line
 instead of the check mark and exits with `1`, and the "synced" time `dev` shows stays at the last sync that worked;
-the hourly sync prints the same warning (unless `--quiet`) and exits with `0`.
+the hourly sync prints the same warning (unless `--quiet`) and exits with `0`. A `.git/index.lock` that a stopped
+git left in the handoff repository is removed once nothing uses it, and recorded (see
+[Teams and machines › The handoff repository stopped syncing](teams.md#the-handoff-repository-stopped-syncing)).
+Files it cannot write, in a read-only folder or on a full disk, are named, and it commits and pushes the others.
 
 You rarely need to run it: devkit queues a background sync at every commit, push, merge, tag, PR,
 release, and handoff change (see [Teams and machines › Near-real-time sync](teams.md#near-real-time-sync)), and the
@@ -1705,7 +1710,9 @@ why and what to do. A number always means the item you saw: if a newer measureme
 prints the new plan and deletes nothing. It removes worktrees and copies with `git worktree remove`, deletes only
 folders git ignores, runs the tool's own command for a cache or Docker images (and says which), and never prunes
 Docker volumes. Every deletion is in the audit trail. A worktree whose branch the merge test of `dev branch prune`
-finds merged, also by squash or cherry-pick, counts as merged, not as unpushed.
+finds merged, also by squash or cherry-pick, counts as merged, not as unpushed. It holds the lock that every command
+that removes a worktree takes, so none removes one while it asks; when another one holds it for 5 seconds, it deletes
+nothing and exits with `1` (see [Disk use › Free space](disk.md#free-space)).
 
 | Option | Effect |
 | --- | --- |
@@ -1795,6 +1802,8 @@ you choose **Apply**: the packages for your stacks, hosts, and clouds, each chos
 Docker; then the sign-in panels, the settings lock, and `dev doctor`, and a summary with the command for each item
 left. Run it again to change your choices.
 
+Before its first question, it checks that `dev install` would pin the checkout (`dev install --check-pin`). When it would not, the setup does not start: it prints `✗ dev install would refuse this checkout, so the setup did not start.` with the reason, says that nothing changed, and exits with `1`.
+
 It asks nothing when an agent started it, when there is no terminal to answer from, or with `--yes`. It then takes
 the recommended answer to each question (with `--yes`, it keeps the settings you saved before; for a setup that did
 not finish, the answers you saved), and reports missing login, trust, sudo, or host permissions without claiming
@@ -1821,7 +1830,7 @@ answers. Without the countdown, the notice names `dev setup` to run in a termina
 | `-y`, `--yes` | Take every default without asking; in a terminal, the sign-ins still ask |
 | `--skip-packages` | Skip toolchain packages for this run; bootstrap prerequisites and selected-agent installers still apply |
 
-Exit codes: `0` devkit is ready (sign-ins may be left), `1` a required step failed or you quit before applying, `2`
+Exit codes: `0` devkit is ready (sign-ins may be left), `1` a required step failed, `dev install` would refuse the checkout, or you quit before applying, `2`
 not signed in to GitHub or stopped during the notice's countdown, `130` paused by you. See
 [When a step fails or you stop it](getting-started.md#when-a-step-fails-or-you-stop-it).
 
@@ -1854,7 +1863,8 @@ reads, so `~/.zshrc` stays as it is. A saved no is remembered.
 
 ### `dev doctor`
 
-Checks the installation against your saved choices in `~/.config/devkit/config.json`. Selected agents, stacks,
+In a terminal it opens with a one-line header, `✦ devkit  doctor`, and the version. It checks the installation
+against your saved choices in `~/.config/devkit/config.json`. Selected agents, stacks,
 frameworks, hosts, clouds, and optional skill groups determine requirements. The base package groups and GitHub
 remain required. An installed
 CLI or app does not select an integration. Missing or broken selected components still fail; use `dev config show`
@@ -1868,7 +1878,8 @@ Checks the toolchain, GitHub sign-in and git identity, the telemetry settings gh
 warning while one is on; see [Configuration › Data that leaves your Mac](configuration.md#data-that-leaves-your-mac)),
 the workspace (PATH and the `dev` it finds first, which
 must be the `~/.local/bin/dev` link to the pinned copy, shell, config, handoff repository with its push state,
-layout), the generated instructions and skills, Claude Code (permission mode, attribution, hooks, plugins, MCP
+layout), the [pinned copy](getting-started.md#the-pinned-copy) (its checksums, that the hooks run it, that the last
+install finished, and that the checkout's release is installed), the generated instructions and skills, Claude Code (permission mode, attribution, hooks, plugins, MCP
 servers), Codex (approval and sandbox, hook trust, profile models, MCP servers, plugins), Google Chrome when a
 selected agent runs the Chrome DevTools MCP server, which starts it, and sign-in and quota for each selected agent.
 Claude's permission check uses `claude.default_mode`. It also checks an agent
@@ -2100,7 +2111,7 @@ installed release, so a session that started before the install runs it too. It 
 release or test evidence, your saved settings, and the host's permissions still apply. See
 [Getting started › The pinned copy](getting-started.md#the-pinned-copy).
 
-In a terminal it opens with a one-line header, `✦ devkit  install`, instead of the banner. Its last lines give the
+In a terminal it opens with a one-line header, `✦ devkit  install`, and the version, instead of the banner. Its last lines give the
 outcome first: `✓ devkit <version> is installed.` with a reminder to open a new Terminal window,
 `! devkit <version> is installed, but 2 parts need you.`, or `✗ devkit <version> did not finish installing.` with
 the reason. Each part that needs you follows on a row of its own, `✗` for a required part and `!` for an optional
@@ -2130,9 +2141,9 @@ Running it again after a stop is safe, and `dev doctor` says when the last insta
 | `--skip-packages` | Skips the `tools` step for this invocation, including after repinning. Leaves saved choices unchanged; doctor still requires selected tools, and a later install or update can install them |
 | `--version VERSION` | Switches to a copy pinned by an earlier install, for a rollback: `26.11.2`, or `26.11.2-<commit>`. It checks the copy against its checksums first, and gives a copy that a newer install retired its own `bin/dev` back |
 | `--unverified --why "…"` | Pins the checkout's commit although it is neither a release nor tested; the reason is recorded in the audit trail |
-| `--check-pin` | Changes nothing: says whether `dev install` would pin the checkout. Exits with `0` when it would, and `1` when it would refuse, with the reason and the fix (check out a release, run `bin/dev ci --run`, or commit or discard local changes). The installer and `dev setup` run it before they ask anything |
+| `--check-pin` | Changes nothing: says whether `dev install` would pin the checkout. Exits with `0` when it would, and `1` when it would refuse, with the reason and the fix (check out a release, run `bin/dev ci --run`, or commit or discard local changes). The installer and `dev setup` run it before they ask anything. It goes without `--only` and `--version` (exit code `2`); with `--unverified --why "…"`, it says whether that install would pin the checkout |
 | `--commit-template yes\|no` | The answer `dev setup` gives for the [commit template](git-and-github.md#the-template-in-your-editor): the git step records it, and `yes` sets `commit.template` in each repository that has none |
-| `--yes`, `-y` | Accepts defaults without interaction. Running sessions are listed and must restart to load the new hooks |
+| `--yes`, `-y` | Accepts defaults without interaction, and asks nothing: the [commit template](git-and-github.md#the-template-in-your-editor) you never answered takes the setup's default, yes. Running sessions are listed and must restart to load the new hooks |
 
 The `tools` step installs only the Homebrew and npm packages that are missing for your stacks, git hosts, and clouds
 (and the Azure DevOps CLI extension), unless `packages.auto` is off. Turning automatic installation off leaves those
@@ -2171,12 +2182,12 @@ the first session of the day and `dev status` show the result while a release is
 `dev update` itself updates the devkit checkout, then runs `dev install`, which pins the new commit. It always updates the checkout,
 even when `dev` runs from the pinned copy. Before it changes anything, it lists the Claude Code and Codex sessions that
 use devkit and still run, and asks once in a terminal: restart them after the update so they load the new hooks.
-`dev update --yes` goes on without asking and prints the list. What it does depends on where the checkout is:
+`dev update --yes` goes on without asking and prints the list. The `dev install` it runs asks nothing either: it runs with `--yes`, so a commit template you never answered takes the setup's default, yes. What it does depends on where the checkout is:
 
 | The checkout is | `dev update` |
 | --- | --- |
 | At a release tag (how the installer leaves it) | Fetches the tags and checks out the newest release, the highest `vYY.MM.PATCH` compared as numbers (`v26.11.10` is newer than `v26.11.2`); at the newest release already, it says so and runs `dev install` only when the hooks do not run that release (after a rollback, or an install that stopped) |
-| On a branch | `git pull --ff-only`; `dev install` then pins the new commit only after `bin/dev ci --run` passes for it |
+| On a branch | `git pull --ff-only`; `dev install` then pins the new commit only after `bin/dev ci --run` passes for it. When the pull brings no new commit, it installs nothing, unless the hooks do not run the branch's commit or the last install did not finish |
 | At a commit that is neither a release nor a branch | Refuses, and says how to check out a release or a branch |
 | Changed: tracked files have local changes | Refuses, and changes nothing; commit or discard the changes first |
 

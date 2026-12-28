@@ -120,13 +120,17 @@ again. In order, it:
 2. Finds Homebrew in `/opt/homebrew` (Apple silicon) or `/usr/local` (Intel), or installs it with Homebrew's official
    installer, which asks for your password. When Homebrew was not on your `PATH`, it adds Homebrew's `shellenv` line to
    `~/.zprofile`, as Homebrew's installer asks you to do, so new terminals find `brew` and what it installs.
-3. Installs git, Python, and the GitHub CLI with Homebrew when they are missing.
+3. Installs git, Python, and the GitHub CLI with Homebrew when they are missing. When Homebrew installed Python but
+   did not link it, it stops and says to run `brew link python`.
 4. Clones devkit into `~/Development/fireflysoftwaresolutions/devkit` and checks out the newest release, the highest
    `vYY.MM.PATCH` tag. If devkit is already there at a release, it moves to the newest one; a checkout on a branch, with
    local changes, or at another commit stays as it is. A folder there that is not a git checkout is never changed.
+   Then it checks that `dev install` would pin that checkout (`dev install --check-pin`); when it would not, it stops
+   here with the reason and the fix, before the sign-in and the wizard, instead of after the whole setup.
 5. Signs you in to GitHub with the browser (`gh auth login` over HTTPS, so it asks no technical questions), unless
-   the GitHub CLI is signed in already. The sign-in waits up to 10 minutes. When it fails, you stop it, or the time
-   runs out, the installer shows `✗ You are not signed in to GitHub.` with the reason, then
+   the GitHub CLI is signed in to github.com already (an expired token for another host does not count). The sign-in
+   waits up to 10 minutes. When it fails, you stop it, or the time runs out, the installer shows
+   `✗ You are not signed in to GitHub.` with the reason, then
    `Press Enter to try again, or type q and press Enter to quit.` Quitting exits with code `2` and runs no wizard.
 6. Starts the [setup wizard](#the-setup-wizard), `dev setup`, which asks its questions in the terminal even though
    the installer arrived through a pipe. If a saved setup did not finish, the wizard opens on
@@ -415,8 +419,9 @@ session at once. That is why `dev install` first makes a **pinned copy**: a read
   not match what is on disk, and code that does not compile, because the hooks would then fail open.
 - **Installing anyway.** `dev install --unverified --why "<reason>"` pins a commit that is neither a release nor
   tested. The reason goes to the audit trail (`dev audit`).
-- **Checked.** `dev doctor` fails when a file in the copy changed after it was pinned, or when a hook runs something
-  other than the pinned copy, and names the fix. `dev install` rebuilds a changed copy from git.
+- **Checked.** `dev doctor` fails when a file in the copy changed after it was pinned, when a hook runs something
+  other than the pinned copy, and when the checkout is at a newer release than the hooks run (an update moved it and
+  its `dev install` did not run), and names the fix. `dev install` rebuilds a changed copy from git.
 - **Older copies retired.** A session keeps the hooks it started with, so after an install it still runs an older
   copy. `dev install` retires the other copies: their `bin/dev` runs the installed release, so such a session runs it
   from its next hook. Run `dev` from the PATH, never from another release folder.

@@ -139,6 +139,7 @@ while none is free it may read but not write.
 | A launch, start, stop, or read-only member's write that met a busy hook | `dev audit --action crew` (`crew.launch-deferred`, `crew.bind-dropped`, `crew.stop-deferred`, `crew.scope-write-deferred`) | nothing: the session's next hook applies it; never relaunch the member for it |
 | The handoff repository commits nothing: `the handoff repository's changes could not be committed` under Needs attention | `dev audit --action handoff.commit` | free space on the disk; devkit removes a stopped git's `.git/index.lock` itself (`handoff.index-lock`); then `dev sync` |
 | `dev sync` says files `could not be written` | the warning names the files | make `~/Development/.handoff` and `~/.local/state/devkit` writable (after a `sudo dev` run: `sudo chown -R "$USER" ~/.local/state/devkit`); the next `dev sync` writes them |
+| A `dev sync` you ran exits `1`: `… not all handoff changes reached the remote (the warning above says why)` | the warning line before it, `dev audit --action handoff` | do what the warning says (free the disk, wait for the network); the last good sync time stays, and the next `dev sync` tries again. The hourly sync warns the same way and exits `0` |
 
 `/devkit:reconcile` runs these checks in one pass and applies the safe fixes once the developer agrees.
 

@@ -174,6 +174,12 @@ are this checkout's tags; an exported tree skips them. The suite takes about 8 m
 python3 -m unittest tests.test_installer_e2e
 ```
 
+`install.sh` reads three test hooks, which are no supported settings: `DEVKIT_TEST_BREW_PATHS`
+(`<Apple silicon brew>:<Intel brew>`, so the tests never reach this Mac's Homebrew), `DEVKIT_TEST_GH_LIMIT` (the
+GitHub sign-in's time limit in seconds, instead of 10 minutes), and `DEVKIT_TEST_SUDO` (a stand-in for
+`/usr/bin/sudo`, used only when it is an absolute path; see
+[Security policy › What the installer does with administrator rights](../SECURITY.md#what-the-installer-does-with-administrator-rights-and-pinned-releases)).
+
 ### Consistency checks
 
 Parts of devkit describe each other: the crew's rules and the functions that enforce them, the parser and

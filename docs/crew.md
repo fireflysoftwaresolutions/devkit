@@ -266,9 +266,11 @@ time? Work counts only when it is the step's:
 
 - A `dev progress step` or note of such a lane that names the step, or that names no step or a step the lane does not
   hold, given while the lane held no other open step. A lane holds a step from when it takes it until the step is
-  done, so a step assigned to the lane later does not hide work the lane did before. A `dev progress step` given
-  while the step it names was already done is not work on it: it restates that close (the commit's id added to the
-  evidence, a corrected Check), so the member's later report leaves the step closed.
+  done, so a step assigned to the lane later does not hide work the lane did before. A `dev progress step` with a ✓
+  Check given while the step it names was already done is not work on it: it restates that close (the commit's id
+  added to the evidence, a corrected Check), so the member's later report leaves the step closed. One with a ⚠ or ✗
+  Check, or with none, is new work on that step, such as a regression found after the close: the member's stop
+  leaves the step unverified and tells the tech lead.
 - A file such a lane or a helper it launched wrote with an edit tool, a file the shell call of a review-only or
   read-only lane (or of such a helper) wrote, which write detection records, or a file the tech lead wrote with an
   edit tool, when the file is the step's: a file of its scope in a checkout of the project, never the same path in

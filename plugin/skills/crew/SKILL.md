@@ -458,7 +458,10 @@ them).
    When the member must not run `dev ci --run` (a shared checkout, runner preparation that must not run twice), put
    `Waived proof: dev ci --run — <why>` on a line of its own in the brief, or in a message to the member after the
    launch (`dev crew answer`, `dev crew ask --to`), or run `dev ci --run` yourself on the tree
-   it leaves: only you can meet that proof for a member, and its own `dev ci --mark-passed` does not.
+   it leaves: only you can meet that proof for a member, and its own `dev ci --mark-passed` does not. A brief too
+   long for the launch prompt goes in the `briefs/` folder of the session scratchpad, named in the prompt
+   (`Read the whole brief at <scratchpad>/briefs/<file>`): the launch reads a waiver there before the member starts.
+   A file anywhere else, a lane's own scratch folder included, and a line added after the launch do not count.
 
    `dev canary` counts the crew apart (`crew 12/13`), and `dev audit --action crew.gate` lists the gate findings. A
    member let through with background work still running is named once in your next context: stop it with

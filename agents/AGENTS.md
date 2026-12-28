@@ -409,7 +409,9 @@ minutes) and can re-trigger the CI of every other open PR. Follow the devkit `de
    local suite, then push once. Never chain speculative "try this" pushes. Only a failure that truly cannot be
    reproduced on macOS (Linux-only paths, CI secrets, runner limits) justifies a CI-only fix, and you say so.
 7. **Do not blindly re-run CI.** `dev run rerun <id> --flaky "<reason>"` is only for a failure proven to be flaky;
-   record the flaky test in the handoff note.
+   record the flaky test in the handoff note. Jobs GitHub never started for an account limit (class `budget`) are
+   not the code: no push or rerun fixes them. Once `dev ci --run` passed on the PR's head, rebased on its base,
+   `dev pr merge <n> --on-local-evidence --why "…"` merges past them (the `delivery` skill).
 8. **Every project has a recorded delivery policy** (versioning, bump rule, test gate, changelog, release flow,
    publishing). `dev delivery` shows it, or detects and recommends one with its gaps; `dev delivery apply --why "…"`
    records it in the handoff repository (`release-policy` skill). The session context shows it, and `dev release`

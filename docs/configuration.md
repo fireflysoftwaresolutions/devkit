@@ -479,6 +479,7 @@ Never edit the generated files directly; the next install overwrites them, and `
 | `NO_COLOR` | Output without colors; the wordmark stays (`DEVKIT_PLAIN` removes it) |
 | `DEVKIT_SESSION`, `DEVKIT_AGENT` | Set by devkit in Claude Code sessions (and `DEVKIT_AGENT=job` in scheduled jobs) so `dev progress`, the work-item changelog, and the audit trail know the session and agent; do not set them yourself |
 | `DEVKIT_JOB` | Set to the job's name while a scheduled job runs |
+| `DEVKIT_INSTALLER`, `DEVKIT_MOVED_FROM` | Set by the installer for the `dev setup` it starts: the local `install.sh` that the setup's "run it again" lines name, and the release it moved the checkout from, so a setup that stops says your agents still run that release; do not set them yourself |
 | `CODEX_HOME` | Codex home (default `~/.codex`) |
 | `CLAUDE_CODE_TMPDIR` | Claude Code's temp root; devkit treats it as temp and purges it |
 
