@@ -662,7 +662,8 @@ FLAG_OPTIONS = frozenset((
     "--github --global --help --history --ignore-case --include-heavy --interactive --isolated-imports --json "
     "--keep-branch --keep-going --later --latest --lift --list --listed --local --mark-passed --markdown --md --members "
     "--merge --mermaid --mine --move --name-only --names --new --no-check --no-copy --no-deps --no-git --no-index "
-    "--no-open --no-prose --no-push --no-template --no-validate --now --offline --old-format --online --open --outline "
+    "--no-open --no-prose --no-push --no-template --no-validate --now --offline --old-format --on-local-evidence "
+    "--online --open --outline "
     "--outside "
     "--patch --pending --pending-launch --prerelease --preview --prune --public --publish --queue --quiet --ready --rebase "
     "--record --recursive --refresh --regex --regions --remote --remove --replace --request-changes --resume --run "
@@ -2168,6 +2169,7 @@ ACTIONS = {
     "dev.install": ("lifecycle", "notice"), "dev.update": ("lifecycle", "notice"),
     "dev.uninstall": ("lifecycle", "warning"),
     "dev.release": ("release", "notice"), "dev.delivery": ("release", "info"),
+    "dev.pr.merge.local-evidence": ("release", "notice"),  # a PR merged past checks GitHub never started
     "dev.rm": ("data", "notice"), "dev.mv": ("data", "info"), "dev.cp": ("data", "info"),
     "dev.audit": ("data", "notice"), "dev.gc": ("job", "info"), "dev.sleep": ("job", "info"),
     "dev.sync": ("job", "info"),

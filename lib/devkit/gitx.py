@@ -883,14 +883,7 @@ def _evidence_or_attest(c, ci_passed: bool, action: str):
 def no_evidence(c, action: str, rev="HEAD", draft_ci: str = "") -> int:
     """Refuse `action` for lack of local CI evidence. `draft_ci`: why opening a draft PR would start CI here."""
     sha, tree = _head(c.top, rev)
-    detail = ""
-    last = next(iter(_markers(c)), None)
-    if last and tree:
-        names = core.gitout(c.top, "diff-tree", "-r", "--name-only", last["tree"], tree).splitlines()
-        if names:
-            more = f" (+{len(names) - 4} more)" if len(names) > 4 else ""
-            detail = (f"; the last local run ({last.get('how')}, {_age(last.get('ts'))}) verified a different tree, "
-                      f"changed since: {', '.join(names[:4])}{more}")
+    detail = _since_last_run(c, tree)
     if _HOST_WHY.get((c.top, tree)):
         detail += f"; {_HOST_WHY[(c.top, tree)]}"
     if draft_ci:
@@ -5013,17 +5006,18 @@ def _pr_workflows(top) -> bool:
 MERGEABLE_NOW = frozenset({"CLEAN", "HAS_HOOKS", "UNSTABLE"})
 
 
-def merge_gate(c, p, auto=False) -> list:
+def merge_gate(c, p, auto=False, with_checks=True) -> list:
     """Reasons `p` must not be merged now (empty: go). `auto`: GitHub merges it later, but only once what the base
     branch requires has passed (merge state BLOCKED), not when every job ends: running checks that nothing on GitHub
-    holds the merge for would be merged past at once."""
+    holds the merge for would be merged past at once. `with_checks`: False leaves the checks out, for
+    dev pr merge --on-local-evidence, which weighs each one itself (local_evidence_gate)."""
     n = p.get("number")
     why = []
     if p.get("state") != "OPEN":
         return [f"PR #{n} is {str(p.get('state')).lower()}"]
     if p.get("isDraft"):
         why.append(f"PR #{n} is a draft (dev pr ready {n})")
-    checks = _checks_word(p.get("statusCheckRollup"))
+    checks = _checks_word(p.get("statusCheckRollup")) if with_checks else ""
     state = p.get("mergeStateStatus") or ""
     if checks == "failing":
         why.append(f"checks are failing (dev pr checks {n})")
@@ -5052,6 +5046,105 @@ def merge_gate(c, p, auto=False) -> list:
     return why
 
 
+def unstarted_checks(c, rollup) -> tuple:
+    """The checks of a PR's statusCheckRollup that did not pass, sorted for dev pr merge --on-local-evidence ->
+    (unstarted, other). unstarted: [(name, cause)] of the GitHub Actions jobs GitHub never started for an account
+    limit (ciwatch.never_started's budget class: the job's record has no step, and its check run's annotation names
+    the limit). other: [why] of every other check that did not pass: one that ran and failed, one GitHub kept from
+    starting for another reason, one still running, a status that is no GitHub Actions job. A check GitHub never
+    started still has a start time in the rollup, so only the job's own record says whether it ran."""
+    from . import ciwatch
+    unstarted, other = [], []
+    for ch in [x for x in rollup or [] if isinstance(x, dict)]:
+        name = ch.get("name") or ch.get("context") or "a check"
+        word = _checks_word([ch])
+        if word == "pending":
+            other.append(f"“{name}” is still running")
+            continue
+        if word != "failing":
+            continue
+        m = _LINK_RE.search(ch.get("detailsUrl") or ch.get("targetUrl") or "")
+        job = m.group(2) if m else None
+        if not job:
+            other.append(f"“{name}” failed, and it is no GitHub Actions job whose start can be checked")
+            continue
+        rec, err = gh_json(["api", f"repos/{c.slug}/actions/jobs/{job}"], c)
+        if not isinstance(rec, dict):
+            other.append(f"“{name}”: its job's record could not be read, so nothing shows it never started "
+                         f"({err or 'no record'})")
+            continue
+        why = ciwatch.never_started(c.slug, job, GH, job=rec)
+        if not why:
+            other.append(f"“{name}” ran and failed")
+        elif why["subclass"] != "budget":
+            other.append(f"“{name}” never started, but not for an account limit: "
+                         f"{why['cause'] or 'no annotation says why'}")
+        else:
+            unstarted.append((name, why["cause"]))
+    return unstarted, other
+
+
+def _since_last_run(c, tree) -> str:
+    """'; the last local run (…) verified a different tree, changed since: <files>' when the newest local CI evidence
+    of the project is for another tree than `tree`, else ''."""
+    last = next(iter(_markers(c)), None)
+    if not (last and tree):
+        return ""
+    names = core.gitout(c.top, "diff-tree", "-r", "--name-only", last["tree"], tree).splitlines()
+    if not names:
+        return ""
+    more = f" (+{len(names) - 4} more)" if len(names) > 4 else ""
+    return (f"; the last local run ({last.get('how')}, {_age(last.get('ts'))}) verified a different tree, changed "
+            f"since: {', '.join(names[:4])}{more}")
+
+
+def local_evidence_gate(c, p) -> tuple:
+    """Whether PR `p` may merge on local CI evidence (dev pr merge --on-local-evidence): only when every check that
+    did not pass is a job GitHub never started for an account limit (unstarted_checks), and a passed local CI run
+    holds for the tree of the PR's head (the evidence dev push and dev pr ready read).
+    -> (evidence, [(name, cause)] of the checks it stands in for, None), or (None, [], (reason, fix))."""
+    n, oid, branch = p.get("number"), p.get("headRefOid") or "", p.get("headRefName") or "its branch"
+    retry = f'dev pr merge {n} --on-local-evidence --why "<reason>"'
+    rollup = p.get("statusCheckRollup") or []
+    if _checks_word(rollup) == "none":
+        if rollup or _pr_workflows(c.top):
+            return None, [], (f"no check of #{n} reported, so nothing shows that GitHub kept them from starting for "
+                              f"an account limit (a run with no job looks the same when a workflow file is wrong)",
+                              f"dev pr checks {n} --watch; dev run view <id> says why a run has no job")
+        return None, [], (f"no check of #{n} failed: there is nothing to merge past on local evidence",
+                          f"dev pr merge {n}")
+    unstarted, other = unstarted_checks(c, rollup)
+    if other:
+        return None, [], ("not merging #{} on local CI evidence: {}".format(n, "; ".join(other)),
+                          f"dev pr checks {n} shows them: fix what failed and push once, or wait for what runs")
+    if not unstarted:
+        return None, [], (f"no check of #{n} failed: there is nothing to merge past on local evidence",
+                          f"dev pr merge {n}")
+    fix = f"git switch {branch} (or its worktree), dev ci --run, then {retry}"
+    sha, tree = _head(c.top, oid) if oid else ("", "")
+    if not sha:
+        return None, [], (f"PR #{n}'s head {oid[:7] or '?'} is not in this checkout, so no local CI evidence can be "
+                          f"found for it", f"git fetch origin {branch}, then {fix}")
+    ev = evidence(c, rev=oid)
+    if not ev:
+        return None, [], (f"no local CI evidence for {oid[:7]}, the head of PR #{n}{_since_last_run(c, tree)}", fix)
+    return ev, unstarted, None
+
+
+def _unstarted_line(unstarted) -> str:
+    """'2 check(s) GitHub never started: <the first cause>'."""
+    return f"{len(unstarted)} check(s) GitHub never started: {unstarted[0][1]}"
+
+
+def _kept_here_only(a, repo: dict, head: str, lasting) -> str:
+    """With --keep-branch in a repository that deletes merged branches (delete_branch_on_merge, which dev delivery
+    apply sets): GitHub deletes the remote branch anyway, so only the local one stays; '' otherwise."""
+    if not a.keep_branch or lasting or not repo.get("deleteBranchOnMerge"):
+        return ""
+    return (f"{head} kept here only (GitHub deletes the remote branch anyway: the repository deletes merged "
+            f"branches, delete_branch_on_merge)")
+
+
 def merge_method(repo: dict, requested=None):
     """-> (method, None) or (None, reason): the requested method if allowed, the only one, the viewer default."""
     allowed = [m for m, k in (("squash", "squashMergeAllowed"), ("merge", "mergeCommitAllowed"),
@@ -5071,13 +5164,35 @@ def _pr_merge(c, a) -> int:
     sel = _sel(c, a)
     if not sel:
         return refuse("detached HEAD: give a PR number")
+    local = getattr(a, "on_local_evidence", False)
+    reason = (getattr(a, "why", None) or "").strip()
+    if local and not reason:
+        return refuse("--on-local-evidence needs --why: the audit trail records why the PR merges without its CI",
+                      f'dev pr merge {sel} --on-local-evidence --why "<why GitHub cannot run the checks>"')
+    if local and a.auto:
+        return refuse("--on-local-evidence merges now, on this Mac's evidence, and --auto waits for GitHub's checks",
+                      f'leave out --auto: dev pr merge {sel} --on-local-evidence --why "<reason>"')
     p, err = gh_json(["pr", "view", sel, "-R", c.slug, "--json", PR_FIELDS + ",body,headRefOid"], c)
     if p is None:
         return fail(f"no PR for {sel}: {err}")
     n = p["number"]
-    why = merge_gate(c, p, auto=a.auto)
+    why = merge_gate(c, p, auto=a.auto, with_checks=not local)
     if why:
-        return refuse(f"not merging #{n}: " + "; ".join(why))
+        hint = None
+        if not local and _checks_word(p.get("statusCheckRollup")) == "failing":
+            unstarted, other = unstarted_checks(c, p.get("statusCheckRollup"))
+            if unstarted and not other:  # an account limit kept every failing check from starting
+                hint = (f"GitHub never started its {len(unstarted)} failing check(s) for an account limit "
+                        f"({unstarted[0][1]}); once the local suite passed on its head (dev ci --run), "
+                        f"dev pr merge {n} --on-local-evidence --why \"<reason>\" merges it on that evidence")
+        return refuse(f"not merging #{n}: " + "; ".join(why), hint)
+    ev, unstarted = None, []
+    if local:
+        ev, unstarted, no = local_evidence_gate(c, p)
+        if no:
+            return refuse(*no)
+    on_local = (f"on local CI evidence ({describe_evidence(ev)}) in place of {_unstarted_line(unstarted)}"
+                if local else "")
     repo, err = gh_json(["repo", "view", c.slug, "--json", "squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed,"
                          "deleteBranchOnMerge,viewerDefaultMergeMethod"], c)
     if repo is None:
@@ -5112,10 +5227,13 @@ def _pr_merge(c, a) -> int:
     lasting = branches.long_lived(c.top, p.get("headRefName") or "", c.default)  # never deleted, here or on GitHub
     if not a.keep_branch and not lasting and not auto:
         args.append("--delete-branch")
+    # --keep-branch keeps the local branch; GitHub deletes the remote one anyway where the repository says so
+    kept_here = _kept_here_only(a, repo, p.get("headRefName") or "the branch", lasting)
     if a.dry_run:
         ok(f"dry run: would merge #{n} ({method}) into {p.get('baseRefName')}" +
            (" · auto, once the checks and reviews the base branch requires pass" if auto else "") +
-           (f" · {p.get('headRefName')} kept: {lasting}" if lasting else
+           (f" · {on_local}" if on_local else "") +
+           (f" · {p.get('headRefName')} kept: {lasting}" if lasting else f" · {kept_here}" if kept_here else
             "" if a.keep_branch or auto else " · delete the branch"))
         if method == "squash":
             print(f"  subject: {subject}\n  body: " + (body.replace("\n", "\n        ") or "-"))
@@ -5123,22 +5241,32 @@ def _pr_merge(c, a) -> int:
     done, out, err = gh_do(args, c, timeout=180)
     if not done:
         return fail(f"gh pr merge failed: {err}")
-    if not auto:  # with --keep-branch, nothing is said of the remote branch: origin is not asked
-        return _merged(c, a, p, method, lasting or ("" if a.keep_branch else
+    if local:  # merged without the checks GitHub never ran: on the record, with the reason and the evidence
+        from . import audit
+        audit.record("dev.pr.merge.local-evidence", f"{c.slug}#{n}",
+                     f"in place of {len(unstarted)} check(s) GitHub never started "
+                     f"({', '.join(name for name, _ in unstarted)}): {unstarted[0][1]} · local CI evidence: "
+                     f"{describe_evidence(ev)} on tree {(ev.get('tree') or '')[:12]}",
+                     why=reason, sha=p.get("headRefOid") or "", check=describe_evidence(ev), repo=c.slug,
+                     branch=p.get("headRefName") or "")
+    if not auto:  # with --keep-branch, origin is not asked: only what the repository's setting makes GitHub do
+        return _merged(c, a, p, method, lasting or (kept_here if a.keep_branch else
                                                     _remote_after_merge(c, p.get("headRefName"))),
-                       lasting=bool(lasting))
+                       lasting=bool(lasting), also=on_local + (" · recorded in the audit trail (dev audit)"
+                                                               if on_local else ""))
     # gh merges at once a PR that nothing holds any more (the required checks passed meanwhile): what GitHub did
     now, err = gh_json(["pr", "view", str(n), "-R", c.slug, "--json", "state,autoMergeRequest"], c)
     state = (now or {}).get("state") if isinstance(now, dict) else None
     if state == "MERGED":
         return _merged(c, a, p, method, lasting or (
-            "" if a.keep_branch else
+            kept_here if a.keep_branch else
             _remote_after_merge(c, p.get("headRefName"), settle=True) if repo.get("deleteBranchOnMerge") else
             "remote branch kept (the repository does not delete merged branches: dev branch prune --apply)"),
             lasting=bool(lasting))
     if state == "OPEN" and now.get("autoMergeRequest"):
         ok(f"auto-merge ({method}) enabled for #{n}: GitHub merges it once the checks and reviews the base branch "
-           f"requires pass, which can be before every job ends · dev ci watch --wait --pr {n}")
+           f"requires pass, which can be before every job ends · dev ci watch --wait --pr {n}" +
+           (f" · {kept_here}" if kept_here else ""))
         _refresh_prs(c)
         return 0
     return fail(f"gh pr merge --auto ran, but #{n} is {str(state).lower() if state else 'unknown'} with no auto-merge "
@@ -5171,10 +5299,11 @@ def _remote_after_merge(c, head: str, settle: bool = False) -> str:
     return "remote branch deleted"
 
 
-def _merged(c, a, p: dict, method: str, remote: str, lasting: bool = False) -> int:
+def _merged(c, a, p: dict, method: str, remote: str, lasting: bool = False, also: str = "") -> int:
     """The bookkeeping of a merged PR `p`: the local branch and its clean worktree (unless --keep-branch, or the branch
     is long-lived), the PR cache, and the open items linked to the branch. `remote`: what happened to the remote
-    branch; with `lasting`, why the branch is long-lived and stays on both sides."""
+    branch (with --keep-branch, what GitHub does to it anyway, or ''); with `lasting`, why the branch is long-lived
+    and stays on both sides. `also`: a line said right after the merge's."""
     n = p["number"]
     tail, kept = [f"merged #{n} ({method}) into {p.get('baseRefName')}"], ""
     if lasting:
@@ -5183,7 +5312,11 @@ def _merged(c, a, p: dict, method: str, remote: str, lasting: bool = False) -> i
         tail.append(remote)
         note, kept = _after_merge(c, p.get("headRefName"), p)
         tail.append(note)
+    else:
+        tail.append(remote)
     ok(" · ".join(x for x in tail if x))
+    if also:
+        info(also)
     if kept:
         ui.warn(kept)
     _refresh_prs(c)
@@ -6657,7 +6790,15 @@ def register(add):
     q.add_argument("--auto", action="store_true",
                    help="let GitHub merge once the checks and reviews the base branch requires pass, which can be "
                         "before every job ends; refused while checks run that nothing on GitHub waits for")
-    q.add_argument("--keep-branch", action="store_true")
+    q.add_argument("--on-local-evidence", action="store_true",
+                   help="merge past the checks GitHub never started for an account limit (billing, spending limit), "
+                        "on passed local CI evidence for the PR's head tree; needs --why, which the audit trail "
+                        "records; refused when a check ran and failed")
+    q.add_argument("--why", help="why the PR merges on local CI evidence, which the audit trail records (with "
+                                 "--on-local-evidence)")
+    q.add_argument("--keep-branch", action="store_true",
+                   help="keep the branch after the merge; a repository that deletes merged branches "
+                        "(delete_branch_on_merge) still deletes the remote one, so only the local branch stays")
     q.add_argument("--dry-run", action="store_true")
     q = sp.add_parser("ready", help="mark a draft ready for review: the one CI run (title, body and local CI checked)")
     q.add_argument("number", nargs="?")

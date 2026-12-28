@@ -1,0 +1,234 @@
+# Copyright (c) 2026 Firefly Software Solutions Inc.
+# SPDX-License-Identifier: Apache-2.0
+"""`dev pr merge --on-local-evidence` (a PR whose checks GitHub never started for an account limit, merged on the local
+CI evidence of its head) and `dev pr merge --keep-branch` in a repository that deletes merged branches.
+
+Offline: the repositories of tests.test_gitx (a bare origin, gh replaced by canned JSON).
+Run: python3 -m unittest tests.test_pr_merge_local -v
+"""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
+
+from devkit import audit, gitx, work  # noqa: E402
+from test_gitx import ME, Sandbox, _pr, dev  # noqa: E402
+
+# What GitHub's check run annotation says when Actions cannot start a job on the account (seen on a real run)
+BILLING = "The job was not started because your account is locked due to a billing issue."
+WHY = "GitHub Actions cannot start on this account (billing lock); the full local suite passed"
+
+
+def check(name, job, conclusion="FAILURE"):
+    """A check run of the PR's head as gh's statusCheckRollup lists it: GitHub gives a job it never started a start
+    time too."""
+    return {"__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": conclusion,
+            "startedAt": "2026-12-24T23:51:03Z", "completedAt": "2026-12-24T23:51:10Z", "workflowName": "ci",
+            "detailsUrl": f"https://github.com/acme/widget/actions/runs/51689289852/job/{job}"}
+
+
+class MergeOnLocalEvidenceTests(unittest.TestCase):
+    def branch(self, s):
+        """feat/invoice with a commit, checked out, and an open work item linked to it."""
+        s.branch("feat/invoice")
+        s.commit("feat(invoice): add csv export", {"inv.py": "x\n"})
+        return work.claim(work.create("acme/widget", "Export invoices", a=ME), a=ME, branch="feat/invoice")
+
+    def passed_here(self, s):
+        """A passed `dev ci --run` on HEAD's tree."""
+        c = s.ctx()
+        return gitx.record_evidence(c, "run", gitx._head(c.top)[1], note="python3 -m unittest: 42 passed")
+
+    def pr(self, s, checks, ran=(), notes=None, head=None):
+        """PR #7 of feat/invoice at `head` (default HEAD) with `checks`. The job of each check has no steps (it never
+        started) unless its id is in `ran`; its annotation is the billing lock unless `notes` gives another."""
+        head = head or s.head()
+        s.gh.on(["repo", "view"], {"squashMergeAllowed": True, "viewerDefaultMergeMethod": "SQUASH",
+                                   "deleteBranchOnMerge": True})
+        s.gh.on(["pr", "merge"], "")
+        s.gh.on(["pr", "view"], _pr(headRefOid=head, statusCheckRollup=checks, mergeStateStatus="UNSTABLE",
+                                    mergeCommit={"oid": "abc1234" + "0" * 33}))
+        for ch in checks:
+            job = ch["detailsUrl"].rsplit("/", 1)[1]
+            steps = [{"name": "Set up job", "conclusion": "success"}, {"name": "tests", "conclusion": "failure"}] \
+                if int(job) in ran else []
+            s.gh.on(["api", f"repos/acme/widget/actions/jobs/{job}"],
+                    {"id": int(job), "status": "completed", "conclusion": "failure", "steps": steps})
+            s.gh.on(["api", f"repos/acme/widget/check-runs/{job}/annotations"],
+                    [{"annotation_level": "failure", "message": (notes or {}).get(int(job), BILLING)}])
+        return head
+
+    def merge(self, *flags):
+        return dev("pr", "merge", "7", "--on-local-evidence", "--why", WHY, *flags)
+
+    def test_a_pr_whose_checks_never_started_for_an_account_limit_merges_on_local_evidence(self):
+        with Sandbox() as s:
+            item = self.branch(s)
+            self.passed_here(s)
+            head = self.pr(s, [check("tests (Python 3.9)", 11), check("Security scans", 12),
+                               check("lint", 13, conclusion="SUCCESS")])
+            rc, out, err = self.merge()
+            self.assertEqual(rc, 0, out + err)
+            call, = s.gh.called("pr", "merge")
+            self.assertEqual(call[call.index("--match-head-commit") + 1], head)
+            self.assertIn("merged #7 (squash) into main", out)
+            self.assertIn("on local CI evidence (dev ci --run", out)
+            self.assertIn("in place of 2 check(s) GitHub never started: " + BILLING, out)
+            rec, = audit.query(action="dev.pr.merge.local-evidence")
+            self.assertEqual((rec["target"], rec["why"], rec["evidence"]["commit"]), ("acme/widget#7", WHY, head))
+            self.assertIn("tests (Python 3.9), Security scans", rec["detail"])
+            self.assertEqual(work.load(item["path"])["meta"]["status"], "done")  # the usual post-merge work
+
+    def test_the_dry_run_says_what_it_would_merge_past_and_records_nothing(self):
+        with Sandbox() as s:
+            self.branch(s)
+            self.passed_here(s)
+            self.pr(s, [check("tests (Python 3.9)", 11)])
+            rc, out, err = self.merge("--dry-run")
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("dry run: would merge #7 (squash) into main", out)
+            self.assertIn("on local CI evidence (dev ci --run", out)
+            self.assertEqual(s.gh.called("pr", "merge"), [])
+            self.assertEqual(audit.query(action="dev.pr.merge.local-evidence"), [])
+
+    def test_a_check_that_ran_and_failed_is_never_merged_past(self):
+        with Sandbox() as s:
+            self.branch(s)
+            self.passed_here(s)
+            self.pr(s, [check("tests (Python 3.9)", 11), check("Security scans", 12)], ran={12})
+            rc, out, err = self.merge()
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn("“Security scans” ran and failed", err)
+            self.assertNotIn("tests (Python 3.9)", err)
+            self.assertEqual(s.gh.called("pr", "merge"), [])
+            self.assertEqual(audit.query(action="dev.pr.merge.local-evidence"), [])
+
+    def test_a_job_kept_from_starting_for_another_reason_is_never_merged_past(self):
+        with Sandbox() as s:
+            self.branch(s)
+            self.passed_here(s)
+            label = "The job was not started because no runner has the label macos-27-xl."
+            self.pr(s, [check("tests (Python 3.9)", 11), check("tests (macOS)", 12)], notes={12: label})
+            rc, out, err = self.merge()
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn("“tests (macOS)” never started, but not for an account limit: " + label, err)
+            self.assertEqual(s.gh.called("pr", "merge"), [])
+
+    def test_checks_that_never_reported_or_still_run_are_never_merged_past(self):
+        cases = (([], "no check of #7 reported"),
+                 ([dict(check("tests (Python 3.9)", 11), status="IN_PROGRESS", conclusion="")],
+                  "“tests (Python 3.9)” is still running"))
+        for checks, said in cases:
+            with self.subTest(said=said), Sandbox() as s:
+                s.write(".github/workflows/ci.yml", "on: [pull_request]\njobs:\n  t:\n    runs-on: ubuntu-latest\n"
+                                                    "    steps:\n      - run: echo hi\n")
+                self.branch(s)
+                self.passed_here(s)
+                self.pr(s, checks)
+                rc, out, err = self.merge()
+                self.assertEqual(rc, 2, out + err)
+                self.assertIn(said, err)
+                self.assertEqual(s.gh.called("pr", "merge"), [])
+
+    def test_a_pr_whose_checks_passed_needs_no_local_evidence(self):
+        with Sandbox() as s:
+            self.branch(s)
+            self.passed_here(s)
+            self.pr(s, [check("tests (Python 3.9)", 11, conclusion="SUCCESS")])
+            rc, out, err = self.merge()
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn("no check of #7 failed", err)
+            self.assertIn("dev pr merge 7", err)
+            self.assertEqual(s.gh.called("pr", "merge"), [])
+
+    def test_the_head_needs_passed_local_evidence_of_its_own_tree(self):
+        with Sandbox() as s:
+            self.branch(s)
+            self.pr(s, [check("tests (Python 3.9)", 11)])
+            rc, out, err = self.merge()  # no local run at all
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn(f"no local CI evidence for {s.head()[:7]}, the head of PR #7", err)
+            self.passed_here(s)
+            s.commit("fix(invoice): round totals")  # the head moved on after the local run
+            self.pr(s, [check("tests (Python 3.9)", 11)])
+            rc, out, err = self.merge()
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn(f"no local CI evidence for {s.head()[:7]}, the head of PR #7", err)
+            self.assertIn("verified a different tree", err)
+            self.pr(s, [check("tests (Python 3.9)", 11)], head="f" * 40)  # a head this checkout does not have
+            rc, out, err = self.merge()
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn("is not in this checkout", err)
+            self.assertEqual(s.gh.called("pr", "merge"), [])
+
+    def test_the_reason_is_required(self):
+        with Sandbox() as s:
+            self.branch(s)
+            self.passed_here(s)
+            self.pr(s, [check("tests (Python 3.9)", 11)])
+            for why in ((), ("--why", "  ")):
+                with self.subTest(why=why):
+                    rc, out, err = dev("pr", "merge", "7", "--on-local-evidence", *why)
+                    self.assertEqual(rc, 2, out + err)
+                    self.assertIn("--on-local-evidence needs --why", err)
+            rc, out, err = dev("pr", "merge", "7", "--on-local-evidence", "--why", WHY, "--auto")
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn("--auto waits for GitHub's checks", err)
+            self.assertEqual(s.gh.called("pr", "merge"), [])
+
+    def test_without_the_option_failing_checks_still_refuse_the_merge(self):
+        for ran, hint in ((set(), True), ({11}, False)):
+            with self.subTest(ran=ran), Sandbox() as s:
+                self.branch(s)
+                self.passed_here(s)
+                self.pr(s, [check("tests (Python 3.9)", 11)], ran=ran)
+                rc, out, err = dev("pr", "merge", "7")
+                self.assertEqual(rc, 2, out + err)
+                self.assertIn("checks are failing", err)
+                # the way through is named only when every failing check never started for an account limit
+                self.assertEqual("dev pr merge 7 --on-local-evidence --why" in err, hint, err)
+                self.assertEqual(s.gh.called("pr", "merge"), [])
+
+
+class KeepBranchInARepositoryThatDeletesMergedBranchesTests(unittest.TestCase):
+    def pr(self, s, deletes, **kw):
+        s.branch("feat/invoice")
+        s.commit("feat(invoice): add csv export", {"inv.py": "x\n"})
+        s.gh.on(["repo", "view"], {"squashMergeAllowed": True, "viewerDefaultMergeMethod": "SQUASH",
+                                   "deleteBranchOnMerge": deletes})
+        s.gh.on(["api", "repos/acme/widget"], {"allow_auto_merge": True})
+        s.gh.on(["pr", "merge"], "")
+        s.gh.on(["pr", "view"], _pr(headRefOid=s.head(), mergeCommit={"oid": "abc1234" + "0" * 33}, **kw))
+
+    def test_keep_branch_says_github_deletes_the_remote_branch_anyway(self):
+        said = "GitHub deletes the remote branch anyway: the repository deletes merged branches"
+        for flags in ((), ("--dry-run",)):
+            with self.subTest(flags=flags), Sandbox() as s:
+                self.pr(s, deletes=True)
+                rc, out, err = dev("pr", "merge", "7", "--keep-branch", *flags)
+                self.assertEqual(rc, 0, out + err)
+                self.assertIn("feat/invoice kept here only", out)
+                self.assertIn(said, out)
+                self.assertNotIn("--delete-branch", (s.gh.called("pr", "merge") or [[]])[0])
+                self.assertTrue(gitx._ref_sha(s.repo, "refs/heads/feat/invoice"))  # the local branch stays
+        with Sandbox() as s:  # an auto-merge GitHub does later deletes it then
+            self.pr(s, deletes=True, statusCheckRollup=[{"status": "IN_PROGRESS"}], mergeStateStatus="BLOCKED")
+            s.gh.on(["pr", "view"], {"state": "OPEN", "autoMergeRequest": {"mergeMethod": "SQUASH"}},
+                    when=lambda args: "autoMergeRequest" in args[-1])
+            rc, out, err = dev("pr", "merge", "7", "--keep-branch", "--auto")
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("auto-merge (squash) enabled for #7", out)
+            self.assertIn(said, out)
+        with Sandbox() as s:  # a repository that keeps merged branches: nothing to say of GitHub
+            self.pr(s, deletes=False)
+            rc, out, err = dev("pr", "merge", "7", "--keep-branch")
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("merged #7 (squash) into main", out)
+            self.assertNotIn("GitHub deletes", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

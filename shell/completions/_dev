@@ -2193,7 +2193,9 @@ _dev__pr__merge() {
     '--merge[method]' \
     '--rebase[method]' \
     '--auto[let GitHub merge once the checks and reviews the base branch requires…]' \
-    '--keep-branch[keep branch]' \
+    '--on-local-evidence[merge past the checks GitHub never started for an account limit]' \
+    '--why=[why the PR merges on local CI evidence, which the audit trail records]:why: ' \
+    '--keep-branch[keep the branch after the merge]' \
     '--dry-run[dry run]' \
     '::number: '
 }

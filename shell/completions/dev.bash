@@ -407,7 +407,7 @@ _dev_spec() {
     'pr view') o='-h --help --body --json' p='n' ;;
     'pr ls') o='-h --help --all --all-projects --offline --json' ;;
     'pr checks') o='-h --help --watch --fail-fast --interval --timeout --lines --json' v='--interval=n --timeout=n --lines=n' p='n' ;;
-    'pr merge') o='-h --help --squash --merge --rebase --auto --keep-branch --dry-run' p='n' ;;
+    'pr merge') o='-h --help --squash --merge --rebase --auto --on-local-evidence --why --keep-branch --dry-run' v='--why=n' p='n' ;;
     'pr ready') o='-h --help --ci-passed --lang' v='--lang=n' p='n' ;;
     'pr comment') o='-h --help -m --message --body-file' v='-m=n --message=n --body-file=f' p='n' ;;
     'pr review') o='-h --help -m --message --body-file --approve --request-changes --comment' v='-m=n --message=n --body-file=f' p='n' ;;
