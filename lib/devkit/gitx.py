@@ -1341,6 +1341,21 @@ def _zsplit(out: str) -> list:
     return [x for x in (out or "").split("\0") if x]
 
 
+def _staged_deletions(top, paths) -> set:
+    """The named paths whose deletion is staged already (git rm): gone from the working tree and the index, still in
+    HEAD. git add refuses such a path ("pathspec did not match any files"), and has nothing to stage for it;
+    `git commit -- <paths>` commits its deletion. A path git knows nowhere stays out, so git add still names a typo."""
+    out = set()
+    for p in dict.fromkeys(paths):
+        if os.path.lexists(os.path.join(str(top), p)):
+            continue
+        if _zsplit(_git_z(top, "--literal-pathspecs", "ls-files", "-z", "--", p)[1]):
+            continue  # still in the index: git add stages its removal
+        if _zsplit(_git_z(top, "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", p)[1]):
+            out.add(p)
+    return out
+
+
 # The secret scan's rules and ignore list, which it reads from the top of the repository as HEAD holds them
 # (security.committed_scan), and the attributes that make git show a file's diff as binary or through a driver, so
 # gitleaks no longer reads it: what a commit changes there changes what the scan sees in the commits after it
@@ -1562,7 +1577,9 @@ def cmd_commit(a) -> int:
                           'commit only your files: dev commit -m "type(scope): summary" <paths> (naming theirs '
                           'commits them too), or wait until they finish (dev crew owner <path>)')
     if a.paths:
-        rc, _, err = core.git(c.top, "add", "--", *a.paths)
+        gone = _staged_deletions(c.top, a.paths)
+        add = [p for p in a.paths if p not in gone]
+        rc, _, err = core.git(c.top, "add", "--", *add) if add else (0, "", "")
         if rc != 0:
             return fail("git add failed", err)
     elif a.all and lane:  # only the lane's tracked changes: the others' work stays unstaged

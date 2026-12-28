@@ -5943,6 +5943,22 @@ def _closed_pipe() -> int:
     return 128 + signal.SIGPIPE
 
 
+_FOLDER_FREE = ("hook", "mcp", "prompt")  # run by an agent or a shell on its own: they fail open in their own way
+
+
+def _working_folder(cmd: str):
+    """Refuse a command run from a working folder that no longer exists (a scratch folder removed under the shell):
+    the commands read it (os.getcwd) to find their repository and their caller, and that raises there. A hook, `dev
+    mcp` and `dev prompt` keep their own path: they fail open, and a hook that exits 2 would block its tool call."""
+    if cmd in _FOLDER_FREE:
+        return
+    try:
+        os.getcwd()
+    except FileNotFoundError:
+        raise core.Refusal("the current folder no longer exists (it was removed)",
+                           "cd into an existing folder and run it again") from None
+
+
 def main(argv=None) -> int:
     global _ARGV
     argv = sys.argv[1:] if argv is None else argv
@@ -5959,6 +5975,11 @@ def main(argv=None) -> int:
             print_help()
         return 0
     if not a.cmd:
+        try:
+            _working_folder("")
+        except core.Refusal as e:  # the home screen reads the folder too
+            print(f"dev: {e}\n  fix: {e.fix}", file=sys.stderr)
+            return e.code
         return cmd_home(a) or 0
     if getattr(a, "args", None) and a.args[:1] == ["--"]:
         a.args = a.args[1:]
@@ -5973,6 +5994,7 @@ def main(argv=None) -> int:
         run = proofrun.recording(argv)
     run.__enter__()
     try:
+        _working_folder(a.cmd)  # before the command reads the folder
         rc = a.fn(a) or 0
         sys.stdout.flush()  # a reader that closed the pipe shows here, where it is handled, not in the flush at exit
         return rc

@@ -384,5 +384,27 @@ class LaneCommitTests(Lanes):
         self.assertEqual(git(wt, "show", "--name-only", "--format=", "HEAD"), "lib/rules.py")
 
 
+class NamedDeletionTests(Lanes):
+    # `dev commit <paths>` stages each named path with git add, which refuses a path git rm already took out of the
+    # working tree and the index ("pathspec did not match any files"), so the deletion could not be committed by name:
+    # the one form a lane without a file scope is told to use
+    def test_a_lane_without_a_scope_commits_a_file_it_removed_with_git_rm_by_naming_it(self):
+        theirs = self.ghost_stages()
+        git(self.repo, "rm", "-q", "lib/old.py")
+        rc, out, err = self.dev(HELPER, "commit", "-m", "refactor(lib): drop the old module", "lib/old.py")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.committed(), {("D", "lib/old.py")})
+        self.assertEqual(self.entries("plugin/commands/ship.md", "plugin/commands/new.md"), theirs)
+
+    def test_named_paths_commit_a_removed_file_with_a_changed_and_a_new_one(self):
+        git(self.repo, "rm", "-q", "lib/old.py")
+        self.write("lib/rules.py", "RULES = 2\n")
+        self.write("lib/new.py", "NEW = 1\n")
+        rc, out, err = self.dev("main", "commit", "-m", "refactor(lib): replace the old module", "lib/old.py",
+                                "lib/rules.py", "lib/new.py")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.committed(), {("D", "lib/old.py"), ("M", "lib/rules.py"), ("A", "lib/new.py")})
+
+
 if __name__ == "__main__":
     unittest.main()

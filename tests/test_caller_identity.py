@@ -581,5 +581,34 @@ class RewriteTests(CallerCase):
         self.assertEqual((entry["caller"], entry["pin_by"]), ("a_tank", "text"))
 
 
+class RemovedFolderTests(CallerCase):
+    # a shell whose working folder was removed (a scratch folder cleaned up under it): every `dev` command that asks
+    # who calls reads the folder first, and os.getcwd() raised FileNotFoundError there, a crash with exit 70
+    def in_removed_folder(self):
+        gone = self.root / "scratch"
+        gone.mkdir()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(gone)
+        gone.rmdir()
+
+    def test_a_command_run_from_a_removed_folder_is_refused_with_the_way_out(self):
+        self.plan_with_tank()
+        self.in_removed_folder()
+        rc, out = self.dev("crew", "ask", "Which fixtures may I reuse?")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("no longer exists", out)
+        self.assertIn("cd into an existing folder", out)
+        self.assertNotIn("devkit bug", out)
+        self.assertEqual([m["text"] for m in self.run_().get("messages") or []
+                          if m["text"] == "Which fixtures may I reuse?"], [])
+
+    def test_the_home_screen_from_a_removed_folder_is_refused_with_the_way_out(self):
+        self.in_removed_folder()
+        rc, out = self.dev()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("no longer exists", out)
+        self.assertIn("cd into an existing folder", out)
+
+
 if __name__ == "__main__":
     unittest.main()
