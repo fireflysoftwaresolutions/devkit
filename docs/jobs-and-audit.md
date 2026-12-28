@@ -142,6 +142,9 @@ full record, its categories and levels, the hash chain, and the exports are in [
 | `handoff.<folder>` | devkit commits to the handoff repository: `handoff.items`, `handoff.plans`, `handoff.lessons`, `handoff.policies`, and so on |
 | `handoff.record-skipped` | A lock job left an item it can't rewrite without dropping lines: the target is the file, the detail is `<id>: <op>`, the outcome is `blocked` |
 | `handoff.push` | The handoff repository is pushed, or the push fails |
+| `handoff.commit` | git refused to stage or commit the handoff repository's changes (a full disk, another git's index lock); they stay on this Mac, and the outcome is `blocked` |
+| `handoff.index-lock` | devkit removed the `.git/index.lock` that a stopped git left in the handoff repository |
+| `state.busy` · `state.unwritable` | A devkit record's lock stayed busy for the whole wait, or its disk is read-only or full, so the event that needed it was dropped or kept for later |
 | `ops` | Cleanups, worktree removals, adoptions, and sleep summaries |
 | `job.<name>` · `jobs.set` · `jobs.install` | A job runs, a schedule changes, the jobs are installed |
 | `audit.<event>` | The audit trail itself: a prune, a settings change, a verify, an export, or a publish that was refused |

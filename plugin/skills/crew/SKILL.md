@@ -274,6 +274,11 @@ files.
   answered, the step runs again in that lane, or goes first in its queue, or goes to the member's next lane if that
   lane ended. `dev progress begin` refuses a step whose decision still waits for the developer: record the answer
   with `dev crew decide`, or close a decision that no longer matters with `dev crew withdraw`.
+- **A busy hook loses nothing.** When another devkit process holds the session record, a hook saves what it could
+  not record and the session's next hook applies it: a launch (`crew.launch-deferred`), a member's start or binding
+  (`crew.bind-dropped`, then bound), a stop (`crew.stop-deferred`), and the files a read-only member's shell call
+  wrote (`crew.scope-write-deferred`). Do not relaunch the member or report a devkit bug: `hooks.log` says what
+  waited, and `dev audit --action crew` shows when it was applied.
 - **Who is calling:** devkit names who runs a `dev` command by its call token: the PreToolUse hook puts
   `DEVKIT_CALL=<call id>.<nonce>` in front of the call, and the token holds only for the shell the agent ran the call
   in, and its child processes, and only while the call is open. Your own plan commands

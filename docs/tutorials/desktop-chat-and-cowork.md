@@ -33,6 +33,10 @@ dev install --only desktop   # builds the extension and opens it in Claude Deskt
 dev desktop status           # installed version, turned on or off, and where it finds devkit
 ```
 
+`dev install` opens the installer only when you run it yourself, in your terminal or through `dev setup`. When a coding
+agent or a scheduled job runs it, it prints the path of the bundle (`~/.local/share/devkit/desktop/devkit-<version>.mcpb`)
+and how to open it by hand instead.
+
 In Claude Desktop, **Settings › Extensions** lists **devkit** with its icon. It needs no folder setting: it finds
 devkit where the installer put it.
 
@@ -78,6 +82,8 @@ Follow [Your first task in Claude Desktop's Code tab](claude-desktop.md) to make
 | What you see | What to do |
 | --- | --- |
 | Claude has no devkit tools | Run `dev install --only desktop` and choose **Install**. Check that **devkit** is turned on in **Settings › Extensions** |
+| `dev install` printed `open ….mcpb to install it in Claude Desktop` | A coding agent or a scheduled job ran it, so nobody was there to click **Install**. Double-click the `.mcpb` file it names, or run `dev install --only desktop` in your terminal |
+| No installer appears after `opened ….mcpb in Claude Desktop: click Install` | Your organization may turn off local extensions in Claude Desktop. Ask your administrator to allow them |
 | The only devkit tool is `devkit_status`, and it says devkit is not found | Install devkit ([Getting started](../getting-started.md)). If devkit lives in another folder, set it in the extension's settings |
 | A new devkit tool is missing after `dev update` | Quit Claude Desktop (Command-Q) and open it again; the extension starts the updated devkit |
 | `dev desktop status` shows an older version with "nothing to install" | Nothing: the extension runs the devkit you have installed, and none of its own parts changed |

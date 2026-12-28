@@ -71,8 +71,10 @@ tests get the same audit when it stops (the crew gates).
 counts a changed test helper or fixture as part of the change, so a fix that lives only in a helper is proven too.
 Only a failure inside a test's body is proof: a failing fixture or `setUp`, a skip, or an import error is "cannot be
 proven." A test of a module the branch adds stops at its import, so prove a later change to that module against the
-commit before it (`dev test prove --since <ref>`, or `--since HEAD` for uncommitted changes). `--only <file>…` undoes
-only the files you name and keeps the rest of the branch. A run that hangs is stopped (`--timeout <minutes>`, 10 by
+commit before it (`dev test prove --since <ref>`, or `--since HEAD` for uncommitted changes). A test helper the change
+adds stays in the copy, so a test named for it that imports it (`test_hosts.py` for `hosts.py`) runs it as it is now:
+a pass there is "cannot be proven: it tests a test helper the change adds …"; prove it with `--since <ref>`, the
+commit before the helper. `--only <file>…` undoes only the files you name and keeps the rest of the branch. A run that hangs is stopped (`--timeout <minutes>`, 10 by
 default) and the test that was running is named.
 An exported copy (`git archive`) has no `.git`: a test that runs git on the repository root
 fails there. Build test repositories from files: copy what the test needs into a temporary folder, `git init`, and
@@ -110,7 +112,8 @@ dev ci --run --resume    # after a fix: only the failed steps and what the fix a
 ```
 
 **Blast radius.** devkit maps the changed files to the tests that can see them: a changed test file selects itself; a
-changed source file selects the tests that import it (directly or through other modules); docs select nothing; and a
+changed source file selects the tests that import it (directly or through other modules); docs select nothing, unless
+code names the file outside its comments and Python docstrings; and a
 change to build files, lockfiles, test configuration or shared fixtures (`conftest.py`, `jest.config.*`, `pom.xml`,
 `package.json`, `go.mod`, …) selects everything, because everything can break. When the radius is everything, devkit
 says which file caused it and how long the full run takes, instead of starting hours of tests silently. On a branch
@@ -131,6 +134,13 @@ The loop:
 nested runner cannot certify completion. A missing, invalid, or stopped receipt is incomplete even when the process
 exits 0. Keep unresolved failures for tests that never finished; only a completed selection can establish that a recorded test
 was renamed or deleted. Do not turn an inner zero-test summary into an empty successful run.
+
+**A test file that does not load.** It stops no other test: pytest runs with `--continue-on-collection-errors`, and
+unittest fails only that module's names, so `dev test run --failed` still runs every other recorded failure. When a
+recorded pytest test was renamed, pytest says `not found` and exits 4; devkit drops that name and runs the rest again.
+The summary names the file apart from the failures, for example
+`✗ 1 test file did not load, so its tests did not run: tests/test_b.py:6 ModuleNotFoundError: No module named 'no_such_module'`:
+fix that import or syntax error first, then `dev test` again.
 
 After an interrupted full or partial CI test step, `dev ci --run --resume` reruns that whole step. Records without
 valid completion evidence, including older records, require the same full rerun. A completed assertion failure can

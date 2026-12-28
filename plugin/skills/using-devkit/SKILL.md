@@ -60,6 +60,11 @@ and lane ownership in the live host before claiming that host's issue is resolve
   devkit refuses one once the list it came from changed (`work-state` skill).
 - Before you edit files outside your own lane, or assign a scope, run `dev crew owner <paths>`: it names the member
   whose step holds them. A member whose lane ended or went stale holds no files.
+- Read a `dev` command's exit code before you retry. `2` is a refusal on purpose: do what its `fix:` line says, such
+  as `cd into an existing folder and run it again` when the shell's folder was removed. `75` is busy (another devkit
+  process held the record) or a read-only or full disk (`… cannot be locked: …`): run it again, or free the disk
+  first. Neither is a devkit bug, so never `dev bug report` them; only `70` is one. `dev commit <paths>` commits a
+  path you removed with `git rm` as a deletion.
 - Plans and specs go to `~/Development/.handoff/plans/<project id>/` (`dev plan new "…"`; Superpowers writes there
   too). After you change one, `dev plan revise <file> --why "…"`—the Stop hook insists. An approved plan whose text
   changed goes back to draft until it is approved again (`dev plan approve`).

@@ -107,7 +107,8 @@ steps, so `journey walk` refuses it: read it on the page captures.
 
 ## 4. Walk and capture
 
-Walk each journey with `dev visual journey walk J:<slug>`: one capture a step, in the audit's matrix. Then capture
+Walk each journey with `dev visual journey walk J:<slug>`: one capture a step, in the audit's matrix. A walk that
+fails at any step records none of its captures (`Nothing was recorded`): fix the step and walk again. Then capture
 the other states with `dev visual capture`, never a bare screenshot tool:
 
 ```bash
@@ -306,9 +307,16 @@ instead of `--space-4`" (`src/ui/card.css:14`).
      before and after crops side by side; one on a picture someone sent waits for review against the screen. The
      reviewer accepts it with `dev visual verify VF-… --accept --why "…"`. `dev visual verify VA-…` goes on past a
      finding it cannot verify here (one on a picture someone sent) and lists it as an error.
-   - When verify says a step found nothing because the fix removed or moved what the recipe acts on, capture the
-     screen as it is now; the reviewer accepts the fix on it with `dev visual verify VF-… --accept --on VC-… --why "…"`,
-     with `--route "<new route>"` when the screen moved to another route.
+   - When verify says a step found nothing because the fix removed or moved what the recipe acts on, or that the
+     replayed page `answered 404 Not Found` (or `410 Gone`) so the recipe `no longer reaches its screen`, the finding
+     keeps its status. Capture the screen as it is now. For a screen whose route or steps changed, move the finding
+     there, so verify replays that capture's recipe from then on:
+     `dev visual finding move VF-… --to VC-… --why "…"`, then `dev visual verify VF-…`. The move finds the element
+     again by locator, test id, id, selector, or role and name; when it refuses, name it with `--element E<n>`,
+     `--mark <n>`, `--selector "…"`, or `--region x,y,w,h`. A moved `verified` finding is `fixed` again until verify
+     shows the fix on the new recipe. Otherwise the reviewer accepts the fix on that capture with
+     `dev visual verify VF-… --accept --on VC-… --why "…"`, with `--route "<new route>"` when the screen moved to
+     another route.
    - Changed regions outside the finding's anchor become new signals: they are the regressions. Triage them.
    - A recipe whose host is not this Mac needs `--remote` again.
    - To see what else changed between two captures of one recipe, `dev visual compare VC-… VC-…` lists the

@@ -13,7 +13,19 @@ with the command for it and exits with `2`: devkit never guesses.
 Commands that fail print a reason on stderr and exit with a non-zero code: `2` for usage problems (an unknown or
 ambiguous project, a bad argument, a missing `--why`), `1` for an operation that did not complete, `70` when devkit
 itself failed (a short notice names the bug and any known detour; see [The bug registry](bug-registry.md)), and `130`
-when you cancel a picker or press Ctrl-C.
+when you cancel a picker or press Ctrl-C. `75` means busy: another devkit process held the record the command needs,
+or its disk is read-only or full, and the message names the record and what to do (see
+[Troubleshooting › A record is busy or cannot be written](troubleshooting.md#a-record-is-busy-or-cannot-be-written)).
+
+A `dev` command run from a folder that no longer exists (a scratch folder removed under the shell) changes nothing
+and exits with `2`:
+
+```text
+dev task: the current folder no longer exists (it was removed)
+  fix: cd into an existing folder and run it again
+```
+
+The hooks, `dev mcp`, and `dev prompt` are not affected: they keep working from a removed folder.
 
 ## Home
 
@@ -1120,7 +1132,8 @@ and names them. A lane with none of its own files staged, or with no scope, is r
 In the main session, a commit without paths is refused while a crew member at work holds one of the staged files
 (with `-a`, one of the changed tracked files too), and the refusal names each file and its owner; `dev commit <paths>`
 commits only the paths you name, a member's files too when you name them. A lane that ended or went stale holds no
-files.
+files. A path you name that you removed with `git rm` is committed as a deletion; a path git knows nowhere is still
+refused, so a typo in a name shows.
 
 The header follows the repository's own convention, read from the last commits of its default branch with no call to
 GitHub. Where at least 80% of five or more of them are plain sentences, the header is a plain imperative sentence
@@ -1340,7 +1353,7 @@ do, and exits 1 having written nothing; a usage error exits 2.
 | `dev visual start` | Opens an audit of one scope in this session: the question, the task, the surface mode, the matrix of viewports, themes, and states |
 | `dev visual screen` | One screen, PDF page, slide, or picture: opens a screen audit when none is open, then captures it |
 | `dev visual component` | One component in each of its states, each picture cropped to the element plus 24 px |
-| `dev visual journey walk` | A declared journey, or a `--path` from the `--base` URL, in one browser session, a capture at each step |
+| `dev visual journey walk` | A declared journey, or a `--path` from the `--base` URL, in one browser session, a capture at each step. The captures are recorded with the walk once every step is captured: a walk that fails at any step records none |
 | `dev visual section` · `dev visual product` | A section under a route prefix, or the whole product, from its crawl; `product` with a PDF captures every page |
 | `dev visual map crawl` | Builds or updates the map from a start URL, with GET requests on the same origin only; it follows links 3 deep and stops at 60 screens |
 | `dev visual map show` | The map, or one of its earlier versions (`--version`) |
@@ -1360,7 +1373,8 @@ do, and exits 1 having written nothing; a usage error exits 2.
 | `dev visual finding ls` · `dev visual finding show` | The findings that match the filters; one finding with its anchor and history |
 | `dev visual finding set` · `dev visual finding close` | Fixing or fixed, `open` to send a fixed or verified finding back, a new severity, or a root; closed as `wontfix`, `duplicate`, or `not-a-problem` with the reason |
 | `dev visual finding task` | A work item that links to the finding (`visual:VF-…`), and the finding to it |
-| `dev visual verify` · `dev visual compare` | The recipe again after a fix, compared with the picture before (`--accept --on VC-…` for a fix whose recipe can no longer run, with `--route` when its screen moved); two captures compared |
+| `dev visual finding move` | Puts a finding on another capture of its audit (`--to VC-…`), for a screen whose route or steps changed, so that verify replays that capture's recipe from then on. Its element is found again there by its locator, test id, id, selector, or role and name, or named with `--element`, `--mark`, `--selector`, or `--region`; `--why` is kept in its history. A `verified` finding is `fixed` again until verify shows the fix on the new recipe. See [Visual diagnosis › Fix and verify a finding](visual-diagnosis.md#fix-and-verify-a-finding) |
+| `dev visual verify` · `dev visual compare` | The recipe again after a fix, compared with the picture before (`--accept --on VC-…` for a fix whose recipe can no longer run, with `--route` when its screen moved). A replay whose page answers 404 or 410, where the original did not, keeps the finding's status and names `finding move` and `--accept --on`; two captures compared |
 | `dev visual report` | The audit's HTML report in the local store (`--open` opens it), or `--md` for a pull request |
 | `dev visual share` | Copies the pictures a finding or audit uses into the handoff repository as WebP: 400 KB each, 8 MB an audit |
 | `dev visual ls` | The project's audits: their open findings by severity, and the signals not triaged yet |
@@ -1422,6 +1436,7 @@ dev visual finding add [<VC-…>] (--element E<n> | --mark <n> | --selector "<se
 dev visual finding ls [--status open,reopened] [--severity P0,P1] [--pass <pass>] [--audit VA-…] [--json]
 dev visual finding show VF-… [--json]
 dev visual finding set VF-… (--status fixing|fixed|open --why "…" [--commit <sha>] | --severity P1 --why "…" | --root VF-…)
+dev visual finding move VF-… --to VC-… [--element E<n> | --mark <n> | --selector "<selector>" | --region x,y,w,h] --why "…"
 dev visual finding close VF-… --as wontfix|duplicate|not-a-problem --why "…" [--of VF-…] [--decision D<n>]
 dev visual finding task VF-…
 dev visual verify <VF-…|VA-…> [--accept [--on VC-… [--route "<new route>"]] --why "…"] [--remote]
@@ -1639,7 +1654,7 @@ release, and handoff change (see [Teams and machines › Near-real-time sync](te
 
 | Option | Effect |
 | --- | --- |
-| `--offline` | No network; cached PR data of any age |
+| `--offline` | No GitHub API calls and no branch backup: it uses the cached PR data, of any age. The handoff repository is still pulled and pushed (add `--no-push` to keep it on this Mac) |
 | `--scheduled` | Background mode (the `sync` job): pull first, release expired locks, refresh PR states and sizes, rotate logs. When the `gc` or `sleep` job is not installed, it also applies the safe cleanup (with `gc.auto` on) or runs `dev sleep` once a day. Without `--offline` or `--no-push`, that cleanup also deletes merged branches on `origin`; with either, it keeps every branch there |
 | `--no-push` | Commit but do not push |
 | `--quiet` | No output |
@@ -1860,7 +1875,7 @@ extension](agent-setup.md#the-devkit-extension)).
 | Command | Effect |
 | --- | --- |
 | `dev desktop status [--json]` | The installed version, whether it is enabled, since when, the **devkit folder** setting, and whether its launcher finds your devkit checkout. It reads both shapes of Claude Desktop's install record: the older one keeps the version, and the one Claude Desktop 19 writes keeps only the bundle's hash, so the version comes from the extension's unpacked `manifest.json`. The installed build is current when its hash equals the SHA-256 of this version's bundle, `devkit-<version>.mcpb`, and by the version alone when either is missing. An older one whose launcher, icon, and manifest are this version's, but for the version number, is current too and reads `26.11.28 (same parts as 26.12.0: nothing to install)`. The same version from another build reads `26.12.0, a different build than ~/.local/share/devkit/desktop/devkit-26.12.0.mcpb`: run `dev install --only desktop`. `--json` adds `installed_hash` (the installed bundle's SHA-256), `build_matches` (`true` or `false`, `null` with nothing to compare), and `version_text` (the text `dev doctor` and `dev install` show for it) |
-| `dev desktop pack [--no-validate]` | Builds the bundle `devkit-<version>.mcpb` (in `dist/desktop/` of a checkout; from the pinned copy, which is read-only, in `~/.local/share/devkit/desktop/`, where `dev install` keeps the newest three) and validates it with the `mcpb` CLI; `--no-validate` skips that check (no `npx` download). `dev install --only desktop` packs it and opens it in Claude Desktop |
+| `dev desktop pack [--no-validate]` | Builds the bundle `devkit-<version>.mcpb` (in `dist/desktop/` of a checkout; from the pinned copy, which is read-only, in `~/.local/share/devkit/desktop/`, where `dev install` keeps the newest three) and validates it with the `mcpb` CLI; `--no-validate` skips that check (no `npx` download). `dev install --only desktop` packs it and opens it in Claude Desktop when you run it in your terminal, and prints how to open it by hand when an agent or a scheduled job runs it |
 
 ### `dev mcp`
 
@@ -2066,13 +2081,17 @@ Running it again after a stop is safe, and `dev doctor` says when the last insta
 | `--skip-packages` | Skips the `tools` step for this invocation, including after repinning. Leaves saved choices unchanged; doctor still requires selected tools, and a later install or update can install them |
 | `--version VERSION` | Switches to a copy pinned by an earlier install, for a rollback: `26.11.2`, or `26.11.2-<commit>`. It checks the copy against its checksums first, and gives a copy that a newer install retired its own `bin/dev` back |
 | `--unverified --why "…"` | Pins the checkout's commit although it is neither a release nor tested; the reason is recorded in the audit trail |
+| `--check-pin` | Changes nothing: says whether `dev install` would pin the checkout. Exits with `0` when it would, and `1` when it would refuse, with the reason and the fix (check out a release, run `bin/dev ci --run`, or commit or discard local changes). The installer and `dev setup` run it before they ask anything |
 | `--commit-template yes\|no` | The answer `dev setup` gives for the [commit template](git-and-github.md#the-template-in-your-editor): the git step records it, and `yes` sets `commit.template` in each repository that has none |
 | `--yes`, `-y` | Accepts defaults without interaction. Running sessions are listed and must restart to load the new hooks |
 
 The `tools` step installs only the Homebrew and npm packages that are missing for your stacks, git hosts, and clouds
 (and the Azure DevOps CLI extension), unless `packages.auto` is off. Turning automatic installation off leaves those
 requirements selected. The `desktop` step builds the Claude Desktop extension and opens its installer when Claude
-is selected, Claude Desktop is installed, and the extension is missing or out of date. The `launchd` step installs the
+is selected, Claude Desktop is installed, and the extension is missing or out of date. It opens the installer only
+when you are at the Mac (your own terminal, or `dev setup`); when a coding agent or a scheduled job runs it, it prints
+how to install it by hand (`open <bundle> to install it in Claude Desktop: double-click it, or drag it onto Claude
+Desktop → Settings → Extensions`), and the setup summary shows the outcome. The `launchd` step installs the
 [scheduled jobs](jobs-and-audit.md). See
 [Getting started › What dev install configures](getting-started.md#what-dev-install-configures).
 

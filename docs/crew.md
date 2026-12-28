@@ -527,10 +527,17 @@ that launch alone, so two members launched together never swap lanes:
   checks your rules, devkit stamps no such calls, so there it tells nothing.
 - **A report that meets a busy hook.** When SubagentStop finds the run locked by another hook, it saves the stop and
   applies it at the next hook, so no report is dropped (`crew.stop-deferred` in the audit trail).
+- **A launch or a write that meets a busy hook.** A launch that finds the session record locked is saved, and the
+  session's next hook records it with the time it happened (`crew.launch-deferred`). It comes first there, since the
+  stops and writes of its member need its lane. The files a read-only member's shell call changed while the record was locked are kept
+  the same way and judged at the next hook (`crew.scope-write-deferred`), so no write goes unnoticed. An event that
+  cannot be applied there is recorded as `crew.launch-dropped` or `crew.scope-write-dropped`, with the reason.
 - **A binding that meets a busy hook.** A member's link to its lane and step waits for the session record for most
   of the hook's time budget. One that still cannot be made is recorded (`crew.bind-dropped`) and made by the
   session's next hook, also when the member has already stopped (see
-  [Agent setup › The hook time budget](agent-setup.md#the-hook-time-budget)).
+  [Agent setup › The hook time budget](agent-setup.md#the-hook-time-budget)). A member's start that finds the record
+  busy binds the same way, at the session's next hook. None of these is a devkit bug: `hooks.log` says what waited
+  (see [Troubleshooting › A record is busy or cannot be written](troubleshooting.md#a-record-is-busy-or-cannot-be-written)).
 
 [Work states](work-states.md#crew-lanes) explains every state of a lane and what moves it.
 
@@ -1260,6 +1267,8 @@ dashboard and the handoff read, and devkit's audit trail (`dev audit`), publishe
 | `plan.done`, `plan.running`, `plan.pending`, `plan.blocked`, `plan.skipped` | every step change, by the tech lead, a member, or devkit |
 | `crew.start`, `crew.finish`, `crew.lost`, `crew.stopped` | a member starts, finishes (with its active minutes), stops reporting, or is stopped before its report |
 | `crew.stop-deferred` | a member's stop met a busy hook and is applied at the next one |
+| `crew.launch-deferred`, `crew.scope-write-deferred` | a launch, or the files a read-only member's shell call changed, met a busy hook and are applied at the session's next one |
+| `crew.launch-dropped`, `crew.scope-write-dropped` | such an event could not be applied (it had no usable key, or applying it failed), with the reason |
 | `crew.bind-dropped` | a member's binding to its lane and step found the session record busy past the hook's time budget; the session's next hook makes it |
 | `crew.bind`, `crew.resume`, `crew.launch-failed`, `crew.unbound` | a lane binds to its launch, a member resumes, a launch fails, or a lane runs restricted because its launch record was lost |
 | `crew.limit`, `crew.reserve` | the effective slot limit changes, or a launch takes the slot kept for your request |

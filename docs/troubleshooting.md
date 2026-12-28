@@ -8,7 +8,8 @@ Claude Desktop, or Codex update, compare your versions with [Where to use devkit
 
 | Path | Content |
 | --- | --- |
-| `~/.local/state/devkit/logs/hooks.log` | Hook errors (with tracebacks), skill reminders, sessions registered at their first prompt, the work a hook's time budget skipped, and member bindings a busy hook dropped and a later one made |
+| `~/.local/state/devkit/logs/hooks.log` | Hook errors (with tracebacks), skill reminders, sessions registered at their first prompt, the work a hook's time budget skipped, member bindings a busy hook dropped and a later one made, and the records a hook found busy or could not write |
+| `~/.local/state/devkit/launches/`, `stops/`, `scope-writes/` | Crew launches, member stops, and the files read-only members wrote that met a busy hook, one folder per session, until the session's next hook applies them |
 | `~/.local/state/devkit/logs/sync.log` | Background syncs (the `sync` job, the session hooks, and the queued near-real-time syncs); rotated at 2 MB |
 | `~/.local/state/devkit/logs/jobs/<job>.log` | Each scheduled job's output; `<job>.launchd.log` holds launchd's own messages |
 | `~/.local/state/devkit/jobs/journal.jsonl` | Every job run: start, end, exit code, duration, last line (`dev jobs journal`) |
@@ -50,8 +51,8 @@ the command, run it again, or work around a bug.
 | --- | --- | --- |
 | `0` | The command did its work | Nothing |
 | `1` | The command ran and found problems, or could not finish a step and says why: `dev stubs` found unfinished work, `dev docs check` found errors, `dev test` had failing tests | Read the output: it names each problem. Fix them, or wait as it says, and run the command again |
-| `2` | devkit refused on purpose. stderr says `dev <command>: <the reason>`, and a `fix:` line says what to run instead | Do what the reason or the `fix:` line says. No bug report is filed |
-| `75` | Busy: another devkit process held the record the command needs, and the message names it | Run the command again |
+| `2` | devkit refused on purpose. stderr says `dev <command>: <the reason>`, and a `fix:` line says what to run instead, such as `cd into an existing folder and run it again` for a command run from a folder that was removed | Do what the reason or the `fix:` line says. No bug report is filed |
+| `75` | Busy: another devkit process held the record the command needs, or its disk is read-only or full, and the message names it | Run the command again; for a read-only folder or a full disk, fix that first (see [A record is busy or cannot be written](#a-record-is-busy-or-cannot-be-written)) |
 | `70` | devkit's own bug. stderr shows `devkit bug <fingerprint>`, the known detour when there is one, and the `devkit-bug:` marker | Follow the detour, or get the same result another way. The traceback stays in `~/.local/state/devkit/crashes/`, and the safe report is delivered automatically (see [the bug registry](bug-registry.md)) |
 | `130` | You stopped the command with `Ctrl-C` | Run it again when you want |
 | `141` | The program reading the output closed it first, as `head` does in `dev audit --json \| head` | Nothing: devkit did not fail |
@@ -170,6 +171,19 @@ such as `/dev/ttys003`), not from the pipe, and every other command reads `/dev/
 Homebrew installs with `HOMEBREW_NO_ASK=1`, so it never stops to ask "Do you want to proceed with the installation?";
 its output goes to `~/.local/state/devkit/logs/install.log` (the installer) or `~/.local/state/devkit/logs/setup.log`
 (the wizard, which adds each run at the end), and the screen shows a line from it only when a step fails.
+
+### Setup took every default in Ghostty or iTerm2
+
+In Ghostty or iTerm2, devkit 26.12.0 and 26.12.1 took your own terminal for a coding agent. `dev setup` and the
+installer then asked nothing and took every default, and each action only you may take, from your own terminal, was
+refused as if an agent had asked for it. devkit 26.12.2 fixes this: update with `dev update`, then run `dev setup`
+again to make the choices it skipped.
+
+The cause: these terminals start your shell through `/usr/bin/login`, a program owned by root whose arguments macOS
+does not show to your account. devkit counts a parent process it cannot read as a possible agent, to be safe. It now
+reads that parent as a system program when macOS gives its executable and that executable is in a folder of the
+read-only system volume (`/usr/bin/`, `/bin/`, `/System/Library/`, and the like). Any other parent it cannot read
+still counts as an agent.
 
 ### `brew` is not found in a new terminal
 
@@ -476,6 +490,29 @@ A dropped binding that no hook makes within a day is let go. To see which hooks 
 agent still stopped at its limit is recorded as a `hook` failure for the [bug registry](bug-registry.md), with its
 session, and `dev bug ls` shows whether the registry already knows it.
 
+### A record is busy or cannot be written
+
+A busy lock, a read-only folder, and a full disk are not devkit bugs: devkit files no bug report for them, and a hook
+goes on without the record (it fails open). The audit trail records each one, as `state.busy` (another devkit process
+held the record for the whole wait) or `state.unwritable` (the disk is read-only or full, or the folder is not yours
+to write).
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| `hooks.log`: `<component>: <record> is busy: another devkit process held it for <n> s; try again` | A hook waited for a session record that another devkit process held. A crew launch, a member's start, and the files a read-only member wrote are kept and applied at the session's next hook (`crew.launch-deferred`, `crew.scope-write-deferred` in the audit trail) | Nothing |
+| `hooks.log`: `<component>: <record> cannot be locked: <reason> in <folder>; free space on that disk or make the folder writable, then try again` | The hook could not open the record's lock file there | Free space on that disk, or make the folder writable |
+| `dev <command>: <record> is busy: …` or `dev <command>: <record> cannot be locked: …`, exit code `75` | The command could not take the record it needs, and changed nothing | When it is busy, run the command again. When the disk is full or the folder is read-only, fix that first |
+| `dev <command>: devkit cannot open its lock file ~/.local/state/devkit/locks/<name>.lock: <reason>`, exit code `2` | The state folder is read-only, the disk is full, or the lock file belongs to another user, often after a `sudo dev …` run | Do what its `fix:` line says. After a `sudo dev` run: `sudo chown -R "$USER" ~/.local/state/devkit` |
+| `dev sync`: `handoff repository: 2 file(s) could not be written (TASKS.md and 1 more: Read-only file system), so they keep their last version.` | The sync wrote every other file, then committed and pushed what it had | Make `~/Development/.handoff` and `~/.local/state/devkit` writable and free space on their disk; the next `dev sync` writes them |
+| `devkit bug: … No report or traceback could be stored on this Mac` | devkit hit a bug, and the state folder could not store its report either. The line names the error and the file | Make `~/.local/state/devkit` writable and free space on its disk, then run the command again |
+
+To find them:
+
+```bash
+grep -E "is busy|cannot be locked" ~/.local/state/devkit/logs/hooks.log | tail -5
+dev audit --action state
+```
+
 ### Codex profile models are not available
 
 `dev install` writes, for `review_model` and each profile, the first model of `model_fallbacks` your account lists
@@ -595,6 +632,14 @@ this Mac's aside with the command that brings it back (see
 [Teams and machines › The handoff repository stopped syncing](teams.md#the-handoff-repository-stopped-syncing)). If
 `git status` shows a conflict that a rebase or merge run by hand left, finish it or end it, then run `dev sync`. If `.gitattributes` lacks the
 devkit merge rules, run `dev install --only handoff`. The warning disappears with the next push that succeeds.
+
+When the message is `the handoff repository's changes could not be committed: <git's error>`, git could not write
+its index (a full disk, or another git's `.git/index.lock`). The changes stay on this Mac, and `dev audit --action
+handoff.commit` lists each attempt. devkit removes an index lock that a stopped git left once nothing uses it (see
+[Teams and machines › The handoff repository stopped syncing](teams.md#the-handoff-repository-stopped-syncing)); free
+space on the disk when it is full, then run `dev sync`. When some files of the repository cannot be written, the
+sync names them, still pushes the rest, and the next sync writes them (see
+[A record is busy or cannot be written](#a-record-is-busy-or-cannot-be-written)).
 
 ### A scheduled job fails or does not run
 
