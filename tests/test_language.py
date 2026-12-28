@@ -365,6 +365,64 @@ class PromptLineTests(unittest.TestCase):
                                "stay in American English)")
 
 
+# The reported message (2026-12-28), after a session of Spanish ones, got a line asking for a reply in Portuguese:
+# Spanish "dos" (two) counted for Portuguese alone, and "que", "de", "por" and "no" for both, so a Spanish sentence
+# rich in the words the two languages share read as Portuguese.
+REPORTED = ("Que por defecto tengamos dos backends elegidos de bases de datos, no significa que no debamos soportar "
+            "cualquiera...")
+# Spanish and Portuguese saying the same thing, rich in the words both languages use
+SHARED_WORDS = (
+    (REPORTED, "Que por padrão tenhamos dois backends de bancos de dados não significa que não devamos suportar "
+               "qualquer um"),
+    ("No significa que no debamos soportar las dos bases de datos que tenemos por defecto",
+     "Não significa que não devamos suportar qualquer banco de dados"),
+    ("Que tengamos dos opciones por defecto no quiere decir que no podamos soportar otras",
+     "Isso não quer dizer que a gente não possa suportar outros bancos de dados"),
+    ("Que no se nos olvide que tenemos dos entornos de pruebas por defecto",
+     "Que não se perca nenhum dado dos dois ambientes por padrão"),
+    ("Que no se pierda ningún dato de los dos entornos por defecto",
+     "Você pode ver isso depois? Não precisa ser agora"),
+    ("Tenemos dos servidores de pruebas, no tres, y por eso que no falle ninguno",
+     "Precisamos de dois servidores de testes, e a configuração dos dois está errada"),
+)
+
+
+class SharedWordsTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.transcript = Path(tmp.name) / "s.jsonl"
+
+    def test_spanish_and_portuguese_rich_in_the_words_they_share_are_told_apart(self):
+        for spanish, portuguese in SHARED_WORDS:
+            for text, lang in ((spanish, "es"), (portuguese, "pt")):
+                with self.subTest(text=text):
+                    self.assertEqual(language.detect(text), lang)
+
+    def test_the_reported_message_after_spanish_ones_gets_a_spanish_line(self):
+        claude_transcript(self.transcript, [PROMPTS["es"][0], PROMPTS["es"][1], PROMPTS["es"][3]])
+        line = language.prompt_line(REPORTED, str(self.transcript), AUTO)
+        self.assertTrue(line.startswith("devkit · the developer wrote in Spanish: reply in Spanish"), line)
+
+    # A message that only leans to one of two close languages, by the few words that tell them apart, keeps the
+    # language of the conversation when that is the other one: Portuguese "desde" is a Spanish word too, so this
+    # Portuguese question typed without accents leans to Spanish
+    def test_a_message_that_leans_between_two_close_languages_keeps_the_conversations_one(self):
+        leaning = "que falta para o release, como esta o deploy desde ontem?"
+        for earlier, want in (([PROMPTS["pt"][0], PROMPTS["pt"][1]], ("pt", "earlier")),
+                              ([PROMPTS["es"][0], PROMPTS["es"][1]], ("es", "latest")),
+                              ([PROMPTS["en"][0], PROMPTS["en"][1]], ("es", "latest"))):
+            with self.subTest(earlier=earlier[0][:30]):
+                claude_transcript(self.transcript, earlier)
+                self.assertEqual(language.wanted(leaning, str(self.transcript), AUTO), want)
+        # with English output to work on, the two close languages are those of the developer's own words, never
+        # English: the English conversation does not take the reply
+        brought = (leaning[:-1] + ", por esto:\n\nThe build fails on main because the lockfile is out of date "
+                                  "and npm ci rejects it, so the release waits.")
+        claude_transcript(self.transcript, [PROMPTS["en"][0], PROMPTS["en"][1]])
+        self.assertEqual(language.wanted(brought, str(self.transcript), AUTO), ("es", "latest"))
+
+
 class SessionLineTests(unittest.TestCase):
     def test_auto_adds_no_line_at_session_start(self):
         self.assertEqual(language.session_line({"language": "auto"}), "")

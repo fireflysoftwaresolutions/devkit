@@ -18,6 +18,7 @@ word shared by several languages counting for each a share, and answers None whe
 """
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import unicodedata
@@ -38,7 +39,9 @@ STAYS = "records, commits and docs stay in American English"
 
 # ------------------------------------------------------------------------------------------------------- the words
 # Frequent function words and short everyday words per language. A word listed under several languages counts
-# 1/n for each, so "de" (six languages) says little and "the", "não" or "és" say a lot.
+# 1/n for each, so "de" (six languages) says little and "the", "não" or "és" say a lot. List a word under every
+# language that uses it: Spanish "dos" (two) listed as Portuguese "dos" (of the) alone made Spanish sentences rich
+# in the words the two share read as Portuguese.
 _WORDS = {
     "en": """the and is are was were be been being this that these those with for from by of to it its it's you your
         we our they their them have has had do does did done not but or if then than so as at on in an all which what
@@ -49,7 +52,9 @@ _WORDS = {
         estas hay todo todos también porque cuando donde dónde sobre entre muy sin hasta desde puedes puede tengo tiene
         hacer hecho ahora así qué cómo sí he ha han fue ser estoy mi tu su sus nos le les la de en un que si o otra
         otro vez gracias vale favor dime quiero necesito deberías debería hablar sale sigue siguen hemos aquí ahí
-        allí""",
+        allí dos cualquier cualquiera ningún ninguno ninguna eso ese esa esos esas ellos ellas nuestro nuestra
+        nuestros nuestras usted ustedes aunque pues entonces mucho mucha muchos muchas quien mismo misma sea yo hoy
+        luego otros otras tenemos quiere decir""",
     "pt": """não é são está os as do da dos das no na nos nas um uma para com por que se mais mas como também isso
         isto este esta ele ela eles você vocês foi ser tem têm ao aos à pelo pela já ainda quando onde muito sem
         agora então aqui seu sua meu minha fazer pode posso o e de em a gente faz favor dá depois novo""",
@@ -298,6 +303,8 @@ def _own_and_introduced(body: str) -> tuple:
 
 
 SHORT, CLOSE, BROUGHT = "short", "close", "brought"  # why a message gives no language
+LEANS = "leans"  # a close call that the words telling the two leaders apart give to the first: wanted lets the
+#                  conversation's language win it
 
 
 APART = 0.5  # what the leader of a close call needs of its own, with nothing of the second's, to win it
@@ -306,8 +313,9 @@ APART = 0.5  # what the leader of a close call needs of its own, with nothing of
 def _decide(scores: dict, n: int, body: str = "") -> tuple:
     """(the leading language, "") when it leads clearly, else (None, SHORT) for too little prose to tell or (None,
     CLOSE) for a close call. A close call between two languages that share many words (Spanish typed without accents
-    and Portuguese) goes to the leader when, of the words that tell the two apart, the leader has some (APART) and the
-    second has none: "la" and "deberian" are Spanish, and nothing in the text is Portuguese alone."""
+    and Portuguese) goes to the leader, as (leader, LEANS), when, of the words that tell the two apart, the leader has
+    some (APART) and the second has none: "la" and "deberian" are Spanish, and nothing in the text is Portuguese
+    alone."""
     ranked = _ranked(scores)
     if n < MIN_WORDS or not ranked or ranked[0][1] < MIN_SCORE:
         return None, SHORT
@@ -316,18 +324,26 @@ def _decide(scores: dict, n: int, body: str = "") -> tuple:
     if top >= MARGIN * second:
         return best, ""
     apart = _count(body, (best, ranked[1][0]))[0] if body else {}
-    return (best, "") if apart.get(best, 0.0) >= APART and not apart.get(ranked[1][0]) else (None, CLOSE)
+    return (best, LEANS) if apart.get(best, 0.0) >= APART and not apart.get(ranked[1][0]) else (None, CLOSE)
 
 
 def _reading(text: str) -> tuple:
-    """(language, "") or (None, why): SHORT ("ok", "continúa", a command), CLOSE, or BROUGHT (the message brings text
-    to work on, and the developer's own words around it cannot tell)."""
+    """(language, "") when the message names it clearly, (language, LEANS) when it only leans to it in a close call,
+    or (None, why): SHORT ("ok", "continúa", a command), CLOSE, or BROUGHT (the message brings text to work on, and
+    the developer's own words around it cannot tell)."""
     body = prose(text)
     own, introduced = _own_and_introduced(body)
     if not introduced.strip():
         return _decide(*_count(body), body)
-    lang, _ = _decide(*_count(own), own)
-    return (lang, "") if lang else (None, BROUGHT)
+    lang, why = _decide(*_count(own), own)
+    return (lang, why) if lang else (None, BROUGHT)
+
+
+def _close_pair(text: str) -> frozenset:
+    """The two languages that lead the words _reading decides on (the developer's own when the message brings text
+    to work on): those a close call is between."""
+    own, introduced = _own_and_introduced(prose(text))
+    return frozenset(x for x, _ in _ranked(_count(own if introduced.strip() else prose(text))[0])[:2])
 
 
 # A message too short for prose to decide ("¿cómo vamos?", "ok") is read again with these: everyday words of a short
@@ -600,7 +616,8 @@ def wanted(prompt=None, transcript=None, cfg=None) -> tuple:
     ("ok", "go on", "como vamos?", which is Spanish and Portuguese alike), or when it is a close call between two
     languages: the language of most of the recent messages that tell one (_recent), among the two of the close call,
     or for a short question the languages it has words of, while a short answer or continuation follows them
-    whatever its words; (None, "") when nothing
+    whatever its words; ("pt", "earlier") too when the latest only leans to the other of two close languages (LEANS)
+    and the recent messages are in this one; (None, "") when nothing
     tells, and when the latest brings text to work on that the developer's own words cannot place: an older message
     never decides for that."""
     value = setting(cfg)
@@ -611,10 +628,16 @@ def wanted(prompt=None, transcript=None, cfg=None) -> tuple:
     if latest is None:
         return None, ""
     lang, why = _reading(latest)
+    if lang and why == LEANS:  # it only leans to `lang`: a conversation in the other of the two keeps its language
+        earlier, again = itertools.tee(earlier)
+        before = _recent(earlier, _close_pair(latest))
+        if before and before != lang:
+            return before, "earlier"
+        earlier = again
     if lang:
         return _switch(lang, latest, earlier, transcript)
     if why == CLOSE:  # unclear between two languages: the earlier messages decide, between those two only
-        lang = _recent(earlier, frozenset(x for x, _ in _ranked(_count(prose(latest))[0])[:2]))
+        lang = _recent(earlier, _close_pair(latest))
         return (lang, "earlier") if lang else (None, "")
     if why != SHORT:  # text to work on: only a message too short to tell leaves it to its words, then earlier ones
         return None, ""

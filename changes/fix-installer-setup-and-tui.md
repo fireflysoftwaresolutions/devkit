@@ -140,6 +140,8 @@
   before the call runs that it must run the proof alone, instead of being sent back after its report.
 - A short continuation such as `go on`, `carry on`, or `continúa` takes the reply language of your earlier messages,
   whatever language its few words are in.
+- A Spanish message rich in words Portuguese shares (que, de, por, no, dos) no longer asks for a reply in Portuguese;
+  a message that reads as two close languages keeps the language of your earlier messages.
 - The other open reports were fixed in 26.12.1: `dev test` (#127, #132, #133, #136, #138, #139, #145, #149,
   #151, #152, #153, #154, #155, #159, #160), `dev visual` (#134, #135, #140, #146, #156, #157), and the crew
   (#161, #162).

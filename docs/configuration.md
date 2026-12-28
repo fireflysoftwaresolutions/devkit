@@ -132,6 +132,8 @@ With `language` set to `auto`, agents reply in the language of your latest messa
 unclear to tell (`ok`, `continue`, `go on`, `continúa`, a command), they use the language of your earlier messages,
 whatever language its few words are in, and American English when there is none. A short question in another
 language, such as `¿cómo vamos?`, still switches to that language. A locale (`es-ES`, `en-US`, …) fixes the reply language whatever language you write in.
+A message that reads as two close languages alike, such as Spanish and Portuguese, keeps the language of your earlier
+messages when it is one of the two.
 
 | Follows the reply language | Stays in American English |
 | --- | --- |
