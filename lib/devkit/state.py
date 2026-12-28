@@ -89,6 +89,23 @@ class StateHeld(StateBusy):
     needs a repair by this class, never by the message's words."""
 
 
+class StateUnwritable(StateBusy, OSError):
+    """The record or its lock file cannot be made, opened or written: its disk is read-only or full, or its folder is
+    not this user's to write (UNWRITABLE). A refusal with exit 75, since the same call works once the disk is freed,
+    and still the OSError it was, with its errno, for a caller that catches the operating system's errors. Hooks fail
+    open and file no devkit bug for it: the disk is not devkit's."""
+
+    def __init__(self, message: str, err: OSError):
+        super().__init__(message)
+        self.errno, self.strerror, self.filename = err.errno, err.strerror, err.filename
+
+    def __str__(self):
+        return self.args[0]  # the refusal's words, never OSError's "[Errno …]" form
+
+
+UNWRITABLE = (errno.EROFS, errno.ENOSPC, errno.EDQUOT, errno.EACCES, errno.EPERM)  # what makes a lock StateUnwritable
+
+
 class StateCorrupt(StateBusy):
     """load_bounded: the record's bytes are not a JSON object. Only this, not a busy lock, a record too large to
     read or an unsafe file, says that no reader can parse it."""
@@ -144,12 +161,19 @@ def _acquire(lock: Path, wait: float, what: str) -> int:
     deadline, said = t0 + wait, False
     while True:
         with ExitStack() as stack:
-            if canonical:
-                directory = stack.enter_context(_directory(lock.parent, create=True))
-                fd = _open_leaf(directory, lock.name, os.O_RDWR | os.O_CREAT)
-            else:
-                lock.parent.mkdir(parents=True, exist_ok=True)
-                fd = os.open(str(lock), os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                if canonical:
+                    directory = stack.enter_context(_directory(lock.parent, create=True))
+                    fd = _open_leaf(directory, lock.name, os.O_RDWR | os.O_CREAT)
+                else:
+                    lock.parent.mkdir(parents=True, exist_ok=True)
+                    fd = os.open(str(lock), os.O_RDWR | os.O_CREAT, 0o600)
+            except OSError as e:
+                if e.errno not in UNWRITABLE:
+                    raise
+                _audit("state.unwritable", what, f"its lock cannot be opened: {e.strerror}", "dropped")
+                raise StateUnwritable(f"{what} cannot be locked: {e.strerror} in {lock.parent}; free space on that "
+                                      "disk or make the folder writable, then try again", e) from e
             try:
                 if canonical:
                     info = os.fstat(fd)
@@ -479,10 +503,23 @@ def load_bounded(path, maximum):
 
 
 def _write(path: Path, doc: dict, indent, durable=False, max_bytes=None):
+    """The atomic write of a record. A disk that is read-only or full, or a folder this user cannot write, raises
+    StateUnwritable: the temporary file is removed, and the record stays as it was."""
     text = json.dumps(doc, indent=indent, ensure_ascii=not durable,
                       separators=(",", ":") if durable and indent is None else None)
     if max_bytes is not None and len(text.encode("utf-8")) > max_bytes:
         raise StateBusy("capacity: record exceeds the storage limit", code=2)
+    try:
+        _write_text(path, text, durable)
+    except OSError as e:
+        if e.errno not in UNWRITABLE or isinstance(e, StateUnwritable):
+            raise
+        _audit("state.unwritable", path.name, f"it cannot be written: {e.strerror}", "dropped")
+        raise StateUnwritable(f"{path.name} cannot be written: {e.strerror} in {path.parent}; free space on that "
+                              "disk or make the folder writable, then try again", e) from e
+
+
+def _write_text(path: Path, text: str, durable: bool):
     if durable or "messaging-v2" in path.parts:
         with _directory(path.parent, create=True) as directory:
             _record_info(directory, path.name)

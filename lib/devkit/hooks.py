@@ -66,7 +66,12 @@ def _stdin_json() -> dict:
 
 def _swallowed(component: str, exc: BaseException, impact: str = "minor"):
     """An error a hook handler goes on without, recorded as a devkit bug of `impact` (bugs.IMPACT; minor unless it
-    stopped the developer's work) once an hour per component (its hook event): bugs.swallowed, which never raises."""
+    stopped the developer's work) once an hour per component (its hook event): bugs.swallowed, which never raises.
+    A busy session lock (state.StateHeld) or one whose disk is read-only or full (state.StateUnwritable) is no devkit
+    bug: state audited it (state.busy, state.unwritable), and the hook log says what waited for it."""
+    if isinstance(exc, (state.StateHeld, state.StateUnwritable)):
+        _log(f"{component}: {exc}")
+        return
     try:
         from . import bugs
     except Exception:  # the recorder cannot load: the handler goes on as it always did
@@ -977,6 +982,8 @@ def _session_project(data: dict, sess: dict) -> str:
 
 PLAN_WRITES_KEPT = 200  # plan files a session record remembers writing, newest last
 PLAN_WRITE_SLACK = 1.0  # seconds a plan's change may precede its shell call's ledger entry (file time resolution)
+_MD_NAME = re.compile(r"(?<![\w.-])[\w.-]+\.md(?![\w.-])")  # a Markdown file name a command names, whole
+_PLAIN_NAME = re.compile(r"[\w.-]+")  # a file name _MD_NAME finds whole; any other is looked for one by one
 
 
 def _plans_without_reason(sess: dict) -> list:
@@ -1022,15 +1029,21 @@ def _plans_written_by(data: dict, failed: bool = False) -> list:
     if not entry.get("ts") or entry.get("reads"):
         return []
     start, end = float(entry["ts"]) - PLAN_WRITE_SLACK, time.time() + PLAN_WRITE_SLACK
-    out = []
-    for f in pdir.rglob("*.md"):
-        if not re.search(r"(?<![\w.-])" + re.escape(f.name) + r"(?![\w.-])", text):
-            continue
-        try:
-            if start <= f.stat().st_mtime <= end:
-                out.append(f.relative_to(HANDOFF).as_posix())
-        except OSError:
-            continue
+    # the names the command holds, read once: the plans folder can hold thousands of plans among code and pages, and
+    # a pattern for each plan made every shell call that may write slower as the handoff repository grew
+    names, out = set(_MD_NAME.findall(text)), []
+    for folder, _, files in os.walk(pdir):
+        for name in files:
+            if not name.endswith(".md") or name not in names and (
+                    _PLAIN_NAME.fullmatch(name) or
+                    not re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", text)):
+                continue
+            f = Path(folder) / name
+            try:
+                if start <= f.stat().st_mtime <= end:
+                    out.append(f.relative_to(HANDOFF).as_posix())
+            except OSError:
+                continue
     return out
 
 
@@ -4715,7 +4728,12 @@ def subagent_start(agent: str):
     data = _stdin_json()
     with _must_run():  # the lane's start, which its bindings build on, before any bookkeeping
         launch = _codex_launch(agent, data) if agent == "codex" else None  # what its spawn_agent call never got
-        progress.on_subagent(agent, data, True)
+        try:
+            progress.on_subagent(agent, data, True)
+        except state.StateHeld as e:  # the session's next hook starts the lane (_retry_binds); this one goes on
+            _bind_dropped("subagent-start", agent, data, e)
+        except state.StateUnwritable as e:  # nothing can be kept on that disk: the member binds at its first call
+            _log(f"subagent-start {agent}: {e}")
     scratch = _make_scratch_folder(agent, data)
     told = _codex_member_context(agent, data, launch) if launch else ""
     if agent == "codex" and scratch:
@@ -5398,6 +5416,7 @@ def _retry_binds(agent: str):
         before = state.WAIT
         state.WAIT = min(before, BIND_RETRY_WAIT)
         try:
+            progress.apply_stops(agent, sess.split(":", 1)[1])  # a launch the lock kept out, before what binds to it
             for f in sorted(d.glob("*.json")):
                 try:  # devkit's own record: a regular file, never a link to another
                     entry = None if f.is_symlink() else core.load_json(f.read_text())
@@ -5623,7 +5642,11 @@ def _bug_marks_end(event: str, agent: str = "", secs: float = None, skipped=(), 
 
 
 def _bug_hook_error(event: str, exc: BaseException):
-    """A hook raised: a `hook` occurrence in devkit's bug registry."""
+    """A hook raised: a `hook` occurrence in devkit's bug registry, except for a session lock that was busy
+    (state.StateHeld) or on a read-only or full disk (state.StateUnwritable), which state audited and the hook log
+    already holds."""
+    if isinstance(exc, (state.StateHeld, state.StateUnwritable)):
+        return
     try:
         from . import bugs
         bugs.hook_error(event, exc, str(_PAYLOAD.get("session_id") or ""))

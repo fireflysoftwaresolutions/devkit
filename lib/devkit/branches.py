@@ -77,6 +77,30 @@ def after_minutes(cfg=None) -> int:
 
 _AUDIT_CACHE: dict = {}  # (file, size, mtime) -> the git.backup* records in it, so a registry build reads each once
 _CACHES_LOCK = threading.Lock()  # held while a file of _AUDIT_CACHE or _TRAIL_CACHE is read and stored
+_TRAIL_BLOCK = 1 << 20  # bytes of an audit file read at a time: its backup lines are a few hundred among many records
+
+
+def _marked_lines(f: Path, mark: bytes) -> list:
+    """The lines of audit file `f` that hold `mark` (b'"git.backup', b'"git.embargo"'), found while it is read a block
+    at a time: a month of this Mac's records can be hundreds of megabytes, and a session start must not hold them. A
+    line that crosses two blocks waits for the next one; the last line counts without a newline after it."""
+    out, rest = [], b""
+    with open(f, "rb") as fh:
+        while True:
+            block = fh.read(_TRAIL_BLOCK)
+            if not block:
+                break
+            buf = rest + block
+            end = buf.rfind(b"\n") + 1  # whole lines only
+            whole, rest = buf[:end], buf[end:]
+            i = whole.find(mark)
+            while i != -1:
+                start, stop = whole.rfind(b"\n", 0, i) + 1, whole.find(b"\n", i)
+                out.append(whole[start:stop])
+                i = whole.find(mark, stop)
+    if mark in rest:
+        out.append(rest)
+    return out
 
 
 def _backup_records(f: Path) -> list:
@@ -95,18 +119,15 @@ def _backup_records(f: Path) -> list:
             return hit
         recs = []
         try:
-            data = f.read_bytes()
+            lines = _marked_lines(f, b'"git.backup')
         except OSError:
-            data = b""
-        if b'"git.backup' in data:
-            for ln in data.splitlines():
-                if b'"git.backup' not in ln:
-                    continue
-                r = audit.parse_line(ln)  # None for a line no reader can read: cut short, or nested past any record
-                if isinstance(r, dict) and r.get("action") in ("git.backup", "git.backup-skipped"):
-                    recs.append({"action": r["action"], "project": r.get("project") or "",
-                                 "branch": r.get("branch") or "", "ts": r.get("ts") or 0,
-                                 "outcome": r.get("outcome") or "", "detail": r.get("detail") or ""})
+            lines = []
+        for ln in lines:
+            r = audit.parse_line(ln)  # None for a line no reader can read: cut short, or nested past any record
+            if isinstance(r, dict) and r.get("action") in ("git.backup", "git.backup-skipped"):
+                recs.append({"action": r["action"], "project": r.get("project") or "",
+                             "branch": r.get("branch") or "", "ts": r.get("ts") or 0,
+                             "outcome": r.get("outcome") or "", "detail": r.get("detail") or ""})
         for k in [k for k in _AUDIT_CACHE if k[0] == key[0]]:
             del _AUDIT_CACHE[k]
         _AUDIT_CACHE[key] = recs
@@ -190,22 +211,19 @@ def _embargo_records(f: Path):
             return hit
         recs = []
         try:
-            data = f.read_bytes()
+            lines = _marked_lines(f, b'"git.embargo"')
         except FileNotFoundError:
-            data = b""
+            lines = []
         except OSError:
             return None
-        if b'"git.embargo"' in data:
-            for ln in data.splitlines():
-                if b'"git.embargo"' not in ln:
-                    continue
-                r = audit.parse_line(ln)  # None for a line no reader can read: cut short, or nested past any record
-                if isinstance(r, dict) and r.get("action") == "git.embargo" and r.get("outcome") == "ok":
-                    recs.append({"id": r.get("id") or "", "project": r.get("project") or "",
-                                 "branch": r.get("branch") or r.get("target") or "", "ts": r.get("ts") or 0,
-                                 "detail": str(r.get("detail") or ""),
-                                 "who": str((r.get("actor") or {}).get("user") or ""), "time": str(r.get("time") or ""),
-                                 "commit": str((r.get("evidence") or {}).get("commit") or "")})
+        for ln in lines:
+            r = audit.parse_line(ln)  # None for a line no reader can read: cut short, or nested past any record
+            if isinstance(r, dict) and r.get("action") == "git.embargo" and r.get("outcome") == "ok":
+                recs.append({"id": r.get("id") or "", "project": r.get("project") or "",
+                             "branch": r.get("branch") or r.get("target") or "", "ts": r.get("ts") or 0,
+                             "detail": str(r.get("detail") or ""),
+                             "who": str((r.get("actor") or {}).get("user") or ""), "time": str(r.get("time") or ""),
+                             "commit": str((r.get("evidence") or {}).get("commit") or "")})
         for k in [k for k in _TRAIL_CACHE if k[0] == key[0]]:
             del _TRAIL_CACHE[k]
         _TRAIL_CACHE[key] = recs

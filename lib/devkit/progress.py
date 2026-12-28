@@ -3621,9 +3621,35 @@ def lane_states(run: dict, now: float | None = None, facts=None, alive=None, own
     if not lanes:
         return {}
     now = now or time.time()
-    facts = agent_facts(active_runs() + [run]) if facts is None else facts
+    facts = agent_facts(_live_runs() + [run]) if facts is None else facts
     gone = "" if own else _session_gone(run, alive)
     return {aid: lane_state(run, aid, lane, facts, now, alive, gone=gone) for aid, lane in lanes.items()}
+
+
+_LIVE_READ: dict = {}  # run file -> (its (inode, size, mtime_ns) when read, the run parsed then): _live_runs
+
+
+def _live_runs(max_age_h: float = 12) -> list:
+    """active_runs for lane_states, whose agent_facts only reads them: a run file whose inode, size and change time
+    are those it had when this process parsed it is not parsed again (devkit writes a run by replacing the file, so
+    every write changes them). One hook asks lane_states for several views, and each parsed every live run again."""
+    out, seen = [], set()
+    for f in _recent_runs("*.json", max_age_h):
+        try:
+            st = f.stat()
+        except OSError:
+            continue  # removed meanwhile
+        key, version = str(f), (st.st_ino, st.st_size, st.st_mtime_ns)
+        seen.add(key)
+        hit = _LIVE_READ.get(key)
+        if hit is None or hit[0] != version:
+            hit = _LIVE_READ[key] = (version, core.read_json(f, None))
+        if hit[1] and hit[1].get("state") != "orphaned":
+            out.append(hit[1])
+    for key in [k for k in _LIVE_READ if k not in seen]:
+        del _LIVE_READ[key]
+    out.sort(key=lambda r: -r.get("started", 0))
+    return out
 
 
 def working_agents(run, now: float | None = None, states=None, own: bool = False) -> list:
@@ -7426,9 +7452,17 @@ def _run_event(agent, sid, fn):
 
 def note_agent_launch(agent: str, data: dict, now: float | None = None):
     """PreToolUse of a subagent launch; see _note_agent_launch. Serialized per session (state.hold): parallel
-    launches and starts run in separate hook processes that update the same session record."""
-    with state.hold(session_path(agent, data.get("session_id") or "-")):
-        return _note_agent_launch(agent, data, now)
+    launches and starts run in separate hook processes that update the same session record. A launch that finds the
+    lock busy waits in a pending file for the session's next hook (_defer, apply_stops) instead of being dropped:
+    without its record, the member it starts would bind to nothing and take no step."""
+    sid, now = data.get("session_id") or "-", now or time.time()
+    try:
+        with state.hold(session_path(agent, sid)):
+            return _note_agent_launch(agent, data, now)
+    except state.StateHeld:
+        tid = str(data.get("tool_use_id") or "")
+        _defer("launches", agent, sid, tid if AGENT_ID.fullmatch(tid) else f"untracked-{int(now * 1000)}",
+               {**data, "launched_at": now}, "launch")
 
 
 LAUNCH_TTL = 15 * 60  # a launch whose agent has not started by then no longer holds a crew slot
@@ -7832,6 +7866,7 @@ def launch_result(agent: str, data: dict, now: float | None = None):
         return
     f = session_path(agent, sid)
     with state.hold(f):
+        _apply_launches(agent, sid)  # a launch that found the lock busy is recorded first
         s = state.load(f)
         if s is None:
             return
@@ -8711,12 +8746,79 @@ def _defer_stop(agent: str, sid: str, data: dict, now: float, findings: str = ""
     _audit("crew.stop-deferred", aid[:16], "the session's lock was busy: applied at the next hook", "deferred")
 
 
+PENDING_KINDS = ("launches", "stops", "scope-writes")  # in this order: stops and writes need the launch's lane
+
+
+def _pending_dir(kind: str, agent: str, sid: str) -> Path:
+    """The hook events of one session that found its lock busy, by kind (PENDING_KINDS), one file each:
+    <state>/<kind>/<agent>-<sid>/<key>.json. Stops keep their folder (_stops_dir)."""
+    return SESSIONS.parent / kind / f"{_safe_name(agent)}-{_safe_name(sid)}"
+
+
+def _defer(kind: str, agent: str, sid: str, key: str, doc: dict, what: str):
+    """Keep a hook event the session's lock could not take (a launch, a read-only lane's written files) for the
+    session's next hook (apply_stops), audited as crew.<what>-deferred. A key that is no safe file name is dropped,
+    and audited."""
+    if not AGENT_ID.fullmatch(key or ""):
+        _audit(f"crew.{what}-dropped", str(key or "?")[:16], "the session's lock was busy and the event has no key",
+               "dropped")
+        return
+    _write_private(_pending_dir(kind, agent, sid) / f"{key}.json", doc)
+    _audit(f"crew.{what}-deferred", key[:16], "the session's lock was busy: applied at the next hook", "deferred")
+
+
+def _pending_files(kind: str, agent: str, sid: str, when: str) -> list:
+    """[(record, file)] of one kind waiting for the session's lock, oldest first by the record's `when` field."""
+    d = _pending_dir(kind, agent, sid)
+    found = [(core.read_json(p, None), p) for p in d.glob("*.json")] if d.is_dir() else []
+    return sorted(found, key=lambda x: (x[0].get(when) or 0) if isinstance(x[0], dict) else 0)
+
+
+def _apply_launches(agent: str, sid: str) -> int:
+    """The launches that found the session's lock busy (note_agent_launch), recorded now at the time they happened,
+    under the session's hold. -> how many"""
+    n = 0
+    for data, p in _pending_files("launches", agent, sid, "launched_at"):
+        if isinstance(data, dict):
+            try:
+                _note_agent_launch(agent, data, data.get("launched_at"))
+            except state.StateBusy:
+                return n  # a session record that does not parse: kept for the next hook
+            except Exception as e:
+                _audit("crew.launch-dropped", str(data.get("tool_use_id") or "?")[:16],
+                       f"could not be applied: {e}"[:300], "dropped")
+            n += 1
+        p.unlink(missing_ok=True)
+    return n
+
+
+def _apply_scope_writes(agent: str, sid: str) -> int:
+    """The files read-only lanes' shell calls changed while the session's lock was busy (scope_written), judged now
+    with the facts read then, under the session's hold. -> how many calls"""
+    n = 0
+    for doc, p in _pending_files("scope-writes", agent, sid, "now"):
+        if isinstance(doc, dict) and isinstance(doc.get("paths"), list) and isinstance(doc.get("named"), dict):
+            named = {str(k): [tuple(x) for x in v if isinstance(x, list) and len(x) == 2]
+                     for k, v in doc["named"].items() if isinstance(v, list)}
+            try:
+                _scope_apply(agent, sid, str(doc.get("aid") or ""), [str(x) for x in doc["paths"]], named,
+                             bool(doc.get("alone")), float(doc.get("now") or time.time()))
+            except state.StateBusy:
+                return n  # a record that does not parse: kept for the next hook
+            except Exception as e:
+                _audit("crew.scope-write-dropped", str(doc.get("aid") or "?")[:16],
+                       f"could not be applied: {e}"[:300], "dropped")
+            n += 1
+        p.unlink(missing_ok=True)
+    return n
+
+
 def apply_stops(agent: str, sid: str) -> int:
-    """The SubagentStops that found the session's lock busy, applied now in the order they happened, each once, at
-    the time it happened. Left for the next hook while the lock is still busy. Every hook calls it (reconcile_hook,
-    on_subagent), and so does the scheduled sweep. -> how many were applied"""
-    d = _stops_dir(agent, sid)
-    if not d.is_dir() or not any(d.glob("*.json")):
+    """The hook events that found the session's lock busy (PENDING_KINDS: launches, SubagentStops, the files read-only
+    lanes' shell calls changed), applied now in the order they happened, each once, at the time it happened. Left
+    for the next hook while the lock is still busy. Every hook calls it (reconcile_hook, on_subagent), and so does
+    the scheduled sweep. -> how many were applied"""
+    if not any(d.is_dir() and any(d.glob("*.json")) for d in (_pending_dir(k, agent, sid) for k in PENDING_KINDS)):
         return 0  # the usual case, without the lock
     try:
         with state.hold(session_path(agent, sid)):
@@ -8726,10 +8828,17 @@ def apply_stops(agent: str, sid: str) -> int:
 
 
 def _apply_stops(agent: str, sid: str) -> int:
-    """apply_stops under the session's hold."""
+    """apply_stops under the session's hold: launches, then stops, then written files."""
+    n = _apply_launches(agent, sid)
     d = _stops_dir(agent, sid)
-    if not d.is_dir():
-        return 0
+    if d.is_dir():
+        n += _apply_stop_files(agent, sid)
+    return n + _apply_scope_writes(agent, sid)
+
+
+def _apply_stop_files(agent: str, sid: str) -> int:
+    """The pending SubagentStops, under the session's hold."""
+    d = _stops_dir(agent, sid)
     def when(stop):
         data = stop[0]
         return (data.get("stopped_at") or 0) if isinstance(data, dict) else 0
@@ -8908,7 +9017,6 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
     certain file makes the lane's report unverified (_end_member_step). An open step whose scope holds a held or
     unknown file keeps it (`other_writes`), which the review step after it lists; the audit trail gets a scope.write
     record per kind. -> the lane's scope_writes, or None without a lane or when it has none."""
-    from . import crew
     now = now or time.time()
     paths = sorted({str(p) for p in paths or [] if p})
     if not paths:
@@ -8939,6 +9047,22 @@ def scope_written(agent: str, sid: str, aid: str, paths: list, now: float | None
     named = {p: naming(p) for p in paths}
     alone = not all(named.values()) and not current.get("reads") and \
         _alone_at_work(agent, sid, aid, base, start, now, calls, edits)
+    try:
+        return _scope_apply(agent, sid, aid, paths, named, alone, now)
+    except state.StateHeld:
+        # the session's lock stayed busy: what this call found waits for the session's next hook (apply_stops), which
+        # judges it as of now; a read-only lane's write is never lost to a busy lock
+        _defer("scope-writes", agent, sid, f"{aid}-{int(now * 1000)}",
+               {"aid": aid, "paths": paths, "named": named, "alone": alone, "now": now}, "scope-write")
+        return None
+
+
+def _scope_apply(agent: str, sid: str, aid: str, paths: list, named: dict, alone: bool, now: float):
+    """scope_written's verdict on the files of one shell call, from the facts read before the lock: `named`, the tool
+    calls that name each file ({path: [(caller, by an edit tool)]}), and `alone`, whether the lane worked alone. It
+    takes the session's lock (_tx), and raises StateHeld when the lock stays busy, before anything changes. -> the
+    lane's scope_writes, or None."""
+    from . import crew
     with _tx(agent, sid):
         run = load_run(agent, sid)
         lane = ((run or {}).get("agents") or {}).get(aid)
