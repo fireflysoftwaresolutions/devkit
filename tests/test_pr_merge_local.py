@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 
 from devkit import audit, gitx, work  # noqa: E402
-from test_gitx import ME, Sandbox, _pr, dev  # noqa: E402
+from test_gitx import ME, Sandbox, _pr, dev, git  # noqa: E402
 
 # What GitHub's check run annotation says when Actions cannot start a job on the account (seen on a real run)
 BILLING = "The job was not started because your account is locked due to a billing issue."
@@ -207,6 +207,53 @@ class MergeOnLocalEvidenceTests(unittest.TestCase):
             rc, out, err = self.merge()
             self.assertEqual(rc, 0, out + err)
             self.assertIn("merged #7 (squash) into main", out)
+
+    def test_a_head_missing_the_base_tip_is_never_merged_when_github_reports_an_older_base(self):
+        # GitHub's baseRefOid can lag the base branch, and GitHub merges onto the branch's tip: the head holds the
+        # base GitHub reports, but not main as origin has it now
+        with Sandbox() as s:
+            self.branch(s)
+            self.passed_here(s)
+            reported = s.head("main", repo=s.origin)
+            s.advance_main()
+            tip = s.head("main", repo=s.origin)
+            self.pr(s, [check("tests (Python 3.9)", 11)], base=reported)
+            rc, out, err = self.merge()
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn(f"PR #7's head {s.head()[:7]} does not contain main at {tip[:7]}", err)
+            self.assertIn("git switch feat/invoice (or its worktree), dev rebase, dev ci --run, "
+                          "dev push --force-with-lease, then dev pr merge 7 --on-local-evidence", err)
+            self.assertEqual(s.gh.called("pr", "merge"), [])
+            self.assertEqual(audit.query(action="dev.pr.merge.local-evidence"), [])
+
+    def test_the_base_tip_is_read_from_origin_when_the_fetch_config_maps_only_the_branch(self):
+        # a clone of one branch fetches only that branch by default, which would leave origin/main where it was
+        with Sandbox() as s:
+            self.branch(s)
+            self.passed_here(s)
+            reported = s.head("main", repo=s.origin)
+            git(s.repo, "config", "remote.origin.fetch", "+refs/heads/feat/invoice:refs/remotes/origin/feat/invoice")
+            s.advance_main()
+            tip = s.head("main", repo=s.origin)
+            self.pr(s, [check("tests (Python 3.9)", 11)], base=reported)
+            rc, out, err = self.merge()
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn(f"PR #7's head {s.head()[:7]} does not contain main at {tip[:7]}", err)
+            self.assertEqual(s.gh.called("pr", "merge"), [])
+
+    def test_a_base_that_cannot_be_fetched_is_never_trusted_as_github_reports_it(self):
+        # without the fetch nothing shows where the base branch is now, and the base GitHub reports can lag it
+        with Sandbox() as s:
+            self.branch(s)
+            self.passed_here(s)
+            self.pr(s, [check("tests (Python 3.9)", 11)])
+            s.origin.rename(s.origin.with_name("unreachable.git"))
+            rc, out, err = self.merge()
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn("git fetch origin main failed", err)
+            self.assertIn("git fetch origin main, then dev pr merge 7 --on-local-evidence", err)
+            self.assertEqual(s.gh.called("pr", "merge"), [])
+            self.assertEqual(audit.query(action="dev.pr.merge.local-evidence"), [])
 
     def test_only_a_check_run_of_the_heads_own_job_stands_for_a_check_github_never_started(self):
         status = {"__typename": "StatusContext", "context": "external/deploy", "state": "FAILURE",

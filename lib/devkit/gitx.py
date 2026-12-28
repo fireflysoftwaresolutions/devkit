@@ -5120,10 +5120,12 @@ def _not_a_run(ev) -> str:
 def local_evidence_gate(c, p) -> tuple:
     """Whether PR `p` may merge on local CI evidence (dev pr merge --on-local-evidence): only when every check that
     did not pass is a job of the PR's head GitHub never started for an account limit (unstarted_checks), the head
-    contains the base as GitHub reports it (baseRefOid), and a local run of what CI runs passed on the tree of the
-    head (the evidence dev push and dev pr ready read, but never an attestation or dev ci --mark-passed). GitHub
-    merges onto the base as it is now, so only a head that contains it makes the tree the run verified the tree
-    that lands. -> (evidence, [(name, cause)] of the checks it stands in for, None), or (None, [], (reason, fix))."""
+    contains both the base GitHub reports (baseRefOid) and the base branch's tip as a fetch reads it now, and a local
+    run of what CI runs passed on the tree of the head (the evidence dev push and dev pr ready read, but never an
+    attestation or dev ci --mark-passed). GitHub merges onto the base as it is now, and baseRefOid can lag it, so
+    only a head that contains the fetched tip makes the tree the run verified the tree that lands; a base that
+    cannot be fetched is refused. -> (evidence, [(name, cause)] of the checks it stands in for, None), or
+    (None, [], (reason, fix))."""
     n, oid, branch = p.get("number"), p.get("headRefOid") or "", p.get("headRefName") or "its branch"
     retry = f'dev pr merge {n} --on-local-evidence --why "<reason>"'
     rollup = p.get("statusCheckRollup") or []
@@ -5147,13 +5149,21 @@ def local_evidence_gate(c, p) -> tuple:
         return None, [], (f"PR #{n}'s head {oid[:7] or '?'} is not in this checkout, so no local CI evidence can be "
                           f"found for it", f"git fetch origin {branch}, then {fix}")
     base, base_oid = p.get("baseRefName") or c.default, p.get("baseRefOid") or ""
-    fetched, err = _fetch(c, base)
+    # an explicit refspec, so the tip read below is the one this fetch wrote, whatever the remote's fetch config
+    fetched, err = _fetch(c, f"+refs/heads/{base}:refs/remotes/origin/{base}")
+    tip = _ref_sha(c.top, f"refs/remotes/origin/{base}") if fetched else ""
+    if not tip:
+        return None, [], (f"{base} on origin could not be read"
+                          + ("" if fetched else f" (git fetch origin {base} failed{': ' + err if err else ''})")
+                          + f", so nothing shows that PR #{n}'s head contains {base} as it is now, which GitHub "
+                          f"merges onto", f"git fetch origin {base}, then {retry}")
     if not (base_oid and _ref_sha(c.top, base_oid)):
-        return None, [], (f"the base of PR #{n}, {base} at {base_oid[:7] or '?'}, is not in this checkout"
-                          + ("" if fetched else f" (git fetch origin {base} failed: {err})")
-                          + f", so nothing shows that the head contains it", f"git fetch origin {base}, then {retry}")
-    if not _is_ancestor(c.top, base_oid, oid):
-        return None, [], (f"PR #{n}'s head {oid[:7]} does not contain {base} at {base_oid[:7]}: GitHub merges onto "
+        return None, [], (f"the base of PR #{n}, {base} at {base_oid[:7] or '?'}, is not in this checkout, so "
+                          f"nothing shows that the head contains it", f"git fetch origin {base}, then {retry}")
+    # GitHub's baseRefOid can lag the branch's tip, and GitHub merges onto the tip: the head must hold both
+    behind = next((at for at in (tip, base_oid) if not _is_ancestor(c.top, at, oid)), "")
+    if behind:
+        return None, [], (f"PR #{n}'s head {oid[:7]} does not contain {base} at {behind[:7]}: GitHub merges onto "
                           f"{base} as it is now, so the merge would land a tree no local run verified",
                           f"git switch {branch} (or its worktree), dev rebase, dev ci --run, "
                           f"dev push --force-with-lease, then {retry}")
@@ -6834,8 +6844,9 @@ def register(add):
     q.add_argument("--on-local-evidence", action="store_true",
                    help="merge past the checks GitHub never started for an account limit (billing, spending limit), "
                         "on the evidence of a passed local dev ci --run for the PR's head tree, when the head "
-                        "contains its base; needs --why, which the audit trail records; refused when a check ran "
-                        "and failed")
+                        "contains its base as origin has it now (a push to an unprotected base between that check "
+                        "and the merge still lands unchecked: --match-head-commit pins only the head); needs --why, "
+                        "which the audit trail records; refused when a check ran and failed")
     q.add_argument("--why", help="why the PR merges on local CI evidence, which the audit trail records (with "
                                  "--on-local-evidence)")
     q.add_argument("--keep-branch", action="store_true",
