@@ -2217,7 +2217,8 @@ def parse_junit(text, top, base, runner) -> list:
         line = None
         module = _pytest_file(name.split("."), base, top, home) if runner == "pytest" and not cls and bad is not None \
             and name else None
-        if module and module[1] == len(name.split(".")):
+        unloaded = bool(module and module[1] == len(name.split(".")))
+        if unloaded:
             # a module pytest could not collect: no class, named by its dotted module; the error is in the body
             file = _relto(top, os.path.join(base, module[0]))
             id_ = file
@@ -2254,6 +2255,8 @@ def parse_junit(text, top, base, runner) -> list:
         if bad is not None and not msg:
             msg = _first_line(body)
         out.append(_case(id_, file, line, status, msg, tc.get("time") or 0, name))
+        if unloaded:
+            out[-1]["unloaded"] = True  # the file did not load, so none of its tests ran (_load_failures)
         if bad is not None:
             out[-1]["failure"] = _failure_of(msg, error=bad.tag == "error")
             if runner in ("maven", "gradle") and re.search(r"(?:Assertion\w*Error|MultipleFailuresError|ComparisonFailure)$",
@@ -2428,9 +2431,13 @@ def parse_jest_json(text, top) -> list:
         file = _relto(top, fabs)
         ars = tr.get("assertionResults") or []
         if not ars and tr.get("status") == "failed":
-            out.append(_case(file, file, None, "failed", _first_line(tr.get("message") or tr.get("failureMessage")),
-                             0, file))
+            # the file failed before any of its tests ran (an import or a syntax error): Jest puts a heading of its
+            # own above the error, which says nothing about it
+            said = tr.get("message") or tr.get("failureMessage")
+            out.append(_case(file, file, None, "failed", _first_line(said, skip=("● Test suite failed to run",)), 0,
+                             file))
             out[-1]["failure"] = _failure_of(out[-1]["message"])
+            out[-1]["unloaded"] = True
         for ar in ars:
             full = ar.get("fullName") or " ".join((ar.get("ancestorTitles") or []) + [ar.get("title") or ""])
             msgs = "\n".join(ar.get("failureMessages") or [])
@@ -2455,6 +2462,7 @@ _UT_NEXT = re.compile(r"^([A-Za-z_]\w*) \(([\w.]+)\) \.\.\. (.*)$")
 _UT_STATUS = re.compile(r"(ok|FAIL|ERROR|expected failure|unexpected success|skipped(?: '.*'| \".*\")?)\s*$")
 _UT_STOP = re.compile(r"^(?:[=-]{20,}\s*$|Ran \d+ tests? in )")
 _UT_FRAME = re.compile(r'^\s*File "(.+?)", line (\d+), in ')
+_UT_AT = re.compile(r'^\s*File "(.+?)", line (\d+)\s*$')  # where a syntax error is, in its traceback
 _UT_AROUND = re.compile(r", in (?:async)?(?:setUp|SetUp|tearDown|TearDown)\s*$")
 _UT_LOADER = ("unittest.loader._FailedTest", "unittest.loader.ModuleImportFailure")
 
@@ -2591,6 +2599,9 @@ def parse_unittest(text, top, runner, names=()) -> list:
         cases[id_]["test_file"] = _ut_file(top, runner, id_)
         if m.group(3).startswith(_UT_LOADER):
             cases[id_]["load_failed"] = True  # the test never ran: its module could not be imported or found
+            at = [s for s in (_UT_AT.match(b) for b in body) if s and not _relto(top, s.group(1)).startswith(("/", ".."))]
+            if at and not mine:  # a syntax error in the module names its place, without a function
+                cases[id_]["file"], cases[id_]["line"] = _relto(top, at[-1].group(1)), int(at[-1].group(2))
             if _ut_not_found(id_, msg):
                 cases[id_]["not_found"] = True
         i = j
@@ -2675,7 +2686,20 @@ def _unattributed_unittest_skips(text, cases) -> int:
 
 _UNITTEST_OBSERVER = '''import json, os, sys, unittest
 
-def run_observed_unittest(completion):
+class EachNameLoader(unittest.TestLoader):
+    """unittest fails a name alone when its module raises an ImportError, but any other error while the module imports
+    (a syntax error, a NameError) ends the run before any test: this fails that name alone too, as discovery does."""
+    def loadTestsFromName(self, name, module=None):
+        try:
+            return super().loadTestsFromName(name, module)
+        except unittest.SkipTest as e:
+            return unittest.loader._make_skipped_test(name, e, self.suiteClass)
+        except Exception:
+            case, message = unittest.loader._make_failed_import_test(name, self.suiteClass)
+            self.errors.append(message)
+            return case
+
+def run_observed_unittest(completion, each_name=False):
     class ObservedProgram(unittest.TestProgram):
         def runTests(self):
             try:
@@ -2687,7 +2711,7 @@ def run_observed_unittest(completion):
                         json.dump({"version": 1, "token": completion["token"],
                                    "tests": result.testsRun, "skipped": len(result.skipped),
                                    "successful": result.wasSuccessful(), "stopped": result.shouldStop}, output)
-    ObservedProgram(module=None)
+    ObservedProgram(module=None, testLoader=EachNameLoader() if each_name else unittest.defaultTestLoader)
 '''
 
 
@@ -2696,16 +2720,17 @@ def unittest_completion(work):
     return {"path": str(Path(work) / "unittest-completion.json"), "token": os.urandom(16).hex()}
 
 
-def observe_unittest(argv, work, completion):
-    """Keep the interpreter, wrappers and unittest arguments; observe only this launcher's TestProgram."""
+def observe_unittest(argv, work, completion, each_name=False):
+    """Keep the interpreter, wrappers and unittest arguments; observe only this launcher's TestProgram. `each_name`:
+    a named module that raises while it imports fails its own names, and the others still run (EachNameLoader)."""
     argv = list(argv)
     module = next(i for i in range(len(argv) - 1) if argv[i:i + 2] == ["-m", "unittest"])
     script = Path(work) / "observed_unittest.py"
-    script.write_text(_UNITTEST_OBSERVER + '''
+    script.write_text(_UNITTEST_OBSERVER + f'''
 completion = json.loads(sys.argv.pop(1))
 sys.path[0] = os.getcwd()
 sys.argv[0] = "python -m unittest"
-run_observed_unittest(completion)
+run_observed_unittest(completion, {bool(each_name)!r})
 ''')
     return argv[:module] + [str(script), json.dumps(completion)] + argv[module + 2:]
 
@@ -2774,7 +2799,7 @@ sys.path[:] = roots + [p for p in startup if allowed(p)]
 sys.dont_write_bytecode = True
 sys.argv[:] = ["unittest"] + config["args"]
 try:
-    run_observed_unittest(config["completion"])
+    run_observed_unittest(config["completion"], True)
 finally:
     if len(sys.path) > 64 or not all(allowed(p) for p in sys.path):
         eligible[0] = False
@@ -2896,6 +2921,10 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
         log}"""
     top = str(top)
     files, ids, related = list(files), list(ids), list(related)
+    if runner["name"] == "pytest" and "--continue-on-collection-errors" not in (runner.get("exec") or ()):
+        # pytest stops the whole session at a test file it cannot collect (an import or a syntax error): with this
+        # it reports that file, and the other tests still run
+        runner = dict(runner, exec=list(runner["exec"]) + ["--continue-on-collection-errors"])
     if runner["name"] == "node" and not all_:
         # Node before 24 names no file in its JUnit cases, so a case of a run over several files belongs to none of
         # them: run node once per test file, each case then belongs to its run's file
@@ -2953,7 +2982,7 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
         import_receipt = _isolate_unittest(top, runner, cmd, work, completion)
         full_env = {k: v for k, v in full_env.items() if not k.startswith("PYTHON")}
     elif completion:
-        cmd["argv"] = observe_unittest(cmd["argv"], work, completion)
+        cmd["argv"] = observe_unittest(cmd["argv"], work, completion, each_name=True)
     log = Path(log) if log else work / "output.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     out, t0, late = [], time.time(), []  # late: the run was stopped at its limit
@@ -3051,18 +3080,66 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
                               f"{_tail_line(text)}"))
     count = len(cases) + unattributed
     complete = complete and not crash
-    return {**({"imports_attested": imports_attested} if isolated_imports else {}),
-            "runner": runner["name"], "root": runner["root"], "files": files, "ids": [_id(i) for i in ids],
-            "source": runner.get("source") or "inferred", "declared_by": runner.get("declared_by") or "",
-            "related": related, "all": bool(all_), "argv": [str(x) for x in cmd["argv"]], "cwd": cmd["cwd"],
-            "rc": rc, "secs": round(secs, 2), "cases": cases, "count": count,
-            "passed": sum(c["status"] == "passed" for c in cases), "failed": len(failures),
-            "skipped": sum(c["status"] == "skipped" for c in cases) + unattributed,
-            "unattributed_skips": unattributed, "failures": failures, "zero": zero,
-            "expected_failure": sum(c["status"] == "expected_failure" for c in cases),
-            "complete": complete, "crash": crash, "not_found": not_found,
-            "timed_out": bool(late), "hung": _hung(runner, text) if late else "",
-            "log": str(log) if log.parent != work else ""}
+    res = {**({"imports_attested": imports_attested} if isolated_imports else {}),
+           "runner": runner["name"], "root": runner["root"], "files": files, "ids": [_id(i) for i in ids],
+           "source": runner.get("source") or "inferred", "declared_by": runner.get("declared_by") or "",
+           "related": related, "all": bool(all_), "argv": [str(x) for x in cmd["argv"]], "cwd": cmd["cwd"],
+           "rc": rc, "secs": round(secs, 2), "cases": cases, "count": count,
+           "passed": sum(c["status"] == "passed" for c in cases), "failed": len(failures),
+           "skipped": sum(c["status"] == "skipped" for c in cases) + unattributed,
+           "unattributed_skips": unattributed, "failures": failures, "zero": zero,
+           "expected_failure": sum(c["status"] == "expected_failure" for c in cases),
+           "complete": complete, "crash": crash, "not_found": not_found,
+           "timed_out": bool(late), "hung": _hung(runner, text) if late else "",
+           "log": str(log) if log.parent != work else ""}
+    again = _pytest_resolvable(top, runner, cmd["cwd"], files, ids, text) \
+        if runner["name"] == "pytest" and rc == 4 and ids and not late else None
+    if again:
+        second = run_tests(top, runner, again[0], again[1], env=env, stream=stream,
+                           log=f"{res['log']}.1" if res["log"] else None, timeout=timeout, own_temp=own_temp)
+        return _after_refusal(res, second, files, ids, again[2])
+    return res
+
+
+# pytest's usage error for a node id it cannot resolve, which stops the whole session before any test runs (exit 4),
+# with or without --continue-on-collection-errors: "not found" when its module has no such test (renamed or
+# deleted), "found no collectors for" when its module did not load
+_PYTEST_REFUSED = re.compile(r"(?m)^ERROR: (not found|found no collectors for):? (\S.*?)\s*$")
+
+
+def _pytest_resolvable(top, runner, cwd, files, ids, output):
+    """After pytest refused a selection for node ids it could not resolve (`output`, run in `cwd`): the part of the
+    selection that runs -> (files, ids, gone), or None when pytest refused none of `ids` or nothing is left. A test that
+    is gone leaves the selection (`gone`); the ids of a module that did not load give way to its file, which then
+    reports why it did not load."""
+    said = {}
+    for m in _PYTEST_REFUSED.finditer(ui.ANSI_RE.sub("", output or "")):
+        path, _, name = m.group(2).partition("::")
+        said[(os.path.realpath(os.path.join(cwd, path)), name)] = m.group(1)
+    gone, keep, files = [], [], list(files)
+    for i in ids:
+        path, _, name = _pytest_arg(top, runner, i).partition("::")
+        how = said.get((os.path.realpath(os.path.join(cwd, path)), name)) if name else None
+        if how == "not found":
+            gone.append(i)
+        elif how:
+            files += [f for f in [_relto(top, os.path.join(cwd, path))] if f not in files]
+        else:
+            keep.append(i)
+    return (files, keep, gone) if len(keep) < len(ids) and (files or keep) else None
+
+
+def _after_refusal(first, second, files, ids, gone) -> dict:
+    """The run pytest refused (`first`) and the run of what resolves of its selection (`second`), as one run of the
+    selection (run_tests' result): the second's results, both runs' time, commands and output."""
+    if first["log"] and second["log"]:
+        with contextlib.suppress(OSError):
+            with open(first["log"], "a") as fh:
+                fh.write(Path(second["log"]).read_text(errors="replace"))
+            os.remove(second["log"])
+    return {**second, "files": list(files), "ids": [_id(i) for i in ids], "argv": first["argv"] + [";"] + second["argv"],
+            "secs": round(first["secs"] + second["secs"], 2), "not_found": [_id(i) for i in gone] + second["not_found"],
+            "log": first["log"] or second["log"]}
 
 
 def _hung(runner, text) -> str:
@@ -3319,6 +3396,25 @@ def _show(res, top):
         print(f"      … {len(res['failures']) - 10} more")
     if (res["failures"] or res["zero"]) and res["log"]:
         print(ui.dim(f"      full log: {core.tilde(res['log'])}"))
+
+
+def _load_failures(results) -> list:
+    """The failures of runs that are a test file that did not load, so none of its tests ran: a module pytest could
+    not collect, a Jest or Vitest file that failed before its tests (both `unloaded`), a name unittest could not load
+    from a module that exists (`load_failed`)."""
+    return [c for r in results for c in r["failures"] if (c.get("unloaded") or c.get("load_failed")) and c["file"]]
+
+
+def _say_unloaded(failures) -> str:
+    """Print the files of `failures` (_load_failures) with the error each stopped at, on one line -> what to do next:
+    "fix it" or "fix them"."""
+    files = {}
+    for c in failures:
+        files.setdefault(c["file"], (f"{c['file']}:{c['line']}" if c["line"] else c["file"], c["message"]))
+    n, said = len(files), [f"{where} {msg[:160]}".rstrip() for where, msg in files.values()]
+    print(f"{ui.FAIL} {n} test file{' did' if n == 1 else 's did'} not load, so {'its' if n == 1 else 'their'} tests "
+          f"did not run: " + "; ".join(said[:3]) + (f"; and {n - 3} more" if n > 3 else ""))
+    return "fix it" if n == 1 else "fix them"
 
 
 def _summary(res) -> dict:
@@ -3667,8 +3763,11 @@ def _flow(a, top, runners):
                 record(top, live, "failed")
             if any(r["failures"] for r in live):
                 if not json_out:
-                    n = sum(r["failed"] for r in live)
-                    print(f"{ui.FAIL} {n} test(s) still fail: fix them, then `dev test` again (failures run first)")
+                    unloaded = _load_failures(live)
+                    n = sum(r["failed"] for r in live) - len(unloaded)
+                    fix = _say_unloaded(unloaded) if unloaded else ""
+                    print(f"{ui.FAIL} {n} test(s) still fail: fix them, then `dev test` again (failures run first)"
+                          if n else f"  {ui.ARROW} {fix}, then `dev test` again (failures run first)")
                 return finish(1)
             if only_failed:
                 return finish(_verdict(live, json_out, "failed"))
@@ -3736,7 +3835,11 @@ def _verdict(results, json_out, kind, advised=False) -> int:
     count = sum(r["count"] for r in results)
     if failed:
         if not json_out:
-            print(f"{ui.FAIL} {failed} of {count} test(s) failed · fix, then `dev test` (it runs these first)")
+            unloaded = _load_failures(results)
+            fix = _say_unloaded(unloaded) if unloaded else ""
+            failed, count = failed - len(unloaded), count - len(unloaded)
+            print(f"{ui.FAIL} {failed} of {count} test(s) failed · fix, then `dev test` (it runs these first)"
+                  if failed else f"  {ui.ARROW} {fix}, then `dev test` (it runs these first)")
         return 1
     if not json_out:
         tail = "" if advised or kind == "all" else " · the full suite runs once before the push: dev ci --run"
@@ -6272,10 +6375,10 @@ def _prove(a, top, runners) -> int:
                        "ordinary dev test prove still reports causal outcomes for other runners")
     groups = {}
     for r, f, units, ids in plan:
-        # pytest stops the whole session at a module it cannot import (one that imports a file the change adds): the
-        # other tests of the run still run
-        g = groups.setdefault(id(r), (dict(r, exec=list(r["exec"]) + ["--continue-on-collection-errors", "-vvv"])
-                                      if r["name"] == "pytest" else r, {"files": [], "ids": []}, []))
+        # a module pytest cannot import (one that imports a file the change adds) stops no other test of the run:
+        # run_tests runs every pytest selection on past it
+        g = groups.setdefault(id(r), (dict(r, exec=list(r["exec"]) + ["-vvv"]) if r["name"] == "pytest" else r,
+                                      {"files": [], "ids": []}, []))
         (g[1]["ids"].extend(ids) if ids else g[1]["files"].append(f))
         g[2].append((f, units, ids))
     runs = max(1, int(a.runs))

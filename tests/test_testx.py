@@ -2793,9 +2793,10 @@ class CalcTests(unittest.TestCase):
             self.assertIn("has no attribute 'mul'", rows["test_calc.TableTests.test_six"]["message"])
 
     # a test module whose top level reads a name the change adds raises AttributeError on import without the change.
-    # unittest's loader catches only ImportError, so the whole run dies before any test reports: no test of that run
-    # ran, so none of them is proof, whatever the error says
-    def test_a_unittest_run_that_dies_loading_a_test_module_proves_none_of_its_tests(self):
+    # unittest's loader fails a name alone only on an ImportError; any other error while a named module imports
+    # ended the whole run before any test reported. devkit's launcher fails that module's own tests alone: they are no
+    # proof, and the other tests of the run get the verdict they get alone
+    def test_a_unittest_module_that_raises_while_it_imports_stops_only_its_own_tests_proof(self):
         with Env() as e:
             r = e.repo(PROVE_BASE)
             write(r, {"calc.py": MUL + "\n\nSIX = mul(2, 3)\n",
@@ -2816,10 +2817,10 @@ class CalcTests(unittest.TestCase):
                           """})
             (r / "tests" / "test_calc.py").write_text(with_tests(TEST_MUL))
             rc, out, err = dev(r, "prove", "--json", "--runs", "1")
-            self.assertEqual(rc, 2, out + err)
+            self.assertEqual(rc, 0, out + err)
             rows = {t["id"]: t for t in json.loads(out)["tests"]}
             self.assertEqual({i: t["verdict"] for i, t in rows.items()}, {
-                "test_calc.CalcTests.test_mul": "cannot be proven: stops at an import without the change",
+                "test_calc.CalcTests.test_mul": "proves the change",
                 "test_six.SixTests.test_six": "cannot be proven: stops at an import without the change"})
             self.assertIn("has no attribute 'SIX'", rows["test_six.SixTests.test_six"]["message"])
 
