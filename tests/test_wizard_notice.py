@@ -5,7 +5,6 @@ passed --yes. The notice says so, gives the reason and the way out; when an agen
 attached, a 10-second countdown lets a person press Enter to answer the questions after all, or Ctrl+C to stop with
 nothing changed (exit code 2). Commands are stubbed, configs go to temporary folders, and the pseudo-terminal runs use
 a temporary HOME."""
-import os
 import sys
 import tempfile
 import time

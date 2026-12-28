@@ -7,8 +7,6 @@ run yet. A temporary HOME and devkit-like checkout (tests/test_pinned_install.py
 Run: python3 -m unittest tests.test_setup_install_fixes"""
 import contextlib
 import io
-import json
-import os
 import subprocess
 import sys
 import tempfile
