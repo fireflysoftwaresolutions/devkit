@@ -5046,13 +5046,15 @@ def merge_gate(c, p, auto=False, with_checks=True) -> list:
     return why
 
 
-def unstarted_checks(c, rollup) -> tuple:
+def unstarted_checks(c, rollup, head) -> tuple:
     """The checks of a PR's statusCheckRollup that did not pass, sorted for dev pr merge --on-local-evidence ->
-    (unstarted, other). unstarted: [(name, cause)] of the GitHub Actions jobs GitHub never started for an account
-    limit (ciwatch.never_started's budget class: the job's record has no step, and its check run's annotation names
-    the limit). other: [why] of every other check that did not pass: one that ran and failed, one GitHub kept from
-    starting for another reason, one still running, a status that is no GitHub Actions job. A check GitHub never
-    started still has a start time in the rollup, so only the job's own record says whether it ran."""
+    (unstarted, other). unstarted: [(name, cause)] of the GitHub Actions jobs of commit `head` (the PR's head) GitHub
+    never started for an account limit (ciwatch.never_started's budget class: the job's record has no step, and its
+    check run's annotation names the limit). other: [why] of every other check that did not pass: one that ran and
+    failed, one GitHub kept from starting for another reason, one still running, a job of another commit, and a
+    check that is no GitHub Actions check run: a commit status (StatusContext), which any app or token allowed to
+    write statuses sets, whatever its link points at. A check GitHub never started still has a start time in the
+    rollup, so only the job's own record says whether it ran."""
     from . import ciwatch
     unstarted, other = [], []
     for ch in [x for x in rollup or [] if isinstance(x, dict)]:
@@ -5063,15 +5065,19 @@ def unstarted_checks(c, rollup) -> tuple:
             continue
         if word != "failing":
             continue
-        m = _LINK_RE.search(ch.get("detailsUrl") or ch.get("targetUrl") or "")
+        m = _LINK_RE.search(ch.get("detailsUrl") or "") if ch.get("__typename") == "CheckRun" else None
         job = m.group(2) if m else None
         if not job:
-            other.append(f"“{name}” failed, and it is no GitHub Actions job whose start can be checked")
+            other.append(f"“{name}” failed, and it is no GitHub Actions check run whose start can be checked")
             continue
         rec, err = gh_json(["api", f"repos/{c.slug}/actions/jobs/{job}"], c)
         if not isinstance(rec, dict):
             other.append(f"“{name}”: its job's record could not be read, so nothing shows it never started "
                          f"({err or 'no record'})")
+            continue
+        if not head or rec.get("head_sha") != head:
+            other.append(f"“{name}” is a job of {str(rec.get('head_sha') or '?')[:7]}, not of the PR's head "
+                         f"{head[:7] or '?'}, so it says nothing of the checks of the head")
             continue
         why = ciwatch.never_started(c.slug, job, GH, job=rec)
         if not why:
@@ -5098,11 +5104,26 @@ def _since_last_run(c, tree) -> str:
             f"since: {', '.join(names[:4])}{more}")
 
 
+_RAN = ("run", "resumed")  # the local CI evidence a run of what CI runs produced (dev ci --run, its --resume)
+
+
+def _not_a_run(ev) -> str:
+    """'' when local CI evidence `ev` is a run of what CI runs (_RAN), or CI host settings changed since one
+    (host-only); else what it is instead, such as an attestation (--ci-passed) or dev ci --mark-passed."""
+    how = ev.get("how")
+    if how == "host-only":
+        base = (ev.get("base") or {}).get("how")
+        return "" if base in _RAN else f"carried over from {_EVIDENCE_LABEL.get(base, base or 'unknown evidence')}"
+    return "" if how in _RAN else _EVIDENCE_LABEL.get(how, how or "unknown evidence")
+
+
 def local_evidence_gate(c, p) -> tuple:
     """Whether PR `p` may merge on local CI evidence (dev pr merge --on-local-evidence): only when every check that
-    did not pass is a job GitHub never started for an account limit (unstarted_checks), and a passed local CI run
-    holds for the tree of the PR's head (the evidence dev push and dev pr ready read).
-    -> (evidence, [(name, cause)] of the checks it stands in for, None), or (None, [], (reason, fix))."""
+    did not pass is a job of the PR's head GitHub never started for an account limit (unstarted_checks), the head
+    contains the base as GitHub reports it (baseRefOid), and a local run of what CI runs passed on the tree of the
+    head (the evidence dev push and dev pr ready read, but never an attestation or dev ci --mark-passed). GitHub
+    merges onto the base as it is now, so only a head that contains it makes the tree the run verified the tree
+    that lands. -> (evidence, [(name, cause)] of the checks it stands in for, None), or (None, [], (reason, fix))."""
     n, oid, branch = p.get("number"), p.get("headRefOid") or "", p.get("headRefName") or "its branch"
     retry = f'dev pr merge {n} --on-local-evidence --why "<reason>"'
     rollup = p.get("statusCheckRollup") or []
@@ -5113,7 +5134,7 @@ def local_evidence_gate(c, p) -> tuple:
                               f"dev pr checks {n} --watch; dev run view <id> says why a run has no job")
         return None, [], (f"no check of #{n} failed: there is nothing to merge past on local evidence",
                           f"dev pr merge {n}")
-    unstarted, other = unstarted_checks(c, rollup)
+    unstarted, other = unstarted_checks(c, rollup, oid)
     if other:
         return None, [], ("not merging #{} on local CI evidence: {}".format(n, "; ".join(other)),
                           f"dev pr checks {n} shows them: fix what failed and push once, or wait for what runs")
@@ -5125,9 +5146,24 @@ def local_evidence_gate(c, p) -> tuple:
     if not sha:
         return None, [], (f"PR #{n}'s head {oid[:7] or '?'} is not in this checkout, so no local CI evidence can be "
                           f"found for it", f"git fetch origin {branch}, then {fix}")
+    base, base_oid = p.get("baseRefName") or c.default, p.get("baseRefOid") or ""
+    fetched, err = _fetch(c, base)
+    if not (base_oid and _ref_sha(c.top, base_oid)):
+        return None, [], (f"the base of PR #{n}, {base} at {base_oid[:7] or '?'}, is not in this checkout"
+                          + ("" if fetched else f" (git fetch origin {base} failed: {err})")
+                          + f", so nothing shows that the head contains it", f"git fetch origin {base}, then {retry}")
+    if not _is_ancestor(c.top, base_oid, oid):
+        return None, [], (f"PR #{n}'s head {oid[:7]} does not contain {base} at {base_oid[:7]}: GitHub merges onto "
+                          f"{base} as it is now, so the merge would land a tree no local run verified",
+                          f"git switch {branch} (or its worktree), dev rebase, dev ci --run, "
+                          f"dev push --force-with-lease, then {retry}")
     ev = evidence(c, rev=oid)
     if not ev:
         return None, [], (f"no local CI evidence for {oid[:7]}, the head of PR #{n}{_since_last_run(c, tree)}", fix)
+    instead = _not_a_run(ev)
+    if instead:
+        return None, [], (f"the local CI evidence for {oid[:7]} is {instead}, not a local run of what CI runs, so "
+                          f"nothing shows the checks GitHub never started would pass", fix)
     return ev, unstarted, None
 
 
@@ -5166,13 +5202,18 @@ def _pr_merge(c, a) -> int:
         return refuse("detached HEAD: give a PR number")
     local = getattr(a, "on_local_evidence", False)
     reason = (getattr(a, "why", None) or "").strip()
+    if getattr(a, "why", None) is not None and not local:
+        return refuse("--why is the reason for --on-local-evidence, which the audit trail records: without it, "
+                      "nothing would read or record it",
+                      f'dev pr merge {sel} (leave out --why), or for checks GitHub never started for an account '
+                      f'limit: dev pr merge {sel} --on-local-evidence --why "<reason>"')
     if local and not reason:
         return refuse("--on-local-evidence needs --why: the audit trail records why the PR merges without its CI",
                       f'dev pr merge {sel} --on-local-evidence --why "<why GitHub cannot run the checks>"')
     if local and a.auto:
         return refuse("--on-local-evidence merges now, on this Mac's evidence, and --auto waits for GitHub's checks",
                       f'leave out --auto: dev pr merge {sel} --on-local-evidence --why "<reason>"')
-    p, err = gh_json(["pr", "view", sel, "-R", c.slug, "--json", PR_FIELDS + ",body,headRefOid"], c)
+    p, err = gh_json(["pr", "view", sel, "-R", c.slug, "--json", PR_FIELDS + ",body,headRefOid,baseRefOid"], c)
     if p is None:
         return fail(f"no PR for {sel}: {err}")
     n = p["number"]
@@ -5180,7 +5221,7 @@ def _pr_merge(c, a) -> int:
     if why:
         hint = None
         if not local and _checks_word(p.get("statusCheckRollup")) == "failing":
-            unstarted, other = unstarted_checks(c, p.get("statusCheckRollup"))
+            unstarted, other = unstarted_checks(c, p.get("statusCheckRollup"), p.get("headRefOid") or "")
             if unstarted and not other:  # an account limit kept every failing check from starting
                 hint = (f"GitHub never started its {len(unstarted)} failing check(s) for an account limit "
                         f"({unstarted[0][1]}); once the local suite passed on its head (dev ci --run), "

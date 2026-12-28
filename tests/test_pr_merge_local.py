@@ -42,21 +42,23 @@ class MergeOnLocalEvidenceTests(unittest.TestCase):
         c = s.ctx()
         return gitx.record_evidence(c, "run", gitx._head(c.top)[1], note="python3 -m unittest: 42 passed")
 
-    def pr(self, s, checks, ran=(), notes=None, head=None):
-        """PR #7 of feat/invoice at `head` (default HEAD) with `checks`. The job of each check has no steps (it never
-        started) unless its id is in `ran`; its annotation is the billing lock unless `notes` gives another."""
+    def pr(self, s, checks, ran=(), notes=None, head=None, base=None):
+        """PR #7 of feat/invoice at `head` (default HEAD) into main at `base` (default: main on origin, as GitHub
+        reports it) with `checks`. The job of each check is one of `head`, with no steps (it never started) unless
+        its id is in `ran`; its annotation is the billing lock unless `notes` gives another."""
         head = head or s.head()
         s.gh.on(["repo", "view"], {"squashMergeAllowed": True, "viewerDefaultMergeMethod": "SQUASH",
                                    "deleteBranchOnMerge": True})
         s.gh.on(["pr", "merge"], "")
-        s.gh.on(["pr", "view"], _pr(headRefOid=head, statusCheckRollup=checks, mergeStateStatus="UNSTABLE",
+        s.gh.on(["pr", "view"], _pr(headRefOid=head, baseRefOid=base or s.head("main", repo=s.origin),
+                                    statusCheckRollup=checks, mergeStateStatus="UNSTABLE",
                                     mergeCommit={"oid": "abc1234" + "0" * 33}))
         for ch in checks:
-            job = ch["detailsUrl"].rsplit("/", 1)[1]
+            job = (ch.get("detailsUrl") or ch.get("targetUrl")).rsplit("/", 1)[1]
             steps = [{"name": "Set up job", "conclusion": "success"}, {"name": "tests", "conclusion": "failure"}] \
                 if int(job) in ran else []
             s.gh.on(["api", f"repos/acme/widget/actions/jobs/{job}"],
-                    {"id": int(job), "status": "completed", "conclusion": "failure", "steps": steps})
+                    {"id": int(job), "head_sha": head, "status": "completed", "conclusion": "failure", "steps": steps})
             s.gh.on(["api", f"repos/acme/widget/check-runs/{job}/annotations"],
                     [{"annotation_level": "failure", "message": (notes or {}).get(int(job), BILLING)}])
         return head
@@ -177,6 +179,88 @@ class MergeOnLocalEvidenceTests(unittest.TestCase):
             rc, out, err = dev("pr", "merge", "7", "--on-local-evidence", "--why", WHY, "--auto")
             self.assertEqual(rc, 2, out + err)
             self.assertIn("--auto waits for GitHub's checks", err)
+            self.assertEqual(s.gh.called("pr", "merge"), [])
+
+    def test_a_head_that_does_not_contain_its_base_is_never_merged_on_local_evidence(self):
+        # GitHub merges onto main as it is now, and a PR behind an unprotected main shows UNSTABLE, not BEHIND: the
+        # local run verified the head's tree, not the tree the merge would land
+        with Sandbox() as s:
+            self.branch(s)
+            self.passed_here(s)
+            s.advance_main()  # main moved on since the branch was cut, and this checkout has not fetched it yet
+            base = s.head("main", repo=s.origin)
+            self.pr(s, [check("tests (Python 3.9)", 11)])
+            rc, out, err = self.merge()
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn(f"PR #7's head {s.head()[:7]} does not contain main at {base[:7]}", err)
+            self.assertIn("git switch feat/invoice (or its worktree), dev rebase, dev ci --run, "
+                          "dev push --force-with-lease, then dev pr merge 7 --on-local-evidence", err)
+            self.pr(s, [check("tests (Python 3.9)", 11)], base="e" * 40)  # a base this checkout cannot fetch
+            rc, out, err = self.merge()
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn("the base of PR #7, main at eeeeeee, is not in this checkout", err)
+            self.assertEqual(s.gh.called("pr", "merge"), [])
+            rc, out, err = dev("rebase")  # the head contains the base now: the merge goes ahead
+            self.assertEqual(rc, 0, out + err)
+            self.passed_here(s)
+            self.pr(s, [check("tests (Python 3.9)", 11)])
+            rc, out, err = self.merge()
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("merged #7 (squash) into main", out)
+
+    def test_only_a_check_run_of_the_heads_own_job_stands_for_a_check_github_never_started(self):
+        status = {"__typename": "StatusContext", "context": "external/deploy", "state": "FAILURE",
+                  "targetUrl": "https://github.com/acme/widget/actions/runs/51689289852/job/12"}
+        for case in ("a commit status linking a job", "a job of another commit"):
+            with self.subTest(case=case), Sandbox() as s:
+                self.branch(s)
+                self.passed_here(s)
+                if case == "a commit status linking a job":
+                    self.pr(s, [check("tests (Python 3.9)", 11), status])  # job 12 never started either
+                    said = "“external/deploy” failed, and it is no GitHub Actions check run whose start can be checked"
+                else:
+                    self.pr(s, [check("tests (Python 3.9)", 11)])
+                    old = s.head("main")  # the job GitHub never started for an earlier commit
+                    s.gh.on(["api", "repos/acme/widget/actions/jobs/11"],
+                            {"id": 11, "head_sha": old, "status": "completed", "conclusion": "failure", "steps": []})
+                    said = f"“tests (Python 3.9)” is a job of {old[:7]}, not of the PR's head {s.head()[:7]}"
+                rc, out, err = self.merge()
+                self.assertEqual(rc, 2, out + err)
+                self.assertIn(said, err)
+                self.assertEqual(s.gh.called("pr", "merge"), [])
+                self.assertEqual(audit.query(action="dev.pr.merge.local-evidence"), [])
+
+    def test_only_evidence_a_local_run_produced_stands_in_for_the_checks(self):
+        cases = (("attested", None, "an attested local run (--ci-passed)"),
+                 ("marked", None, "`dev ci --mark-passed`"),
+                 ("host-only", "marked", "carried over from `dev ci --mark-passed`"),
+                 ("host-only", "run", None), ("resumed", None, None))
+        for how, base, said in cases:
+            with self.subTest(how=how, base=base), Sandbox() as s:
+                self.branch(s)
+                c = s.ctx()
+                extra = {"base": {"sha": s.head("main"), "tree": gitx._head(c.top, "main")[1], "how": base},
+                         "changes": [".github/workflows/ci.yml: timeout-minutes"]} if base else {}
+                gitx.record_evidence(c, how, gitx._head(c.top)[1], **extra)
+                self.pr(s, [check("tests (Python 3.9)", 11)])
+                rc, out, err = self.merge()
+                if said is None:
+                    self.assertEqual(rc, 0, out + err)
+                    self.assertIn("merged #7 (squash) into main", out)
+                    continue
+                self.assertEqual(rc, 2, out + err)
+                self.assertIn(f"the local CI evidence for {s.head()[:7]} is {said}, not a local run", err)
+                self.assertIn("dev ci --run, then dev pr merge 7 --on-local-evidence", err)
+                self.assertEqual(s.gh.called("pr", "merge"), [])
+
+    def test_a_reason_without_the_option_is_refused_not_ignored(self):
+        with Sandbox() as s:
+            self.branch(s)
+            self.pr(s, [check("tests (Python 3.9)", 11, conclusion="SUCCESS")])  # it would merge
+            rc, out, err = dev("pr", "merge", "7", "--why", WHY)
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn("--why is the reason for --on-local-evidence", err)
+            self.assertIn('dev pr merge 7 --on-local-evidence --why "<reason>"', err)
             self.assertEqual(s.gh.called("pr", "merge"), [])
 
     def test_without_the_option_failing_checks_still_refuse_the_merge(self):
