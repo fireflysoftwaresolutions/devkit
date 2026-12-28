@@ -640,7 +640,8 @@ in the preceding list, and the next sync renews or releases its lock.
 
 ### The handoff repository does not push
 
-`dev` shows "the handoff repository could not be pushed since …" under Needs attention, and `dev audit --action
+`dev` and `dev status` show "the handoff repository could not be pushed since …" under Needs attention or Needs
+you, a `dev sync` you run ends with a warning line and exits with `1`, and `dev audit --action
 handoff.push` lists the failed attempts. devkit already rebased on the remote and tried once more, so the cause is
 one of these:
 
@@ -656,7 +657,7 @@ this Mac's aside with the command that brings it back (see
 `git status` shows a conflict that a rebase or merge run by hand left, finish it or end it, then run `dev sync`. If `.gitattributes` lacks the
 devkit merge rules, run `dev install --only handoff`. The warning disappears with the next push that succeeds.
 
-When the message is `the handoff repository's changes could not be committed: <git's error>`, git could not write
+When the message is `the handoff repository's changes could not be committed since …`, git could not write
 its index (a full disk, or another git's `.git/index.lock`). The changes stay on this Mac, and `dev audit --action
 handoff.commit` lists each attempt. devkit removes an index lock that a stopped git left once nothing uses it (see
 [Teams and machines › The handoff repository stopped syncing](teams.md#the-handoff-repository-stopped-syncing)); free

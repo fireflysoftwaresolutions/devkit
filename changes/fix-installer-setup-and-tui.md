@@ -10,7 +10,8 @@
   installing.
 - `dev pr merge --on-local-evidence --why "<reason>"` merges a PR whose checks GitHub never started for an account
   limit (a billing lock or a spending limit), on a passed local run of what CI runs (`dev ci --run`) on its head
-  tree, and records why in the audit trail. It merges only when the head contains its base as GitHub has it, and an
+  tree, and records why in the audit trail. It merges only when the head contains the base branch's tip it fetches
+  from origin (and refuses when that fetch fails), and an
   attestation (`--ci-passed`), `dev ci --mark-passed`, a commit status, or a job of another commit never counts.
   `--keep-branch` now says when GitHub deletes the remote branch anyway.
 - `dev visual finding move VF-… --to VC-… --why "…"` puts a finding on a capture of its screen as it is now, for a
@@ -106,6 +107,8 @@
   shown under Needs attention, instead of a sync that reported success and pushed nothing.
 - A `dev sync` you run whose commit or push of the handoff repository fails ends with a warning line and exits with
   `1`, and the "synced" time stays at the last sync that worked, instead of a check mark and a success time.
+  `dev adopt` and `dev gc --apply` still exit with `0` after their own work when that sync's push fails, and
+  `dev status` lists a failed handoff commit or push under Needs you.
 - No command removes a worktree any more while `dev free` asks about it or deletes inside it: `dev gc --apply`, the
   nightly cleanup, the hourly sync's cleanup, `dev wt rm`, `dev branch prune`, `dev pr merge`, and `dev release` take
   the lock `dev free` holds. One that cannot take it within 5 seconds keeps the worktree and says how to remove it
@@ -142,6 +145,9 @@
   whatever language its few words are in.
 - A Spanish message rich in words Portuguese shares (que, de, por, no, dos) no longer asks for a reply in Portuguese;
   a message that reads as two close languages keeps the language of your earlier messages.
+- A Portuguese message rich in words Spanish shares (porque, desde, sobre, entre, todos, vez, tu) no longer asks for
+  a reply in Spanish, as a first message or after Portuguese ones; a Catalan message with tu, entre or sobre now
+  asks for a reply in Catalan instead of none.
 - The other open reports were fixed in 26.12.1: `dev test` (#127, #132, #133, #136, #138, #139, #145, #149,
   #151, #152, #153, #154, #155, #159, #160), `dev visual` (#134, #135, #140, #146, #156, #157), and the crew
   (#161, #162).
