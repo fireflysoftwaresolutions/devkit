@@ -25,6 +25,7 @@ import _sandbox  # noqa: E402  (the environment of a devkit child: the suite's s
 
 DEV = TREE / "bin" / "dev"
 WARNING = "not all handoff changes reached the remote (the warning above says why); the next dev sync tries again"
+NOT_COMMITTED = "the handoff changes were not committed (the warning above says why); the next dev sync tries again"
 REFUSE = "#!/bin/sh\necho 'refused by the test' >&2\nexit 1\n"
 HOLD = ("import sys\n"  # a git at work: it keeps the index lock open until its stdin closes
         "f = open(sys.argv[1])\n"
@@ -73,7 +74,6 @@ class ByHandSyncCase(unittest.TestCase):
         return p.stdout.strip()
 
     def sync(self):
-        time.sleep(0.01)  # a new time for last-sync.json, should the sync write it
         p = subprocess.run([sys.executable, str(DEV), "sync"], env=self.env, cwd=str(self.home),
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=240)
         return p.returncode, " ".join((p.stdout + p.stderr).split())
@@ -114,9 +114,9 @@ class ByHandSyncCase(unittest.TestCase):
         f.write_text(f"# {name}\n")
         return f
 
-    def assert_failed_run(self, rc, out):
+    def assert_failed_run(self, rc, out, said=WARNING):
         self.assertEqual(rc, 1, out)
-        self.assertIn(WARNING, out)
+        self.assertIn(said, out)
         self.assertNotIn("✓ synced", out)
         self.assertEqual((self.state / "last-sync.json").read_bytes(), self.last)  # "synced X ago" stays true
 
@@ -135,7 +135,7 @@ class ByHandSyncFailureTests(ByHandSyncCase):
         self.hold_index_lock()
         self.plan("y.md")
         rc, out = self.sync()
-        self.assert_failed_run(rc, out)
+        self.assert_failed_run(rc, out, NOT_COMMITTED)
         self.assertIn("File exists. They stay on this Mac", out)  # git's own period, and no second one
         self.assertIn("?? plans/y.md", self.untracked())
 
@@ -149,7 +149,7 @@ class ByHandSyncFailureTests(ByHandSyncCase):
         self.hold_index_lock()
         self.plan("y.md")
         rc, out = self.sync()
-        self.assert_failed_run(rc, out)
+        self.assert_failed_run(rc, out, NOT_COMMITTED)
         self.assertIn("plans/x.md", self.git(self.remote, "ls-tree", "-r", "--name-only", "main"))
         failed = self.state / "handoff-push-failed.json"
         self.assertTrue(failed.exists(), "the push removed the record of the commit that failed")

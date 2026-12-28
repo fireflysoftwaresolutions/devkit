@@ -379,7 +379,7 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: s
             return True
     # git refused to stage or commit (it cannot write its index: a full disk, another git's index.lock): the changes
     # stay on this Mac as they are, and the sync says so and records it instead of finding nothing to commit
-    problem = "the handoff repository's changes could not be committed: " + \
+    problem = f"{registry.COMMIT_FAILED}: " + \
         (((err or out).strip().splitlines() or ["git failed"])[0][:200].rstrip("."))  # the sentence below adds one
     work.sync_problem(problem, "handoff.commit")
     if not quiet:
@@ -1235,14 +1235,29 @@ def _names_whole(text: str, name: str, sub: bool = False) -> bool:
 
 
 def _issue_needs(reg: dict, p: dict) -> list:
+    """`dev status` Needs you for project `p`: the map's issues that name it, then the handoff repository's failed
+    commit or push (_handoff_needs), which holds back every project's notes."""
     out = []
     for kind, msg in reg.get("issues") or []:
         if kind == "layout" or "worktree outside the managed locations" in msg:
             continue  # the layout item covers them, with dev adopt
+        if kind == "handoff" and msg.startswith(_HANDOFF_FAILED):
+            continue  # _handoff_needs reads the record again
         if _names_whole(msg, p["id"]) or (p.get("path") and _names_whole(msg, tilde(p["path"]), sub=True)):
             head, cmd, _ = _attention([(kind, msg)])[0]
             out.append({"kind": kind, "text": head.replace(f"{p['id']}: ", "", 1) + ".", "command": cmd})
-    return out
+    return out + _handoff_needs()
+
+
+_HANDOFF_FAILED = (registry.COMMIT_FAILED, registry.PUSH_FAILED)  # how registry.handoff_failure_issues starts them
+
+
+def _handoff_needs() -> list:
+    """`dev status` Needs you: the handoff repository's commit or push that failed and has not worked since, read
+    from its record when the status is shown (registry.handoff_failure_issues), so the status right after the sync
+    that failed shows it. The map a sync writes is built before its push, and cannot."""
+    return [{"kind": "handoff", "text": head[:1].upper() + head[1:].rstrip(".") + ".", "command": cmd}
+            for head, cmd, _ in _attention(registry.handoff_failure_issues())]
 
 
 def _status_for(sl: dict, caller) -> dict:
@@ -1581,6 +1596,7 @@ def home_view(reg: dict, runs=None, name: str = None, roster=None, offline: bool
                     needs.append(n)
         if not p.get("canonical_ok", True):
             needs.append(_layout_need(p, alias, False))
+    needs += _handoff_needs()
     working = sum(1 for s in reg.get("sessions") or [] if s.get("active"))
     return {"greeting": ui.greeting(name if name is not None else core.gh_user().get("name", "")),
             "local": len(here), "portfolio_only": len(away), "sessions_working": working, "needs_you": needs,
@@ -1854,8 +1870,9 @@ def cmd_adopt(a):
         import subprocess  # devkit moved itself: its paths are embedded in hooks, links and launchd — re-apply them
         print(f"  {ui.ARROW} devkit moved itself; re-applying its configuration from {tilde(dest)}")
         return subprocess.call([sys.executable, "-I", "-S", str(dest / "bin" / "dev"), "install"])  # as its shebang
-    return cmd_sync(argparse.Namespace(session=None, finish=False, offline=True, scheduled=False, no_push=False,
-                                       quiet=True))
+    for undone in sorted(_sync_after(quiet=True) & set(_UNSYNCED)):  # the move is done: the sync only reports
+        print(f"  {ui.WARN} {_UNSYNCED[undone]}: `dev sync` says why and tries again")
+    return 0
 
 
 def cmd_open(a):
@@ -2049,11 +2066,46 @@ def _sync_map(a) -> dict:
 
 
 def cmd_sync(a):
+    """`dev sync`: _sync, and its exit code. A sync a person runs exits 1 when it left work undone (another sync held
+    the lock, the handoff repository's commit or push failed, folders in it are not backed up); a hook's, a queued and
+    the scheduled sync exit 0 (decision D30)."""
+    return 1 if _sync(a) and _by_hand(a) else 0
+
+
+# What a sync's handoff commit_push left undone, as its last line and dev adopt say it
+_UNSYNCED = {"uncommitted": "the handoff changes were not committed",
+             "unpushed": "not all handoff changes reached the remote"}
+
+
+def _unsynced(result: str) -> str:
+    """What the handoff commit_push that ends a sync left undone, from its `result`: "uncommitted" when git refused the
+    commit (its failure record says so, registry.COMMIT_FAILED), "unpushed" when the pull or the push failed, "" when
+    nothing failed."""
+    if result != "failed":
+        return ""
+    from . import work
+    error = str((core.read_json(work.push_failed_file(), {}) or {}).get("error") or "")
+    return "uncommitted" if error.startswith(registry.COMMIT_FAILED) else "unpushed"
+
+
+def _sync_after(quiet: bool) -> set:
+    """The offline sync a command runs after its own work (dev adopt, dev gc --apply), for its effect: the map, the
+    notes and the handoff repository learn what the command changed. -> what the sync left undone (_sync), the
+    command's to say; never the command's exit code, which is its own work's."""
+    return _sync(argparse.Namespace(session=None, finish=False, offline=True, scheduled=False, no_push=False,
+                                    quiet=quiet, renew=None))
+
+
+def _sync(a) -> set:
+    """The sync: the projects map and its outputs, the notes, presence and the dashboard, then the handoff commit and
+    push (_sync_handoff). -> what it left undone: {"busy"} when another sync held the lock, so this one did nothing;
+    "uncommitted" or "unpushed" when the handoff commit or push failed (_unsynced); "left" when folders inside the
+    handoff repository are not backed up; empty when it did all of its work."""
     from . import hooks
     STATE.mkdir(parents=True, exist_ok=True)
     if getattr(a, "flush_at", 0):  # the detached flusher a deferred push started: push what waited, on time
         flush_handoff(a.flush_at, quiet=a.quiet)
-        return 0
+        return set()
     reasons = []
     if getattr(a, "delay", 0):  # a queued near-real-time run: let a burst of events settle, then take them all
         time.sleep(min(int(a.delay), 120))
@@ -2072,7 +2124,7 @@ def cmd_sync(a):
         if not ok:
             if not a.quiet:
                 ui.warn(f"not synced: {_sync_holder()}, so this one did nothing. When it ends, run `dev sync` again")
-            return 1 if _by_hand(a) else 0  # a hook's or a queued one leaves its work to the sync that runs
+            return {"busy"}  # a hook's or a queued one leaves its work to the sync that runs
         from . import work
         work.recover_rebase("dev sync")  # first: the map's reads below would recover it as "a read"
         reg = _sync_map(a)
@@ -2163,7 +2215,7 @@ def cmd_sync(a):
         except Exception as e:  # never let the view break the sync
             if not a.quiet:
                 ui.warn(f"dashboard: {e}")
-        unsynced = _sync_handoff(a) == "failed"
+        unsynced = _unsynced(_sync_handoff(a))
         if not unsynced:  # a failed commit or push keeps the last sync that worked: the home screen's "synced X ago"
             with contextlib.suppress(OSError):  # a read-only state folder or a full disk: the sync itself is done
                 (STATE / "last-sync.json").write_text(json.dumps({"ts": time.time(), "changed": changed,
@@ -2185,9 +2237,9 @@ def cmd_sync(a):
                   f"{len(changed)} file(s) changed" + (f" · gc: {len(results)} action(s)" if results else "")
                   + f" · {tilde(HANDOFF / 'PROJECTS.md')}"
                   + (f" · {len(left)} folder(s) not backed up" if left else "")
-                  + (" · not all handoff changes reached the remote (the warning above says why); the next dev sync "
-                     "tries again" if unsynced else ""))
-    return 1 if (left or unsynced) and _by_hand(a) else 0  # a hook's, a queued and the scheduled sync exit 0
+                  + (f" · {_UNSYNCED[unsynced]} (the warning above says why); the next dev sync tries again"
+                     if unsynced else ""))
+    return {x for x in (unsynced, "left" if left else "") if x}
 
 
 def _with_fresh_prs(reg: dict) -> dict:
@@ -2278,8 +2330,8 @@ def _gc_unattended(a):
     print(ui.section("Applying"))
     for ok, msg in gc.apply(pl, only_auto=getattr(a, "auto_only", False), remote=True):
         print(f"  {ui.OK if ok else ui.WARN} {msg}")
-    return cmd_sync(argparse.Namespace(session=None, finish=False, offline=True, scheduled=False, no_push=False,
-                                       quiet=False, renew=None))
+    _sync_after(quiet=False)  # it says itself what it left undone; the cleanup is done
+    return 0
 
 
 def cmd_du(a):

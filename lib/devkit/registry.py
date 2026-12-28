@@ -1019,14 +1019,32 @@ def _sized(p: dict, sz: dict) -> None:
         w["size_kb"] = sz.get(w["path"])
 
 
-def _handoff_issues() -> list:
-    """The handoff repository's issues: a push that keeps failing, and the notes a sync conflict set aside."""
-    out = []
+# How the failure record of a commit git refused in the handoff repository starts (cli._commit_handoff writes it): it
+# tells a commit that failed from a pull or a push that failed
+COMMIT_FAILED = "the handoff repository's changes could not be committed"
+PUSH_FAILED = "the handoff repository could not be pushed"  # how its issue says a failed pull or push
+
+
+def handoff_failure_issues() -> list:
+    """The handoff repository's commit, pull or push that failed and has not worked since, read from its record
+    (handoff-push-failed.json) at each call, so a view that calls it when it is shown sees the sync that just ended.
+    A commit git refused is said to be not committed, the rest not pushed; git's message on one line, with the home
+    folder as ~. -> one ("handoff", text) issue, or [] when nothing is recorded."""
     pf = read_json(STATE / "handoff-push-failed.json", None)
-    if pf:
-        out.append(("handoff", f"the handoff repository could not be pushed since {fmt_ts(pf.get('ts'))}: "
-                               f"{(pf.get('error') or '')[:120]} → `dev sync`"))
-    return out + handoff_conflict_issues()
+    if not pf or not isinstance(pf, dict):
+        return []
+    error = " ".join(str(pf.get("error") or "").split()).replace(str(core.HOME) + "/", "~/")
+    since = fmt_ts(pf.get("ts"))
+    if error.startswith(COMMIT_FAILED):
+        return [("handoff", f"{COMMIT_FAILED} since {since}: {error[len(COMMIT_FAILED):].lstrip(': ')[:120]} "
+                            f"→ `dev sync`")]
+    return [("handoff", f"{PUSH_FAILED} since {since}: {error[:120]} → `dev sync`")]
+
+
+def _handoff_issues() -> list:
+    """The handoff repository's issues: a commit or push that keeps failing (handoff_failure_issues), and the notes a
+    sync conflict set aside."""
+    return handoff_failure_issues() + handoff_conflict_issues()
 
 
 def project_issues(p: dict) -> list:
