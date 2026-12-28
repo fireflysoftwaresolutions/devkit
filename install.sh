@@ -572,7 +572,9 @@ ensure_homebrew() {
 # The admin sign-in the installer cached for Homebrew's installer (SUDO_OURS), cleared: right after that installer,
 # whatever its result, and again when the installer ends (a failed step, Ctrl+C, the end), best effort.
 forget_sudo() {
-  if [ "$SUDO_OURS" = 1 ]; then with_tty "$SUDO" -k 2>/dev/null || true; fi
+  # sudo clears the sign-in of the terminal the process belongs to, not of its input: no terminal redirect, which
+  # would fail (and skip the clear) once the terminal cannot be opened
+  if [ "$SUDO_OURS" = 1 ]; then "$SUDO" -k </dev/null 2>/dev/null || true; fi
 }
 
 # HOMEBREW_NO_ANALYTICS reaches only the commands of this installer and devkit's agents and shell: Homebrew's own
@@ -1026,13 +1028,16 @@ main() {
   # Test hooks only; not supported settings. DEVKIT_TEST_BREW_PATHS: "<Apple silicon brew>:<Intel brew>" in a
   # temporary folder, so that the tests never reach this Mac's Homebrew; find_brew skips an entry that is not an
   # absolute path. DEVKIT_TEST_GH_LIMIT: the GitHub sign-in's time limit in seconds (gh_login), instead of 10 minutes.
-  # DEVKIT_TEST_SUDO: a stand-in for /usr/bin/sudo, the only sudo the installer calls (never one first on PATH).
+  # DEVKIT_TEST_SUDO: a stand-in for /usr/bin/sudo, the only sudo the installer calls (never one first on PATH); a
+  # value that is not an absolute path is ignored.
   # (Parameter expansion, not a here-string: bash 3.2 writes a here-string to a temporary file, which a full disk
   # refuses.)
   if [ -n "${DEVKIT_TEST_BREW_PATHS:-}" ]; then
     BREW_ARM="${DEVKIT_TEST_BREW_PATHS%%:*}" BREW_INTEL="${DEVKIT_TEST_BREW_PATHS#*:}"
   fi
-  SUDO="${DEVKIT_TEST_SUDO:-/usr/bin/sudo}" SUDO_OURS=0
+  # only an absolute path stands in for sudo: a bare name would bring back the PATH lookup this avoids
+  SUDO=/usr/bin/sudo SUDO_OURS=0
+  case "${DEVKIT_TEST_SUDO:-}" in /*) SUDO="$DEVKIT_TEST_SUDO" ;; esac
   SETUP_ARGS=() NO_SETUP=0 YES=0 STEP="start" STEP_N="" TW=79 BREW_PREFIX="" PY="" SETUP_RC=0 GITHUB=0 BUSY=0 MACHINE=""
   LOG=/dev/null LOG_MARK=0 DOWNLOAD="" DOWNLOADED=0 FIRST=1 ARGS="" READER="" MOVED_FROM=""
   # each argument quoted for the shell, so that "run it again" gives back an argument with spaces whole

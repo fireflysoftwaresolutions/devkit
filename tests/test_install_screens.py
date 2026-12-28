@@ -293,5 +293,57 @@ class AdminSignInTests(_Case):
         self.assertEqual(calls[:4], ["sudo -n -v", "sudo -v", "homebrew installer", "sudo -k"], calls)
 
 
+# A sudo that keeps its sign-in as a file, as the real one keeps a timestamp: -n -v succeeds only when it exists,
+# -v asks for the password on the terminal and creates it, -k removes it.
+STATEFUL_SUDO = r"""#!/bin/sh
+echo "sudo $*" >> "$STUB_LOG"
+case "$*" in
+  "-n -v") [ -f "$SUDO_STATE" ] ;;
+  "-v")
+    [ -f "$SUDO_STATE" ] && exit 0
+    printf 'Password:' >/dev/tty
+    IFS= read -r pw || exit 1
+    touch "$SUDO_STATE" ;;
+  "-k") rm -f "$SUDO_STATE" ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+class AdminSignInOnExitTests(_Case):
+    """The sign-in the installer cached is cleared when the installer ends before Homebrew's installer returns (Ctrl+C
+    while it runs) or after the password but before it runs (its download fails): the exit handler clears it, so no
+    later command in that terminal runs as root on it."""
+
+    def setUp(self):
+        super().setUp()
+        self.ticket = self.m.root / "sudo-ticket"
+        (self.m.stubs / "sudo-stateful").write_text(STATEFUL_SUDO)
+        (self.m.stubs / "sudo-stateful").chmod(0o755)
+
+    def env(self, curl: str) -> dict:
+        env = self.no_homebrew()
+        (self.m.stubs / "curl").write_text(curl)
+        env.update(DEVKIT_TEST_SUDO=str(self.m.stubs / "sudo-stateful"), SUDO_STATE=str(self.ticket))
+        return env
+
+    def test_ctrl_c_while_homebrews_installer_runs_clears_the_sign_in(self):
+        hang = ('#!/bin/sh\necho "curl $*" >> "$STUB_LOG"\n'
+                "echo 'echo \"homebrew installer\" >> \"$STUB_LOG\"; echo BREWRUNNING; sleep 30'\n")
+        rc, raw = self.terminal("--yes", "--no-setup", keys=[("Password:", b"pw\n"), ("BREWRUNNING", b"\x03")],
+                                **self.env(hang))
+        self.assertNotEqual(rc, 0, self.screen(raw))
+        self.assertIn("homebrew installer", self.m.calls())
+        self.assertFalse(self.ticket.exists(), self.m.calls())
+        self.assertIn("sudo -k", self.m.calls())
+
+    def test_a_failed_download_of_homebrews_installer_clears_the_sign_in(self):
+        fails = '#!/bin/sh\necho "curl $*" >> "$STUB_LOG"\necho "curl: (6) Could not resolve host" >&2\nexit 6\n'
+        rc, raw = self.terminal("--yes", "--no-setup", keys=[("Password:", b"pw\n")], **self.env(fails))
+        self.assertEqual(rc, 1, self.screen(raw))
+        self.assertIn("sudo -v", self.m.calls())
+        self.assertFalse(self.ticket.exists(), self.m.calls())
+
+
 if __name__ == "__main__":
     unittest.main()
