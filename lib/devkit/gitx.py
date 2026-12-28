@@ -5341,8 +5341,9 @@ def _merged_pr(c, p: dict):
 
 def _after_merge(c, head: str, p: dict = None) -> tuple:
     """Local clean-up after a merge, when the merge test finds the branch merged (it says how): the branch's clean
-    worktree goes with the local branch (gc.remove_worktree checks it again), or this checkout leaves the branch for
-    an updated default branch and deletes it. A branch with work the default branch lacks stays, with the reason.
+    worktree goes with the local branch (gc.remove_worktree checks it again, under the free lock dev free holds: it
+    stays while that lock is busy), or this checkout leaves the branch for an updated default branch and deletes it.
+    A branch with work the default branch lacks stays, with the reason.
     -> (a note for the merge's success line, a warning of its own or ''): a worktree gc.remove_worktree kept holds
     work, so it is a warning, never part of the success line."""
     note = _after_merge_note(c, head, p)
@@ -5366,7 +5367,8 @@ def _after_merge_note(c, head: str, p: dict = None):
         if core.real(wts[head]) == core.real(c.main):
             return f"the main checkout has {head}: switch it to {c.default}, then dev branch prune --apply"
         from . import gc
-        removed, msg = gc.remove_worktree(c.main, wts[head], head, merged={"base": base, "sha": m["sha"], "prs": prs})
+        removed, msg = gc.remove_worktree_locked(c.main, wts[head], head,
+                                                 merged={"base": base, "sha": m["sha"], "prs": prs})
         return msg if removed else (False, msg)
     if c.branch == head:
         if core.real(c.top) != core.real(c.main):

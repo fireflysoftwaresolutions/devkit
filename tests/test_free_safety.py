@@ -60,12 +60,14 @@ class CleanupLockTests(GcCase):
 
 
 class FreeLockMessageTests(Sandbox):
-    # The refusal names both commands that take the lock, so the person knows what to wait for.
+    # The refusal names every command that takes the lock, so the person knows what to wait for.
     def test_dev_free_says_a_cleanup_may_hold_the_lock(self):
         with mock.patch.object(disk, "LOCK_WAIT", 0, create=True), core.Lock("free"):
             rc, _, err = run(disk.cmd_free, argparse.Namespace(items=["1"], safe=False, yes=True))
         self.assertEqual(rc, 1)
-        self.assertIn("another dev free or dev gc --apply is running", err)
+        self.assertIn("dev free or another cleanup is running", err)
+        for command in ("dev gc --apply", "the nightly gc job", "dev wt rm", "dev pr merge", "dev release"):
+            self.assertIn(command, err)
 
 
 # --------------------------------------------------------------------------- a full disk

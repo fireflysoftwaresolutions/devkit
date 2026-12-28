@@ -48,6 +48,7 @@ Python 3.9 compatible, stdlib only.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -1538,38 +1539,48 @@ def _record(plan: dict, r: dict, what: str, outcome: str = "ok", error: str = ""
                  project=plan["project"], branch=r["name"], commit=r["sha"])
 
 
-def prune(plan: dict, only=None) -> list:
+def prune(plan: dict, only=None, locked: bool = False) -> list:
     """Delete the rows of `plan` whose action is delete (and `only(row)` holds): each remote branch with a lease on
     the commit the plan saw (a branch someone pushed to since stays), then each local branch with its worktree
     (gc.remove_worktree, which checks again that it is clean and idle). Each deletion is audited (branch.pruned).
+    Worktrees go under the free lock dev free holds (gc.free_lock), taken at the first one: without it (busy, or a
+    lock file devkit cannot open), each branch with a worktree stays, with the reason. `locked`: the caller holds
+    that lock already (gc.apply).
     -> the rows acted on, each with result (deleted|failed) and error."""
     from . import gc
     top = plan["top"]
     todo = [r for r in plan["branches"] if r["action"] == "delete" and (only is None or only(r))]
-    for r in sorted(todo, key=lambda r: r["where"] != "remote"):
-        name = r["name"]
-        if r["where"] == "remote":
-            rc, _, err = core.git(top, "push", "--quiet", f"--force-with-lease=refs/heads/{name}:{r['sha']}", "origin",
-                                  "--delete", name, timeout=120)
-            what = "remote branch deleted"
-        else:
-            what, rc, err = "local branch deleted", 0, ""
-            if r["worktree"] and os.path.isdir(r["worktree"]):
-                ok, msg = gc.remove_worktree(plan["main"], r["worktree"], name, log=False,
-                                             merged={"base": plan["base"], "sha": r["sha"], "prs": plan.get("prs")})
-                rc, err, what = (0, "", "local branch and its worktree deleted") if ok else (1, msg, what)
-            elif r["worktree"]:
-                core.git(plan["main"], "worktree", "prune", timeout=60)
-            tip = _sha(top, f"refs/heads/{name}")
-            if rc == 0 and tip and tip != r["sha"]:
-                rc, err = 1, f"it moved to {tip[:7]} since the listing"
-            elif rc == 0 and tip:
-                rc, _, err = core.git(top, "branch", "-D", name, timeout=60)
-        last = (err or "").strip().splitlines()[-1:] or ["failed"]  # a kept worktree's line ends with how to remove it
-        r["result"], r["error"] = ("deleted", "") if rc == 0 else ("failed", last[0][:400])
-        _record(plan, r, what if rc == 0 else what.replace("deleted", "not deleted"), "ok" if rc == 0 else "failed",
-                r["error"])
-        r["did"] = what
+    with contextlib.ExitStack() as stack:
+        unlocked = "" if locked else None  # why the lock is not held: None until the first worktree takes it
+        for r in sorted(todo, key=lambda r: r["where"] != "remote"):
+            name = r["name"]
+            if r["where"] == "remote":
+                rc, _, err = core.git(top, "push", "--quiet", f"--force-with-lease=refs/heads/{name}:{r['sha']}",
+                                      "origin", "--delete", name, timeout=120)
+                what = "remote branch deleted"
+            else:
+                what, rc, err = "local branch deleted", 0, ""
+                if r["worktree"] and os.path.isdir(r["worktree"]):
+                    if unlocked is None:
+                        unlocked = gc.hold_free_lock(stack)
+                    if unlocked:
+                        rc, err = 1, gc.kept_unlocked(r["worktree"], unlocked, "dev branch prune --apply")
+                    else:
+                        ok, msg = gc.remove_worktree(plan["main"], r["worktree"], name, log=False, merged={
+                            "base": plan["base"], "sha": r["sha"], "prs": plan.get("prs")})
+                        rc, err, what = (0, "", "local branch and its worktree deleted") if ok else (1, msg, what)
+                elif r["worktree"]:
+                    core.git(plan["main"], "worktree", "prune", timeout=60)
+                tip = _sha(top, f"refs/heads/{name}")
+                if rc == 0 and tip and tip != r["sha"]:
+                    rc, err = 1, f"it moved to {tip[:7]} since the listing"
+                elif rc == 0 and tip:
+                    rc, _, err = core.git(top, "branch", "-D", name, timeout=60)
+            last = (err or "").strip().splitlines()[-1:] or ["failed"]  # a kept worktree's ends with how to remove it
+            r["result"], r["error"] = ("deleted", "") if rc == 0 else ("failed", last[0][:400])
+            _record(plan, r, what if rc == 0 else what.replace("deleted", "not deleted"),
+                    "ok" if rc == 0 else "failed", r["error"])
+            r["did"] = what
     plan["applied"] = True
     return todo
 

@@ -1648,8 +1648,7 @@ LOCK_WAIT = 5  # seconds dev free waits for another dev free or the unattended c
 def cmd_free(a) -> int:
     with core.Lock("free", wait=LOCK_WAIT) as ok:  # the lock gc.apply holds too: they never delete at once
         if not ok:
-            ui.err("another dev free or dev gc --apply is running (the nightly gc job and the scheduled dev sync run "
-                   "it too); wait for it to finish, then run dev free again")
+            ui.err(f"{gc.FREE_BUSY}; wait for it to finish, then run dev free again")
             return 1
         return free(getattr(a, "items", None) or [], safe_all=bool(getattr(a, "safe", False)),
                     yes=bool(getattr(a, "yes", False)))

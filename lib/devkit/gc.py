@@ -16,6 +16,7 @@ Safety rules (checked when planning AND again right before acting):
 """
 from __future__ import annotations
 
+import contextlib
 import filecmp
 import os
 import re
@@ -658,9 +659,10 @@ def _on_the_remote(main: str, branch: str) -> str:
 
 def remove_worktree(main: str, path: str, branch: str = None, github: str = None, require_pr=None, log=True,
                     merged: dict = None):
-    """Safe removal used by `dev wt rm`, gc, `dev branch prune` and `dev pr merge`. `merged`: {base, sha, prs} when the
-    caller's merge test found the branch merged; it is tested again here. A worktree with ignored files no tool rebuilds
-    stays, whole: `git worktree remove` would delete them. -> (ok, message)."""
+    """Safe removal used by `dev wt rm`, gc, `dev free`, `dev branch prune`, `dev pr merge` and `dev release`, each
+    holding the free lock (free_lock), which this never takes. `merged`: {base, sha, prs} when the caller's merge test
+    found the branch merged; it is tested again here. A worktree with ignored files no tool rebuilds stays, whole: `git
+    worktree remove` would delete them. -> (ok, message)."""
     ok, why = _still_safe(path, branch, merged)
     if not ok:
         return False, f"kept {tilde(path)}: {why}"
@@ -698,6 +700,43 @@ def remove_worktree(main: str, path: str, branch: str = None, github: str = None
 
 
 FREE_WAIT = 5  # seconds the cleanup waits for a dev free that holds the "free" lock; then this run deletes nothing
+FREE_BUSY = ("dev free or another cleanup is running (dev gc --apply, the nightly gc job, the scheduled dev sync, or a "
+             "dev wt rm, dev branch prune, dev pr merge or dev release removing a worktree)")
+
+
+def free_lock():
+    """The "free" lock `dev free` holds from its question to its last deletion, waiting FREE_WAIT seconds for it. Every
+    command that removes a worktree holds it, so none removes one while dev free asks about it or another cleanup
+    runs. Take it once, where the command starts removing: it is an flock on a file description of its own, so a
+    second one in the same process waits for the first and fails. gc.apply and dev free hold it around
+    remove_worktree, which never takes it."""
+    return core.Lock("free", wait=FREE_WAIT)
+
+
+def hold_free_lock(stack: contextlib.ExitStack) -> str:
+    """Take free_lock into `stack` -> "" when it is held, else why not: FREE_BUSY after FREE_WAIT seconds, or why
+    devkit cannot open the lock file and how to repair it (core.LockUnavailable: a read-only state folder, a full
+    disk). A command that removes worktrees keeps them then, and goes on with the rest of its work."""
+    try:
+        return "" if stack.enter_context(free_lock()) else FREE_BUSY
+    except core.LockUnavailable as e:
+        return f"{e}; {e.fix}" if e.fix else str(e)
+
+
+def kept_unlocked(path: str, why: str, again: str) -> str:
+    """Why the worktree at `path` stays without the free lock: `why` from hold_free_lock, and when another holds the
+    lock, `again`, how to remove the worktree once it is free."""
+    return f"kept {tilde(path)}: {why}" + (f"; wait for it to finish, then {again}" if why == FREE_BUSY else "")
+
+
+def remove_worktree_locked(main: str, path: str, branch: str = None, github: str = None, **kw):
+    """remove_worktree for a command that holds no lock (dev wt rm, dev pr merge), under free_lock -> (ok, message);
+    (False, kept_unlocked(…)) when the lock is not held."""
+    with contextlib.ExitStack() as stack:
+        why = hold_free_lock(stack)
+        if why:
+            return False, kept_unlocked(path, why, f"dev wt rm {tilde(path)}")
+        return remove_worktree(main, path, branch, github, **kw)
 
 
 def apply(pl: dict, only_auto=True, *, remote: bool) -> list:
@@ -705,7 +744,7 @@ def apply(pl: dict, only_auto=True, *, remote: bool) -> list:
     whether the run may delete on origin: remote False keeps every branch there (dev sync --offline or --no-push).
     It holds the "free" lock that `dev free` holds, so the two never delete at once: dev gc --apply, the nightly gc
     job and the scheduled sync's cleanup wait FREE_WAIT seconds for a running dev free, then delete nothing."""
-    with core.Lock("free", wait=FREE_WAIT) as ok:
+    with free_lock() as ok:
         if not ok:
             return [(False, "nothing was cleaned up: dev free or another cleanup is running; the next run cleans up")]
         return _apply(pl, only_auto, remote=remote)
@@ -725,7 +764,7 @@ def _apply(pl: dict, only_auto: bool, *, remote: bool) -> list:
                 results.append((False, f"kept remote branch {a['path']}: this run does not reach origin"))
                 continue
             from . import branches
-            done = branches.prune(a["plan"], only=lambda x, row=a["row"]: x is row)
+            done = branches.prune(a["plan"], only=lambda x, row=a["row"]: x is row, locked=True)
             r = done[0] if done else dict(a["row"], result="failed", error="not deleted")
             ok = r.get("result") == "deleted"
             msg = (f"deleted {a['where']} branch {a['path']} ({a['reason']})" if ok else

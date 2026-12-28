@@ -2017,8 +2017,8 @@ def cmd_wt(a):
                         core.git(p["path"], "worktree", "prune")
                         print(f"{ui.OK} pruned missing worktree {tilde(w['path'])}")
                         return 0
-                    ok, msg = gc.remove_worktree(p["path"], w["path"], w.get("branch"), p.get("github"),
-                                                 merged=_wt_merged(p, w.get("branch")))
+                    ok, msg = gc.remove_worktree_locked(p["path"], w["path"], w.get("branch"), p.get("github"),
+                                                        merged=_wt_merged(p, w.get("branch")))
                     print(f"{ui.OK if ok else ui.FAIL} {msg}")
                     return 0 if ok else 1
         ui.err(f"no worktree matches “{target}” — `dev wt ls --all`")
