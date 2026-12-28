@@ -69,7 +69,8 @@ class KilledHolderTests(LockCase):
                 doc = state.read(self.session)
                 self.assertIn(f"toolu_after_{sig.name}", doc.get("launches") or {})
                 self.assertNotIn("half", doc)  # the holder's unfinished write never reached the record
-                self.assertLess(took, 0.5, f"took {took:.3f} s")
+                # under the hook's own wait: a lock still held would have used it all, then refused
+                self.assertLess(took, state.HOOK_WAIT, f"took {took:.3f} s")
 
 
 class StaleLockFileTests(LockCase):
@@ -87,7 +88,8 @@ class StaleLockFileTests(LockCase):
             state.update(self.session, lambda d: d.update(after="the dead process"))
         took = time.monotonic() - t0
         self.assertEqual(state.read(self.session).get("after"), "the dead process")
-        self.assertLess(took, 0.5, f"took {took:.3f} s")
+        # under the hook's own wait: a lock still held would have used it all, then refused
+        self.assertLess(took, state.HOOK_WAIT, f"took {took:.3f} s")
 
 
 if __name__ == "__main__":
