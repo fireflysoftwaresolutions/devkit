@@ -2068,7 +2068,7 @@ def _sync_map(a) -> dict:
 def cmd_sync(a):
     """`dev sync`: _sync, and its exit code. A sync a person runs exits 1 when it left work undone (another sync held
     the lock, the handoff repository's commit or push failed, folders in it are not backed up); a hook's, a queued and
-    the scheduled sync exit 0 (decision D30)."""
+    the scheduled sync exit 0."""
     return 1 if _sync(a) and _by_hand(a) else 0
 
 

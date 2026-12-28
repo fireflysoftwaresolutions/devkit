@@ -211,7 +211,8 @@ Moves a repository that is not at its canonical path:
    `git worktree repair`.
 4. Moves the matching Claude Code history folders in `~/.claude/projects`, so `claude --resume` keeps working.
 5. Trusts the new path in Codex, logs the move, and syncs. It exits with `0` once the move is done, even when the
-   handoff push fails: it then says `not all handoff changes reached the remote` and the next `dev sync` tries again.
+   handoff push or commit fails: it then says `not all handoff changes reached the remote` or `the handoff changes
+   were not committed`, and the next `dev sync` tries again.
 
 Restart Claude Desktop and Codex app conversations that were opened at the old path from the new path.
 

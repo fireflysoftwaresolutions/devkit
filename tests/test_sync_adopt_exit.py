@@ -5,7 +5,7 @@
 #
 # dev adopt and dev gc --apply end with a sync of the handoff repository. When its push failed, they exited 1 after a
 # move or a cleanup that worked, dev adopt without a word, because the sync gave them the exit code of a `dev sync` a
-# person runs (decision D30). They now exit 0, the result of their own work, and dev adopt says in one line that the
+# person runs. They now exit 0, the result of their own work, and dev adopt says in one line that the
 # handoff changes did not reach the remote. `dev status` never showed the failure: it now lists it under Needs you,
 # read from its record when shown, and a commit that failed is said to be not committed, as the sync's own last line
 # says it, with or without a remote.
@@ -41,12 +41,16 @@ class CommandsThatEndWithASyncTests(CommandCase):
         (stray / "a.txt").write_text("a\n")
         self.git(stray, "add", "-A")
         self.git(stray, "commit", "-q", "-m", "start")
+        for record in (self.handoff / "presence").glob("*.json"):  # so only the sync after the move can write it
+            record.unlink()
         self.refuse_pushes()
         rc, out = self.dev("adopt", str(stray))
         self.assertEqual(rc, 0, out)
         self.assertTrue((self.home / "Development" / "acme" / "gadget" / "a.txt").exists(), out)
         self.assertFalse(stray.exists())
         self.assertIn(NOT_REACHED, out)
+        # the sync after the move also writes this Mac's presence, which an error swallowed under quiet skipped before
+        self.assertTrue(list((self.handoff / "presence").glob("*.json")), out)
 
     def test_dev_gc_apply_exits_0_after_its_cleanup_and_the_sync_says_the_push_failed(self):
         attempts = self.state / "notification-attempts"
