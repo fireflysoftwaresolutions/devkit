@@ -3314,10 +3314,14 @@ def setup_launchd():
                                                                           (f" · {detail}" if detail else ""))
 
 
+DESKTOP_STEP = "Claude Desktop: the devkit extension"
+
+
 def setup_desktop():
     """Claude Desktop: build devkit's extension (.mcpb) and open its installer when it is missing or outdated.
-    The Code tab needs nothing here: it runs Claude Code on ~/.claude, set up by the claude step."""
-    step("Claude Desktop: the devkit extension")
+    The Code tab needs nothing here: it runs Claude Code on ~/.claude, set up by the claude step. Its last line is
+    the outcome (installed and current, opened for install, or how to install it by hand), which the wizard shows."""
+    step(DESKTOP_STEP)
     if not agent_on("claude"):
         note("Claude is turned off in devkit — skipped")
         return
@@ -3336,14 +3340,41 @@ def setup_desktop():
         fail(f"could not build the extension: {e}")
         return
     bundle = rep["bundle"]
-    # no terminal, a scheduled job, or a devkit in a test sandbox (core.sandbox_path), whose `open` would show the
-    # installer on the developer's screen: say how to open it
-    if not sys.stdin.isatty() or os.environ.get("DEVKIT_JOB") or core.sandbox_path():
-        note(f"open {tilde(bundle)} to {'update' if st.get('installed') else 'install'} it in Claude Desktop")
+    manual = f"open {tilde(bundle)} to {'update' if st.get('installed') else 'install'} it in Claude Desktop: " \
+             f"{DESKTOP_BY_HAND}"
+    # only a person clicks Install: an agent's run or a scheduled job says how instead. The rule is never stdin: the
+    # wizard runs `dev install` with /dev/null as stdin, in the developer's own terminal
+    program = _desktop_open() if core.set_by_developer() and not os.environ.get("DEVKIT_JOB") else None
+    if not program:
+        note(manual)
         return
-    sh(["open", "-a", "Claude", bundle], timeout=30)
+    # Claude Desktop that is not running starts and shows the installer once its window is up: it queues a
+    # .mcpb it is asked to open before then (its Info.plist declares .mcpb and .dxt as "Desktop Extension")
+    rc, out, err = sh([program, "-a", CLAUDE_APP, bundle], timeout=30)
+    if rc != 0:
+        why = (err or out or f"exit {rc}").splitlines()[-1].strip()
+        fail(f"could not open the extension in Claude Desktop ({why}); {manual}")
+        return
     done(f"opened {tilde(bundle)} in Claude Desktop: click Install"
          + (f" (replaces {desktop_version_text(st)})" if st.get("installed") else ""))
+
+
+DESKTOP_BY_HAND = "double-click it, or drag it onto Claude Desktop → Settings → Extensions"
+SYSTEM_OPEN = "/usr/bin/open"
+
+
+def _desktop_open():
+    """The `open` that may show Claude Desktop's installer, or None. This Mac's own when devkit runs for real; in a
+    test (DEVKIT_TEST_PATH is set), only a stand-in: the `open` on PATH when its real path lies in a folder of the
+    test sandbox (core.sandbox_path), since this Mac's would show the developer the real app. A test whose sandbox
+    is not honored (a folder it names is outside the temporary ones) gets none."""
+    stand_ins = core.sandbox_path()
+    if not stand_ins:
+        return None if os.environ.get("DEVKIT_TEST_PATH") else SYSTEM_OPEN
+    found = shutil.which("open")
+    real = os.path.realpath(found) if found else ""
+    inside = [d for d in map(os.path.realpath, stand_ins) if real.startswith(d.rstrip("/") + "/")]
+    return real if inside else None
 
 
 # --------------------------------------------------------------------------- the prompt segment

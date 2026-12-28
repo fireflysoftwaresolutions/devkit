@@ -2717,7 +2717,8 @@ class _Wizard:
     def _configure(self, cl, i, log=None):
         """`dev install`. Its ✗ lines are problems in parts it went on from (dev doctor checks them again); an exit
         code other than 0 means it stopped: the reason is its crash, its error line, or what it last wrote."""
-        parts, fails, after = [], [], deque(maxlen=20)
+        from . import setup
+        parts, fails, after, desk = [], [], deque(maxlen=20), []
         cl.start(i, "dev install")
 
         def line(s):
@@ -2732,6 +2733,9 @@ class _Wizard:
                 after.append(s)
             if s.startswith("✗ "):
                 fails.append(s[2:])
+            state = {"✓ ": "ok", "! ": "warn", "✗ ": "fail"}.get(s[:2])
+            if state and parts and parts[-1] == setup.DESKTOP_STEP:  # the extension's outcome, for the summary
+                desk[:] = [state, s[2:]]
         args = (["--skip-packages"] if self.skip else []) + (["--yes"] if self.yes else [])
         rc = _exec(_dev("install", *_template_args(self.a), *args), line, log if log is not None else self.log,
                    env=_child_env())
@@ -2742,11 +2746,15 @@ class _Wizard:
             return _Fail(_reason(rc, list(after), "dev install"))
         if rc == INSTALL_PROBLEMS and not fails:  # it finished with problems it did not name on a line
             fails.append("an optional part did not finish")
+        if desk:
+            self.extra["configure"] = {"desktop": desk[1], "desktop_state": desk[0]}
+        # a ✗ outcome is among the problems already
+        seen = [{"ok": tui.ok("✓ "), "warn": tui.warn("! ")}[desk[0]] + desk[1]] if desk and desk[0] != "fail" else []
         if fails:
             cl.finish(i, "warn", f"{len(fails)} problem{'s' if len(fails) != 1 else ''}; dev doctor checks them",
-                      [tui.bad("✗ ") + f for f in fails[:4]])
+                      [tui.bad("✗ ") + f for f in fails[:4]] + seen)
         else:
-            cl.finish(i, "ok", "rules, hooks and skills")
+            cl.finish(i, "ok", "rules, hooks and skills", seen)
         return None
 
     def _docker(self, cl, i):
@@ -2969,6 +2977,8 @@ def _done_rows(run) -> list:
         rows.append(("Installed " + " and ".join(AGENT_NAMES[k] for k in inst), ""))
     if "configure" in done:
         rows.append(("Set up devkit", by["configure"].get("detail") or "rules, hooks and skills"))
+        if by["configure"].get("desktop"):  # opened for install, already current, or how to install it by hand
+            rows.append(("Claude Desktop extension", by["configure"]["desktop"], by["configure"].get("desktop_state")))
     chosen = [k for k in ("claude", "codex") if f"signin-{k}" in by]
     signed = [k for k in chosen if f"signin-{k}" in done]
     if signed and len(signed) == len(chosen):
@@ -3026,8 +3036,10 @@ def summary_lines(run, width, paused=False, log=None, can_sign_in=True, installe
 
     def done_block(head=True):
         out = (["  " + tui.bold("Done")] if head else [])
-        for title, detail in done:
-            out += _rows(tui.ok("✓"), title, detail, width, narrow)
+        for title, detail, *state in done:  # a row's own state, when it has one: ok, warn or fail
+            mark = {"warn": tui.warn("!"), "fail": tui.bad("✗")}.get(state[0] if state else "", tui.ok("✓"))
+            long = bool(state) and tui.vlen(_row(mark, title, detail)) > width - 1  # under its name, never cut
+            out += _rows(mark, title, detail, width, narrow or long)
         return out
     out = []
     if failed_required:

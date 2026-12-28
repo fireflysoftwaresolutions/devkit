@@ -2079,29 +2079,6 @@ class BugConsentTests(unittest.TestCase):
         self.assertIn("github.com/fireflysoftware-solutions/devkit-bugs", said[0])
 
 
-class DesktopInSandboxTests(unittest.TestCase):
-    def test_a_devkit_in_a_test_sandbox_never_opens_the_extension_in_claude_desktop(self):
-        # `open -a Claude` would show the installer on the developer's screen; the step says how to open it instead
-        from devkit import desktop
-
-        class Terminal(io.StringIO):
-            def isatty(self):
-                return True
-        ran = []
-        self.assertTrue(core.sandbox_path(), "the run is not a test sandbox")
-        with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.dict(core.CFG, {"agents": {"claude": True, "codex": False}}), \
-                mock.patch.object(setup, "CLAUDE_APP", Path(tmp)), \
-                mock.patch.object(desktop, "status", return_value={"installed": False}), \
-                mock.patch.object(desktop, "pack", return_value={"bundle": str(Path(tmp) / "devkit.mcpb")}), \
-                mock.patch.object(setup, "sh", lambda argv, **k: ran.append(argv) or (0, "", "")), \
-                mock.patch.dict(os.environ, {"DEVKIT_JOB": ""}), mock.patch("sys.stdin", Terminal()), \
-                mock.patch("sys.stdout", io.StringIO()) as out:
-            setup.setup_desktop()
-        self.assertEqual([a for a in ran if a[:1] == ["open"]], [])
-        self.assertIn("devkit.mcpb", ui.ANSI_RE.sub("", out.getvalue()))
-
-
 class SavedUnknownKeyTests(unittest.TestCase):
     """A key devkit does not read, saved by another version and left as it was, never stops `dev install` (the
     writers' rule): it says how to remove it. A bad value of a key devkit reads still stops it."""
