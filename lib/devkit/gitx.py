@@ -6833,8 +6833,9 @@ def register(add):
                         "before every job ends; refused while checks run that nothing on GitHub waits for")
     q.add_argument("--on-local-evidence", action="store_true",
                    help="merge past the checks GitHub never started for an account limit (billing, spending limit), "
-                        "on passed local CI evidence for the PR's head tree; needs --why, which the audit trail "
-                        "records; refused when a check ran and failed")
+                        "on the evidence of a passed local dev ci --run for the PR's head tree, when the head "
+                        "contains its base; needs --why, which the audit trail records; refused when a check ran "
+                        "and failed")
     q.add_argument("--why", help="why the PR merges on local CI evidence, which the audit trail records (with "
                                  "--on-local-evidence)")
     q.add_argument("--keep-branch", action="store_true",
