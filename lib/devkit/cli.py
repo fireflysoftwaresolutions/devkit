@@ -339,11 +339,11 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: s
     if fresh:  # a link someone staged by hand
         core.git(root, "reset", "-q", "--", *fresh)
     if skip:
-        core.git(root, "add", "-A", "--", ".", *(f":(exclude,literal){p}" for p in skip))
+        added = core.git(root, "add", "-A", "--", ".", *(f":(exclude,literal){p}" for p in skip))
         if held:
             core.git(root, "reset", "-q", "--", *(p for p, _ in held))
     else:
-        core.git(root, "add", "-A")
+        added = core.git(root, "add", "-A")
     late = sorted(work.writing(root) - set(skip))  # written while this sync staged: its writer commits it
     if late:
         core.git(root, "reset", "-q", "--", *late)
@@ -365,14 +365,25 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: s
         if not quiet:
             ui.warn(f"handoff repository: {_nested_words(root, path, linked)}.")
     st["nested"] = [p for p, _ in nested]
-    if core.git(root, "diff", "--cached", "--quiet")[0] == 0:
-        return False
-    n = len(core.gitout(root, "diff", "--cached", "--name-only").splitlines())
-    # the machine id, as presence and locks name the Mac: the handoff's history is shared, and a hostname often
-    # names the person
-    core.git(root, *work.NO_AUTO_GC, "commit", "-q", "-m",
-             message or f"sync: {n} file(s) from {identity.machine().id}")
-    return True
+    rc, out, err = added
+    if rc == 0:
+        if core.git(root, "diff", "--cached", "--quiet")[0] == 0:
+            return False
+        n = len(core.gitout(root, "diff", "--cached", "--name-only").splitlines())
+        # the machine id, as presence and locks name the Mac: the handoff's history is shared, and a hostname often
+        # names the person
+        rc, out, err = core.git(root, *work.NO_AUTO_GC, "commit", "-q", "-m",
+                                message or f"sync: {n} file(s) from {identity.machine().id}")
+        if rc == 0:
+            return True
+    # git refused to stage or commit (it cannot write its index: a full disk, another git's index.lock): the changes
+    # stay on this Mac as they are, and the sync says so and records it instead of finding nothing to commit
+    problem = "the handoff repository's changes could not be committed: " + \
+        (((err or out).strip().splitlines() or ["git failed"])[0][:200])
+    work.sync_problem(problem, "handoff.commit")
+    if not quiet:
+        ui.warn(f"{problem}. They stay on this Mac; the next dev sync tries again.")
+    return False
 
 
 def commit_waiting(root: Path) -> bool:
@@ -2136,8 +2147,9 @@ def cmd_sync(a):
             if not a.quiet:
                 ui.warn(f"dashboard: {e}")
         _sync_handoff(a)
-        (STATE / "last-sync.json").write_text(json.dumps({"ts": time.time(), "changed": changed,
-                                                         "gc": [m for _, m in results]}))
+        with contextlib.suppress(OSError):  # a read-only state folder or a full disk: the sync itself is done
+            (STATE / "last-sync.json").write_text(json.dumps({"ts": time.time(), "changed": changed,
+                                                             "gc": [m for _, m in results]}))
         if a.scheduled:
             from . import canary
             canary.prune()
