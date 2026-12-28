@@ -9624,9 +9624,9 @@ def _worked_on_since(run: dict, st: dict, since: float, sid: str) -> str:
     for nobody. Work counts only when it is the step's:
     - a `dev progress step` or note of such a lane that names the step; or one that names no step, or a step the lane
       does not hold, while the lane held no other open step when it gave it (its work may be this one's: _held_then).
-      Updates carry whole seconds, so one within a second of `since` is the update that ended it. A `dev progress
+      Updates carry whole seconds, so one within a second of `since` is the update that ended it. A ✓ `dev progress
       step` recorded while the step it names was already done (`after_close`, _member_close) restates that close and
-      is no work;
+      is no work; a ⚠ or ✗ one is;
     - a file such a lane wrote with an edit tool (the session's edit record, edits_since; none without `sid`) or with a
       shell call that write detection recorded (`scope_writes`, a review-only or read-only lane's), or the tech lead
       wrote with an edit tool, that is the step's: a file of its scope in a checkout of the project (_edit_in_scope),
@@ -9804,13 +9804,14 @@ def _member_close(run: dict, st: dict, lane: dict, aid: str, u: dict, now: float
     (approvals.is_review) stays running: its Check is the member's approval of the work it follows, which counts only
     once the member's report passes the crew gates, so it ends at the lane's end (_end_lane_steps, which SubagentStop
     reaches after the gates judged the report; this update's step name binds it there). A step the lane
-    does not hold, or one already done, keeps the evidence in the lane only; a record of a step already done restates
+    does not hold, or one already done, keeps the evidence in the lane only; a ✓ record of a step already done restates
     its close (the commit's id added, a corrected Check), so it is marked `after_close` and is never work on the step
-    (_worked_on_since): the member's later report leaves the step closed. -> {step, state, closed, why}, which the
-    command's line reports."""
+    (_worked_on_since): the member's later report leaves the step closed. A ⚠, ✗ or unmarked record of a done step is
+    new work on it (a regression found after the close), so it is not marked, and the member's stop leaves the step
+    unverified and tells the tech lead. -> {step, state, closed, why}, which the command's line reports."""
     from . import approvals
     name, state_ = st["name"], st.get("state")
-    if state_ in DONE:
+    if state_ in DONE and approvals.lane_check_passes(u.get("check")):
         u["after_close"] = True
     if st.get("owner") != aid:
         holder = "the tech lead's" if (st.get("owner") or "main") == "main" else f"{_name_of(run, st['owner'])}'s"

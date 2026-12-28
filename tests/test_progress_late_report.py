@@ -59,5 +59,33 @@ class LateRecordOfAClosedStepTests(Base):
         self.assert_still_closed()
 
 
+class LateRecordThatIsNotAPassTests(Base):
+    # the same closed x; then the member finds a regression and records x again at m14 with a Check that is not ✓.
+    # That record is new work on x, not a restated close: the member's stop leaves x unverified and tells the tech lead
+    def closed_by(self, by):
+        LateRecordOfAClosedStepTests.closed(self, by)
+
+    def record_again_and_report(self, check):
+        pg.step("x regressed after the rebase", which="x", check=check, from_agent="a_tank", now=self.m(14))
+        gates_passed("a_tank", at=self.m(15))
+        self.stop("a_tank", "devkit:tank", report(TANK, "x", check), self.m(16))
+
+    def assert_unverified_and_told(self):
+        self.assertEqual(self.st("x")["state"], "unverified")
+        self.assertEqual(len(self.told("unverified again")), 1)
+
+    def test_a_late_failing_record_of_a_step_the_member_closed_makes_it_unverified(self):
+        # every record of a done step was marked as a restated close, so a ✗ left x done with its old ✓ and the
+        # tech lead was never told
+        self.closed_by("member")
+        self.record_again_and_report("✗ 1 of 3 tests fail after the rebase")
+        self.assert_unverified_and_told()
+
+    def test_a_late_partial_record_of_a_step_the_tech_lead_closed_makes_it_unverified(self):
+        self.closed_by("the tech lead")
+        self.record_again_and_report("⚠ 2 of 3 tests after the rebase")
+        self.assert_unverified_and_told()
+
+
 if __name__ == "__main__":
     unittest.main()

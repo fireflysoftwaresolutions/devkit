@@ -1225,21 +1225,26 @@ def brief_waiver(path) -> str:
 # A long brief goes to its member through a file the launch prompt names ("Read the whole brief at <path>"): an absolute
 # or home-relative path, up to the quote, bracket or space that ends it, without the sentence's closing punctuation.
 _NAMED_PATH = re.compile(r"(?<![\w/~.-])(~?/[^\s\"'`<>()\[\]{}|;&*?]+)")
-BRIEF_FILES, BRIEF_BYTES = 5, 512 * 1024  # the files of one prompt read, and the bytes of each
+BRIEF_FILES, BRIEF_BYTES = 5, 512 * 1024  # the brief files of one prompt read, and the bytes of each
+BRIEFS_DIR = "briefs"  # the folder of the session scratchpad where the tech lead writes the briefs
 
 
 def brief_file_waiver(agent: str, data: dict) -> str:
     """At the tech lead's launch of a member (PreToolUse of the main session's Agent or spawn_agent call): why a brief
-    file the launch prompt names waives `dev ci --run` (_waiver_in), or ''. Only a regular file inside the session's
-    scratchpad counts (progress.session_scratchpad, from the event's own transcript), where the tech lead writes the
-    briefs and each lane its scratch folder: a path outside it, or a link that leads out of it, is never followed. It
-    is read now, before the member runs, and the launch record keeps the reason (progress._note_agent_launch), so a
-    line written into the file later is never the tech lead's. '' for a member's launch of a helper."""
+    file the launch prompt names waives `dev ci --run` (_waiver_in), or ''. Only a regular file inside the briefs
+    folder of the session's scratchpad counts (`<scratchpad>/briefs/`, BRIEFS_DIR; progress.session_scratchpad, from
+    the event's own transcript), where the tech lead writes the briefs: a lane's own scratch folder, a path outside
+    the folder, or a link that leads out of it, is never read. The prompt's other paths (the files to change, a log)
+    are left out first, without touching the disk for a path with no `briefs/` in it, and then the first BRIEF_FILES
+    brief files are read, so a prompt that names many files still reaches its brief. A file is read now, before the
+    member runs, and the launch record keeps the reason (progress._note_agent_launch), so a line written into the
+    file later is never the tech lead's. '' for a member's launch of a helper."""
     if data.get("agent_id"):
         return ""
     inp = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     prompt = str(inp.get("prompt") or inp.get("message") or "")
-    named = list(dict.fromkeys(m.group(1).rstrip(".,:;!") for m in _NAMED_PATH.finditer(prompt)))[:BRIEF_FILES]
+    named = [p for p in dict.fromkeys(m.group(1).rstrip(".,:;!") for m in _NAMED_PATH.finditer(prompt))
+             if f"/{BRIEFS_DIR}/" in p]
     if not named:
         return ""
     from . import progress
@@ -1248,11 +1253,10 @@ def brief_file_waiver(agent: str, data: dict) -> str:
     pad = progress.session_scratchpad(agent, sid, transcript=transcript or None)
     if not pad or not os.path.isdir(pad):
         return ""
-    pad = os.path.realpath(pad)
-    for path in named:
-        real = os.path.realpath(os.path.expanduser(path))
-        if real == pad or not core.is_under(real, pad) or not os.path.isfile(real):
-            continue
+    area = os.path.join(os.path.realpath(pad), BRIEFS_DIR)
+    briefs = [real for real in dict.fromkeys(os.path.realpath(os.path.expanduser(p)) for p in named)
+              if core.is_under(real, area) and os.path.isfile(real)]
+    for real in briefs[:BRIEF_FILES]:
         try:
             with open(real, "rb") as fh:
                 why = _waiver_in(fh.read(BRIEF_BYTES).decode("utf-8", "replace"))

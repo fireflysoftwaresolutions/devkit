@@ -1009,10 +1009,12 @@ the proofs gate for the member, with either of these:
   least 15 characters; a colon, a hyphen, or "because" can stand for the dash, and the line can be a list item with
   bold text. Only a brief the main session launched counts, never one a member wrote for its helper, and no other
   proof can be waived. A brief that reaches the member through a file counts too: when the launch prompt names a
-  file inside the session's scratchpad (`Read the whole brief at <path>`), the launch reads that file before the
-  member starts and records the waiver it holds. A file outside the scratchpad, a link that leads out of it, and a
-  line written into the file after the launch do not count. The same line in a message the tech lead sends that member (`dev crew answer`,
-  `dev crew ask --to`) counts too; one the member writes does not.
+  file in the `briefs/` folder of the session's scratchpad (`Read the whole brief at <scratchpad>/briefs/<file>`),
+  where the tech lead writes the briefs, the launch reads that file before the member starts and records the waiver
+  it holds. Other paths the prompt names, such as the files to change, are left out first, and the launch then reads
+  up to five brief files. A file in a lane's own scratch folder or anywhere else outside `briefs/`, a link that
+  leads out of it, and a line written into the file after the launch do not count. The same line in a message the
+  tech lead sends that member (`dev crew answer`, `dev crew ask --to`) counts too; one the member writes does not.
 - A passed `dev ci --run` or `dev ci --run --resume` on exactly the tree the member leaves, such as the tech lead's
   run after integration. devkit writes that record only after every step passed.
 

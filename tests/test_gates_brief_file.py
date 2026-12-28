@@ -88,6 +88,31 @@ class WaiverInTheBriefFileTests(GateCase):
         self.brief_file(later, later.read_text() + f"\n- {WAIVER}\n")
         self.assertEqual(self.stop("a4")["decision"], "block")
 
+    def test_a_brief_file_named_after_five_other_paths_still_waives_the_ci_proof(self):
+        # the limit of five files came before the scratchpad filter, so the files to change took every place and the
+        # brief file was never read
+        brief = self.brief_file(self.pad / "briefs" / "link-release.launch.txt")
+        files = ", ".join(str(self.repo / "src" / f"{name}.py") for name in ("a", "b", "c", "d", "e"))
+        prompt_launch(self, "a1", f"The files to change: {files}. Read the whole brief at {brief}.")
+        self.assertIsNone(self.stop("a1"))
+
+    def test_a_file_in_a_lanes_scratch_folder_waives_nothing(self):
+        # every file inside the session's scratchpad counted, so a file a member wrote in its own scratch folder,
+        # which the tech lead's prompt names, was taken for the tech lead's brief
+        self.launched("a1", self.brief_file(self.pad / "tank-api" / "notes.txt"))
+        self.assertEqual((self.stop("a1") or {}).get("decision"), "block")
+
+
+def prompt_launch(case, aid, prompt):
+    # the tech lead's Agent call with `prompt`, its agent's start and the call's result, as `launched` runs them
+    pg.note_agent_launch("claude", {"session_id": "s1", "tool_use_id": f"toolu_{aid}",
+                                    "transcript_path": str(case.main), "tool_input": {
+                                        "description": "Link: release", "subagent_type": "devkit:link",
+                                        "prompt": prompt}})
+    pg.on_subagent("claude", {"session_id": "s1", "agent_id": aid, "agent_type": "devkit:link"}, True)
+    pg.launch_result("claude", {"session_id": "s1", "tool_use_id": f"toolu_{aid}", "tool_response": {"agentId": aid}})
+    case.tx.brief(prompt)
+
 
 if __name__ == "__main__":
     unittest.main()
