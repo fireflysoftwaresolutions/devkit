@@ -577,14 +577,19 @@ class LineModeTests(unittest.TestCase):
 
     def test_the_developers_yes_with_no_terminal_and_no_agent_runs_the_line_prompts(self):
         bare = {k: v for k, v in os.environ.items() if k not in core.AGENT_MARKERS}
+        # the installer's shell in the developer's Ghostty, as the kernel answers for it: the shells read whole, the
+        # root-owned /usr/bin/login only by its executable (another account's arguments are out of reach)
+        login = "/usr/bin/login -flp ada /bin/bash --noprofile --norc -c exec -l /bin/zsh"
+        ghostty = "/Applications/Ghostty.app/Contents/MacOS/ghostty"
+        chain = [(101, "/bin/bash -s -- --yes"), (102, "-/bin/zsh"), (103, login), (104, ghostty)]
         with mock.patch.object(core, "_has_terminal", lambda: False), \
                 mock.patch.object(core, "_ancestry", lambda pids=False: (
-                    [(101, "/bin/bash -s -- --yes"), (1, "/sbin/launchd")] if pids
-                    else ["/bin/bash -s -- --yes", "/sbin/launchd"])), \
-                mock.patch.object(core, "proc_args", lambda pid: {  # the kernel confirms both programs: no agent
-                    101: ("/bin/bash", ["/bin/bash", "-s", "--", "--yes"]),
-                    1: ("/sbin/launchd", ["/sbin/launchd"])}.get(pid)), \
-                mock.patch.object(core, "exe_path", lambda pid: {101: "/bin/bash", 1: "/sbin/launchd"}.get(pid, "")), \
+                    chain if pids else [line for _, line in chain])), \
+                mock.patch.object(core, "proc_args", lambda pid: {
+                    101: ("/bin/bash", ["/bin/bash", "-s", "--", "--yes"]), 102: ("/bin/zsh", ["-/bin/zsh"]),
+                    104: (ghostty, [ghostty])}.get(pid)), \
+                mock.patch.object(core, "exe_path", lambda pid: {
+                    101: "/bin/bash", 102: "/bin/zsh", 103: "/usr/bin/login", 104: ghostty}.get(pid, "")), \
                 mock.patch.dict(os.environ, bare, clear=True), \
                 mock.patch.object(tui, "available", lambda: False), \
                 mock.patch.object(wizard, "_run_lines", return_value=7) as lines, \

@@ -76,15 +76,22 @@ class FreshInstallTests(unittest.TestCase):
         code = entry.read_text()
         anchor = "from devkit.cli import main"
         assert code.count(anchor) == 1
-        # The parent is the installer's shell, in both forms core._ancestry answers, and the kernel confirms its
-        # program as it does a real one's: a parent it cannot confirm counts as an agent (core.set_by_developer).
+        # The parents are the installer's shell in the developer's Ghostty, in both forms core._ancestry answers, and
+        # the kernel answers for them as it does on a real Mac: the shells read whole, the root-owned /usr/bin/login
+        # only by its executable (another account's arguments are out of reach). A parent it cannot confirm counts
+        # as an agent (core.set_by_developer).
         code = code.replace(anchor, 'from devkit import core\n'
-                            '_shell, _args, _exe = 101, core.proc_args, core.exe_path\n'
-                            'core._ancestry = lambda pids=False: ([(_shell, "/bin/bash -s -- --yes")] if pids\n'
-                            '                                     else ["/bin/bash -s -- --yes"])\n'
-                            'core.proc_args = lambda pid: (("/bin/bash", ["/bin/bash", "-s", "--", "--yes"])\n'
-                            '                              if pid == _shell else _args(pid))\n'
-                            'core.exe_path = lambda pid: "/bin/bash" if pid == _shell else _exe(pid)\n' + anchor)
+                            '_args, _exe = core.proc_args, core.exe_path\n'
+                            '_login = "/usr/bin/login -flp ada /bin/bash --noprofile --norc -c exec -l /bin/zsh"\n'
+                            '_ghostty = "/Applications/Ghostty.app/Contents/MacOS/ghostty"\n'
+                            '_chain = [(101, "/bin/bash -s -- --yes"), (102, "-/bin/zsh"), (103, _login),\n'
+                            '          (104, _ghostty)]\n'
+                            '_kernel = {101: ("/bin/bash", ["/bin/bash", "-s", "--", "--yes"]),\n'
+                            '           102: ("/bin/zsh", ["-/bin/zsh"]), 103: None, 104: (_ghostty, [_ghostty])}\n'
+                            '_exes = {101: "/bin/bash", 102: "/bin/zsh", 103: "/usr/bin/login", 104: _ghostty}\n'
+                            'core._ancestry = lambda pids=False: _chain if pids else [a for _, a in _chain]\n'
+                            'core.proc_args = lambda pid: _kernel[pid] if pid in _kernel else _args(pid)\n'
+                            'core.exe_path = lambda pid: _exes[pid] if pid in _exes else _exe(pid)\n' + anchor)
         entry.write_text(code)
         for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-q", "-m", VERSION),
                      ("tag", "-a", TAG, "-m", TAG)):

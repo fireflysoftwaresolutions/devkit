@@ -507,11 +507,13 @@ class DevelopersTerminalTests(unittest.TestCase):
         from devkit import core
         chain = [(4242, "/Applications/Some Tool.app/Contents/MacOS/some tool --serve"), (4241, "-/bin/zsh")]
         with mock.patch.object(core, "_ancestry", lambda pids=False: chain), \
-                mock.patch.object(core, "proc_args", lambda pid: None):
+                mock.patch.object(core, "proc_args", lambda pid: None), \
+                mock.patch.object(core, "exe_path", lambda pid: ""):  # it exited: the kernel keeps nothing of it
             self.assertIsNone(core.agent_process(chain[0][1], 4242))
             self.assertFalse(core.set_by_developer({}, terminal=True))
         with mock.patch.object(core, "_ancestry", lambda pids=False: chain[1:]), \
-                mock.patch.object(core, "proc_args", lambda pid: None):
+                mock.patch.object(core, "proc_args", lambda pid: None), \
+                mock.patch.object(core, "exe_path", lambda pid: ""):
             self.assertTrue(core.set_by_developer({}, terminal=True))  # a shell the kernel need not confirm is none
 
     def test_only_a_terminal_without_an_agent_above_it_counts_as_the_developer(self):
@@ -531,6 +533,125 @@ class DevelopersTerminalTests(unittest.TestCase):
         # a folder named after an agent is not an agent
         self.assertTrue(core.set_by_developer({}, ancestry=["vim ~/notes/claude", "zsh -c 'cd ~/codex && make'"]
                                               + dev_shell, terminal=True))
+
+
+def _confirmed(pid, line, exe, argv=None):
+    # a parent process the kernel reads whole, as it does the developer's own: (pid, ps line, arguments, executable)
+    return pid, line, (exe, argv or line.split()[:1]), exe
+
+
+def _kernel_verdict(chain):
+    # core.set_by_developer's own kernel path (default ancestry) over `chain`, nearest parent first, each as
+    # (pid, the line ps shows, what proc_args answers, what exe_path answers), with a controlling terminal
+    from devkit import core
+    args = {pid: kernel_args for pid, _, kernel_args, _ in chain}
+    exes = {pid: exe for pid, _, _, exe in chain}
+    lines = [(pid, line) for pid, line, _, _ in chain]
+    with mock.patch.object(core, "_ancestry", lambda pids=False: lines if pids else [ln for _, ln in lines]), \
+            mock.patch.object(core, "proc_args", args.get), \
+            mock.patch.object(core, "exe_path", lambda pid: exes.get(pid, "")):
+        return core.set_by_developer({}, terminal=True)
+
+
+# The developer's shell in each terminal, nearest parent first, as this Mac's kernel answers for it: the terminal
+# starts the shell through /usr/bin/login, which runs as root, so the kernel gives no other account its arguments
+# (proc_args: None) but does give its executable (proc_pidpath: /usr/bin/login).
+GHOSTTY = [_confirmed(48103, "-/bin/zsh", "/bin/zsh"),
+           (48102, "/usr/bin/login -flp ada /bin/bash --noprofile --norc -c exec -l /bin/zsh", None, "/usr/bin/login"),
+           _confirmed(84467, "/Applications/Ghostty.app/Contents/MacOS/ghostty",
+                      "/Applications/Ghostty.app/Contents/MacOS/ghostty")]
+ITERM2 = [_confirmed(51103, "-zsh", "/bin/zsh"),
+          (51102, "/usr/bin/login -fpl ada /Applications/iTerm.app/Contents/MacOS/ShellLauncher --launch_shell", None,
+           "/usr/bin/login"),
+          _confirmed(51101, "/Applications/iTerm.app/Contents/MacOS/iTerm2",
+                     "/Applications/iTerm.app/Contents/MacOS/iTerm2")]
+TERMINAL_APP = [_confirmed(61103, "-zsh", "/bin/zsh"),
+                (61102, "login -pf ada", None, "/usr/bin/login"),
+                _confirmed(61101, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+                           "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal")]
+DESKTOP_CLAUDE = ("/Users/ada/Library/Application Support/Claude/claude-code/2.1.353/claude.app/Contents/MacOS/claude")
+
+
+class LoginShellTests(unittest.TestCase):
+    # core.set_by_developer reads each parent from the kernel. A parent whose arguments the kernel keeps from devkit
+    # (another account's process) is judged by its executable, which the kernel still gives: a system program such as
+    # a terminal's /usr/bin/login is no agent, so `dev setup` asks the developer its questions in Ghostty and iTerm2.
+    def test_a_login_shell_in_each_terminal_is_the_developers(self):
+        for name, chain in (("Ghostty", GHOSTTY), ("iTerm2", ITERM2), ("Terminal.app", TERMINAL_APP)):
+            with self.subTest(name):
+                self.assertTrue(_kernel_verdict(chain))
+                self.assertTrue(_kernel_verdict([_confirmed(70001, "/bin/bash -s -- --yes", "/bin/bash")] + chain))
+
+    def test_a_login_line_is_judged_by_the_executable_the_kernel_gives(self):
+        from devkit import core
+        line = GHOSTTY[1][1]
+        with mock.patch.object(core, "proc_args", lambda pid: None):
+            with mock.patch.object(core, "exe_path", lambda pid: "/usr/bin/login"):
+                self.assertIs(core.agent_process(line, 48102), False)
+                self.assertIs(core.agent_process("/usr/bin/login", 48102), False)  # the line is the program alone
+            for exe in ("", "/usr/bin/log", "/usr/bin/logi"):  # none, or another program now holds the pid
+                with self.subTest(exe=exe), mock.patch.object(core, "exe_path", lambda pid, e=exe: e):
+                    self.assertIsNone(core.agent_process(line, 48102))
+
+    def test_each_system_program_a_shell_starts_under_is_no_agent(self):
+        # root-owned programs on the read-only system volume that a terminal, a remote login or a switch of account
+        # starts the developer's shell under, each as the kernel answers for it
+        from devkit import core
+        for line, exe in (("/usr/bin/sudo -s", "/usr/bin/sudo"), ("/usr/bin/su - ada", "/usr/bin/su"),
+                          ("/usr/sbin/sshd -i", "/usr/sbin/sshd"),
+                          ("/usr/libexec/sshd-session -R", "/usr/libexec/sshd-session"),
+                          ("/bin/launchctl asuser 501 /bin/zsh", "/bin/launchctl"),
+                          ("/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/MacOS/ARDAgent",
+                           "/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/MacOS/ARDAgent")):
+            with self.subTest(exe), mock.patch.object(core, "proc_args", lambda pid: None), \
+                    mock.patch.object(core, "exe_path", lambda pid, e=exe: e):
+                self.assertIs(core.agent_process(line, 9001), False)
+                self.assertTrue(_kernel_verdict([GHOSTTY[0], (9001, line, None, exe)] + GHOSTTY[1:]))
+
+
+class LoginShellAgentTests(unittest.TestCase):
+    # what must stay an agent when a parent's arguments are out of reach: the kernel's executable, never the line
+    # (text the process sets itself, `exec -a`), decides, and an executable the kernel does not give is unknown
+    def test_an_agent_among_the_parents_is_never_the_developer(self):
+        unreadable_desktop = (7301, DESKTOP_CLAUDE + " --output-format stream-json", None, DESKTOP_CLAUDE)
+        agents = {
+            "a path with spaces the kernel gives nothing for": (7301, unreadable_desktop[1], None, ""),
+            "Claude Desktop's claude, executable only": unreadable_desktop,
+            "Claude Desktop's claude, read whole": _confirmed(7301, unreadable_desktop[1], DESKTOP_CLAUDE),
+            "codex": _confirmed(7302, "/opt/homebrew/bin/codex exec go",
+                                "/opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex",
+                                ["/opt/homebrew/bin/codex", "exec", "go"]),
+            "node running claude-code": _confirmed(
+                7303, "node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js", "/usr/local/bin/node",
+                ["node", "/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js"]),
+            "node whose arguments are out of reach": (7304, "/usr/local/bin/node /Users/ada/My Tools/a b/cli.js",
+                                                       None, "/usr/local/bin/node"),
+            "an agent that names itself login": (7305, "/usr/bin/login -flp ada", None, DESKTOP_CLAUDE),
+            # its script, out of reach, decides: the line's words name none
+            "node in a system folder, arguments out of reach": (7306, "/usr/bin/node /Users/ada/My Tools/a b/cli.js",
+                                                                 None, "/usr/bin/node"),
+            # a path with spaces: the line's first word is no agent's, the kernel's executable is
+            "an agent in a system folder": (7307, "/System/Library/Some Tools/claude --resume", None,
+                                            "/System/Library/Some Tools/claude"),
+        }
+        for name, agent in agents.items():
+            with self.subTest(name):
+                self.assertFalse(_kernel_verdict([_confirmed(7300, "/bin/zsh -c dev setup", "/bin/zsh"), agent]
+                                                 + GHOSTTY))
+
+    def test_an_unreadable_program_outside_the_system_folders_still_counts(self):
+        # the kernel gives the executable but keeps the arguments: only the read-only system folders prove a program
+        # is no agent; anywhere a person, an install or an agent can write, it stays unknown and counts as one
+        from devkit import core
+        for line in ("/Applications/Some Tool.app/Contents/MacOS/some tool --serve", "/usr/local/bin/helper --serve",
+                     "/opt/homebrew/bin/helper", "/Library/Application Support/Tool/helper",
+                     "/System/Volumes/Data/Users/ada/Library/Application Support/Tool/helper --serve",
+                     "/usr/bin/../local/bin/helper", "/private/var/root/helper"):
+            exe = line.split(" --")[0]
+            with self.subTest(exe), mock.patch.object(core, "proc_args", lambda pid: None), \
+                    mock.patch.object(core, "exe_path", lambda pid, e=exe: e):
+                self.assertIsNone(core.agent_process(line, 7310))
+                self.assertFalse(_kernel_verdict([GHOSTTY[0], (7310, line, None, exe)] + GHOSTTY[1:]))
 
 
 class MachineTests(unittest.TestCase):

@@ -868,9 +868,12 @@ def agent_process(args: str, pid=None):
     by their own name, and a process that only names itself an agent (`exec -a claude`: argv[0]) or starts from a
     link named after one is not. The path it started from proves nothing alone: when the kernel keeps no executable
     path (an update deleted the file), an agent-named start path is unknown. Otherwise the line's first word decides;
-    nothing is ever tried on disk. None: a pid whose line starts with an absolute path, which may have spaces in it,
-    that the kernel did not confirm (it exited, a sandbox denies the read, or the pid is another process now): a
-    caller that must not miss an agent counts it as one, one that trusts an agent never does (is_agent_process)."""
+    nothing is ever tried on disk. A process whose arguments the kernel keeps from this account but whose
+    executable it gives, a system program (_system_program: the root-owned /usr/bin/login that Ghostty and iTerm2
+    start the developer's shell with), is no agent. None: a pid whose line starts with any other absolute path, which
+    may have spaces in it, that the kernel did not confirm (it exited, a sandbox denies the read, or the pid is
+    another process now): a caller that must not miss an agent counts it as one, one that trusts an agent never does
+    (is_agent_process)."""
     words = (args or "").split()
     if not words:
         return False
@@ -884,7 +887,31 @@ def agent_process(args: str, pid=None):
         return None if _is_agent_program(path) or _node_agent(path, argv[1:3]) else False
     if _is_agent_program(words[0]) or _node_agent(words[0], words[1:3]):
         return True
-    return None if pid is not None and words[0].startswith("/") else False
+    if pid is None or not words[0].startswith("/"):
+        return False
+    if kernel is None and _system_program(exe_path(pid), line):
+        return False
+    return None
+
+
+# Folders of the read-only, signed system volume on macOS (root-owned system folders on Linux): programs the system
+# ships, where no agent is installed. Never /System/Volumes/ (the data volume, home folders included), /usr/local/,
+# /opt/ or /Library/, where an install, a person or an agent can write.
+_SYSTEM_FOLDERS = ("/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/System/Library/")
+
+
+def _system_program(exe: str, line: str) -> bool:
+    """Is a process whose arguments the kernel keeps from this account (another account's: the root-owned
+    /usr/bin/login that Ghostty and iTerm2 start the developer's shell with, sudo, su, sshd) a system program, by the
+    executable the kernel still gives (exe_path, links resolved)? Its line must start with that executable as a whole
+    word, so a pid another program took since is not; the executable lies in a system folder (_SYSTEM_FOLDERS) and is
+    neither an agent's program nor node, whose script, out of reach, would decide. A path the kernel does not give,
+    or one elsewhere, proves nothing: the caller keeps it unknown."""
+    if not exe or not exe.startswith(_SYSTEM_FOLDERS) or "/../" in exe or "/./" in exe:
+        return False
+    if not line.startswith(exe) or (len(line) > len(exe) and not line[len(exe)].isspace()):
+        return False
+    return not _is_agent_program(exe) and not os.path.basename(exe).casefold().startswith("node")
 
 
 def agent_executable(pid) -> bool:
