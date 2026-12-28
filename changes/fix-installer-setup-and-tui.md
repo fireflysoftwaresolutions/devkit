@@ -2,6 +2,15 @@
 
 ### Added
 
+- `dev pr merge --on-local-evidence --why "<reason>"` merges a PR whose checks GitHub never started for an account
+  limit (a billing lock or a spending limit), on the passed local CI evidence of its head tree and on the record in
+  the audit trail. `--keep-branch` now says when GitHub deletes the remote branch anyway.
+- `DEVKIT_PLAIN=1` prints words instead of the block-letter wordmark in the installer, `dev`, `dev help`, and
+  `dev setup`, for a screen reader, which reads the blocks out one by one. `NO_COLOR` alone keeps the wordmark.
+- `dev install --check-pin` says whether `dev install` would pin the checkout, and changes nothing. The installer
+  runs it before the GitHub sign-in, and `dev setup` before its questions, so a checkout that `dev install` would
+  refuse stops the setup in its first minutes, with the reason and the fix, instead of after 15 to 30 minutes of
+  installing.
 - `dev visual finding move VF-… --to VC-… --why "…"` puts a finding on a capture of its screen as it is now, for a
   screen whose route or steps changed, and `dev visual verify` replays that capture's recipe from then on. It finds
   the finding's element again by its locator, test id, id, selector, or role and name, or takes it from `--element`,
@@ -10,6 +19,29 @@
 
 ### Changed
 
+- `dev setup` always says why it asks nothing (an agent started it, there is no terminal to answer from, or you
+  passed `--yes`) and how to choose instead, with `dev setup` on a line of its own. When devkit sees an agent but the
+  input and output are a terminal, as when it takes your own terminal for an agent's, the notice counts down 10
+  seconds, in which Enter answers the questions there and `Ctrl-C` stops with nothing changed (exit code `2`).
+- The installer names its five steps the same way everywhere. The welcome lists Check this Mac, Install the
+  developer tools, Download devkit, Sign in to GitHub, and Choose your agents and tools, says that in step 5 you
+  choose and review everything before it is installed, and asks for Enter; each step starts with its name, such as
+  `Step 2 of 5 · Install the developer tools`. The GitHub sign-in is three numbered steps, and a step that fails or
+  that you stop is named in the message, with the command that goes on, on a line of its own.
+- `dev install` ends with its outcome first (`✓ devkit 26.12.2 is installed.`,
+  `! … is installed, but 2 parts need you.`, or `✗ … did not finish installing.`), then each part that needs you,
+  with the command that repeats only that part, such as `dev install --only claude`. Failures that share a reason
+  are one line, and a step that linked no skills, or only some of them, no longer shows a check mark. The setup
+  summary wraps a failure's reason, puts commands on lines of their own, and leaves out a Claude Desktop part that
+  was skipped.
+- The wordmark is four rows high and fits an 80-column window. Banners no longer carry the copyright, which
+  `dev version` and the foot of `dev help` still show. In a terminal, `dev install` and `dev doctor` open with a
+  one-line header instead of the banner, and so does the setup's welcome when it would not fit the window or the
+  installer showed the banner already. Without a terminal, with `TERM=dumb`, or without UTF-8, the banner is words.
+- The installer and the setup follow `DEVKIT_THEME` or `COLORFGBG`, and the installer passes the theme it found on
+  to `dev setup`. When neither is set, as in macOS Terminal and Ghostty, the colors read on white and on black alike,
+  and help text takes the terminal's own text color instead of a faint one that was hard to read on white.
+- `dev` in a workspace with no projects shows `dev new <name>` and `dev clone <owner/repo>`, the two ways to start.
 - `dev install` opens the Claude Desktop extension's installer only when you are at the Mac: in your own terminal, or
   through `dev setup`. When a coding agent or a scheduled job runs it, it prints the bundle's path and how to install
   it by hand: double-click it, or drag it onto Claude Desktop → Settings → Extensions. When macOS cannot open the
@@ -28,6 +60,21 @@
 - In Ghostty and iTerm2, `dev setup` and the installer ask their questions again instead of taking every default,
   and the actions only you may take from your own terminal are no longer refused. devkit 26.12.0 and 26.12.1 took
   the shell these terminals start through `/usr/bin/login` for a coding agent.
+- Without network, `dev install` pins a verified release again from an intact pinned copy of the same commit and
+  tree that GitHub confirmed as that release when it was pinned. Before, it refused every release it could not
+  check on GitHub.
+- The installer no longer loops on the GitHub sign-in when the GitHub CLI has an expired token for another host,
+  such as GitHub Enterprise, or an older second account: it asks only about github.com.
+- `dev update` from 26.12.0 and older no longer stops at the commit template question, because `dev install --yes`
+  asks nothing. When the installer moved the checkout to a newer release but the agents still run the old one, the
+  installer's last words and the setup's quit and failure messages say so and name the `bin/dev install` that
+  finishes the update, and `dev doctor` reports it.
+- The setup summary no longer says devkit is ready when a required part of `dev install` failed: it names the parts.
+- The installer stops with `brew link python` when Homebrew's Python is not linked, refuses a Rosetta terminal before
+  its welcome, waits for no Enter with `--yes`, keeps an argument with spaces whole in the command it gives to run
+  again, and keeps the error of a full disk at its start. `dev setup` finds Claude Desktop in `~/Applications` too,
+  and a Claude Desktop part that fails no longer keeps devkit from being ready. `dev update` on a branch with no new
+  commits pulls it and reinstalls nothing, unless an earlier install did not finish.
 - A hook that finds the session's records busy, or on a read-only or full disk, no longer files a devkit bug. It
   logs a line in `hooks.log` and keeps what a busy record kept it from recording: a
   crew launch, a member's start, and the files a read-only member wrote are applied at the session's next hook
@@ -61,6 +108,24 @@
 - `dev visual verify` no longer judges a finding on a 404 page. When the replayed page answers 404 Not Found or 410
   Gone and the original did not, the finding keeps its status, and the message names `dev visual finding move` and
   `--accept --on` (#148, #158).
+- A crew member that records its closed step again with `dev progress step` (the commit's id added, a corrected
+  Check) keeps the step closed when its report lands, so the tech lead no longer closes the same step twice.
+- A `Waived proof: dev ci --run — <why>` line in the brief file that the launch prompt names, inside the session's
+  scratchpad, meets the proof, so the member is no longer sent back for a run its brief forbids.
+- In a permission mode that checks your rules, a crew member that pipes a proof (`dev test prove … | tail`) hears
+  before the call runs that it must run the proof alone, instead of being sent back after its report.
+- A short continuation such as `go on`, `carry on`, or `continúa` takes the reply language of your earlier messages,
+  whatever language its few words are in.
 - The other open reports were fixed in 26.12.1: `dev test` (#127, #132, #133, #136, #138, #139, #145, #149,
   #151, #152, #153, #154, #155, #159, #160), `dev visual` (#134, #135, #140, #146, #156, #157), and the crew
   (#161, #162).
+
+### Security
+
+- With `--yes`, the installer clears the administrator sign-in it cached for Homebrew's installer (`sudo -k`) right
+  after that installer and again when it ends, so the setup, `brew bundle`, npm's install scripts, and the agents'
+  installers that run later never inherit it. A sign-in you made before is left alone. The installer calls
+  `/usr/bin/sudo` by its absolute path, never a `sudo` that comes first on your `PATH`.
+- Without network, `dev install` accepts a release only from a pinned copy that GitHub confirmed when it was pinned.
+  That record is a file your user owns, like the local CI evidence, so a program that can write your home folder
+  could forge it; that grants it nothing it could not do already. `SECURITY.md` says more.

@@ -119,6 +119,23 @@ What it does not protect:
   for the call's own shell is what makes a copy useless elsewhere. Transcripts and Codex rollouts, which the agents
   keep, can hold the token after its call closed, when it names nobody.
 
+### What the installer does with administrator rights and pinned releases
+
+- **The administrator sign-in under `--yes`.** With `--yes`, Homebrew's installer cannot ask for your password, so
+  `install.sh` asks for it once, through `sudo`, before Homebrew installs. When you had not signed in to `sudo`
+  already, the installer clears that sign-in (`sudo -k`) right after Homebrew's installer, whatever its result, and
+  again when the installer ends (a failed step, `Ctrl-C`, or the end). The setup, `brew bundle`, npm's install
+  scripts, and the agents' installers that run after it never inherit it. A sign-in you made before is left alone.
+  The installer's only `sudo` is `/usr/bin/sudo`, by its absolute path, never one that comes first on your `PATH`.
+- **A release pinned again without network.** `dev install` pins a release only when GitHub (`origin`) has its tag
+  on the same commit, and it always asks `origin` when `origin` answers. When `origin` cannot be reached, it pins the
+  release again only from an intact pinned copy of the same commit and tree that `origin` confirmed as that release
+  when it was pinned. That record is the copy's manifest in `~/.local/share/devkit/releases/`, a file your user owns,
+  like the local CI evidence in `~/.local/state/devkit/ci/`. A person or program that can write your home folder
+  could forge it and have a commit pinned as a release while offline. That grants nothing it did not have already:
+  it could change the pinned copy, your agents' hooks, or your shell's startup files directly. Such a forgery is an
+  attack that needs an already compromised account, so it is out of [scope](#scope) for reports.
+
 ## Supported versions
 
 | Version | Supported |

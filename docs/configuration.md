@@ -129,8 +129,9 @@ repositories that are no longer in place.
 #### Reply language
 
 With `language` set to `auto`, agents reply in the language of your latest message. When that message is too short or
-unclear to tell (`ok`, `continue`, a command), they use the language of your earlier messages, and American English
-when there is none. A locale (`es-ES`, `en-US`, …) fixes the reply language whatever language you write in.
+unclear to tell (`ok`, `continue`, `go on`, `continúa`, a command), they use the language of your earlier messages,
+whatever language its few words are in, and American English when there is none. A short question in another
+language, such as `¿cómo vamos?`, still switches to that language. A locale (`es-ES`, `en-US`, …) fixes the reply language whatever language you write in.
 
 | Follows the reply language | Stays in American English |
 | --- | --- |
@@ -469,12 +470,13 @@ Never edit the generated files directly; the next install overwrites them, and `
 | `BITBUCKET_TOKEN`, or `BITBUCKET_USERNAME` and `BITBUCKET_APP_PASSWORD` | `dev ci status` for Bitbucket Pipelines, and the Bitbucket sign-in check of `dev doctor` |
 | `AZURE_DEVOPS_EXT_PAT` | `dev ci status` for Azure Pipelines and the `az devops` CLI (`AZURE_DEVOPS_PAT` works too for `dev ci status`) |
 | `DEVKIT_NO_NOTIFY=1` | No progress notifications from that process; security notices, such as an extension accepted, still show |
-| `DEVKIT_THEME=dark\|light` | The colors of the banner and the `dev setup` wizard for a dark or a light terminal. Otherwise devkit reads `COLORFGBG`; when neither is set, as in macOS Terminal, it uses colors that read on both light and dark backgrounds |
+| `DEVKIT_THEME=dark\|light` | The colors of the installer (`install.sh`), the banner, and the `dev setup` wizard for a dark or a light terminal. Otherwise devkit reads `COLORFGBG` (a background of `7` or `15` is light). The installer passes the theme it found on to `dev setup`. When neither is set, as in macOS Terminal and Ghostty, the colors read on white and on black alike, and help text takes the terminal's own text color |
+| `DEVKIT_PLAIN=1` | Words only: the installer, `dev`, `dev help`, and `dev setup` print `devkit <version>` and the tagline instead of the block-letter wordmark, which a screen reader reads out block by block. Any value but `0` turns it on. devkit prints the same words without a terminal, with `TERM=dumb`, or when the output is not UTF-8 |
 | `DEVKIT_FROM_AGENT=<id>` | Set by the hooks on a subagent's `dev progress` and `dev crew` commands, so they write to its lane; never set it yourself |
 | `DEVKIT_NO_CI_WATCH=1` | No automatic `dev ci watch` after a push or PR from that process |
 | `DEVKIT_SCOPE=all` | Check every turn with the status block and required skills, not only development turns |
 | `DEVKIT_NO_AUTOSYNC=1` | No queued background syncs from that process; bulk operations push once at the end |
-| `NO_COLOR` | Plain output without colors |
+| `NO_COLOR` | Output without colors; the wordmark stays (`DEVKIT_PLAIN` removes it) |
 | `DEVKIT_SESSION`, `DEVKIT_AGENT` | Set by devkit in Claude Code sessions (and `DEVKIT_AGENT=job` in scheduled jobs) so `dev progress`, the work-item changelog, and the audit trail know the session and agent; do not set them yourself |
 | `DEVKIT_JOB` | Set to the job's name while a scheduled job runs |
 | `CODEX_HOME` | Codex home (default `~/.codex`) |

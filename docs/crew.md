@@ -266,7 +266,9 @@ time? Work counts only when it is the step's:
 
 - A `dev progress step` or note of such a lane that names the step, or that names no step or a step the lane does not
   hold, given while the lane held no other open step. A lane holds a step from when it takes it until the step is
-  done, so a step assigned to the lane later does not hide work the lane did before.
+  done, so a step assigned to the lane later does not hide work the lane did before. A `dev progress step` given
+  while the step it names was already done is not work on it: it restates that close (the commit's id added to the
+  evidence, a corrected Check), so the member's later report leaves the step closed.
 - A file such a lane or a helper it launched wrote with an edit tool, a file the shell call of a review-only or
   read-only lane (or of such a helper) wrote, which write detection records, or a file the tech lead wrote with an
   edit tool, when the file is the step's: a file of its scope in a checkout of the project, never the same path in
@@ -989,7 +991,11 @@ the reviewer of that work is told to run the proof again.
 
 With no record, the gates refuse the call as before: the wrapper killed the command, the command never ran, or its
 call carried no token (a permission mode that checks your rules). Then nothing but the shell's code is left, which
-says nothing about the proof, so a positive report needs the proof run alone. `dev progress step` is the exception: when the member's lane
+says nothing about the proof, so a positive report needs the proof run alone. For a call without its token, the
+PreToolUse hook warns the member before the call runs: a member's call that runs a proof of its procedure piped into a
+filter, behind a redirect, inside a compound command, or inside another program's command gets advice to run the
+proof as a command of its own (a `cd <folder> &&` before it is fine). A call that carries its token gets no advice,
+because the proof records its own result. `dev progress step` is the exception: when the member's lane
 holds the update that same command recorded (its text and Check) since the call started, the gate takes that record
 as the proof, and the audit trail keeps the warning that the pipe hid the command's exit code. As for every proof,
 the latest call decides: an earlier step of the lane, even one with the same text, never stands in for a later call
@@ -1002,7 +1008,10 @@ the proofs gate for the member, with either of these:
 - A line in the brief, on a line of its own: `Waived proof: dev ci --run — <why>`. The reason is a sentence of at
   least 15 characters; a colon, a hyphen, or "because" can stand for the dash, and the line can be a list item with
   bold text. Only a brief the main session launched counts, never one a member wrote for its helper, and no other
-  proof can be waived. The same line in a message the tech lead sends that member (`dev crew answer`,
+  proof can be waived. A brief that reaches the member through a file counts too: when the launch prompt names a
+  file inside the session's scratchpad (`Read the whole brief at <path>`), the launch reads that file before the
+  member starts and records the waiver it holds. A file outside the scratchpad, a link that leads out of it, and a
+  line written into the file after the launch do not count. The same line in a message the tech lead sends that member (`dev crew answer`,
   `dev crew ask --to`) counts too; one the member writes does not.
 - A passed `dev ci --run` or `dev ci --run --resume` on exactly the tree the member leaves, such as the tech lead's
   run after integration. devkit writes that record only after every step passed.

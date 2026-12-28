@@ -177,7 +177,8 @@ its output goes to `~/.local/state/devkit/logs/install.log` (the installer) or `
 In Ghostty or iTerm2, devkit 26.12.0 and 26.12.1 took your own terminal for a coding agent. `dev setup` and the
 installer then asked nothing and took every default, and each action only you may take, from your own terminal, was
 refused as if an agent had asked for it. devkit 26.12.2 fixes this: update with `dev update`, then run `dev setup`
-again to make the choices it skipped.
+again to make the choices it skipped. Should devkit take your terminal for an agent's again, `dev setup` now says so
+and counts down 10 seconds first: press Enter to answer the questions there.
 
 The cause: these terminals start your shell through `/usr/bin/login`, a program owned by root whose arguments macOS
 does not show to your account. devkit counts a parent process it cannot read as a possible agent, to be safe. It now

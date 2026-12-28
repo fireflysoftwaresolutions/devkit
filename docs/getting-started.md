@@ -22,34 +22,39 @@ share a handoff repository, and lists every file devkit touches. When devkit is 
 ## Your first install, step by step
 
 This walk-through is for a first install on your own Mac, even if you have never used a terminal. It takes one
-command and a few presses of Return. Have your Mac's login password and your GitHub account at hand.
+command and a few presses of Enter, the key labeled return on a Mac keyboard. Have your Mac's login password and
+your GitHub account at hand.
 
-1. **Open Terminal.** Press Command-Space, type `Terminal`, and press Return. A window with a text prompt opens.
-2. **Paste the install command, then press Return:**
+1. **Open Terminal.** Press Command-Space, type `Terminal`, and press Enter. A window with a text prompt opens.
+2. **Paste the install command, then press Enter:**
 
    ```bash
    curl -fsSL https://raw.githubusercontent.com/fireflysoftwaresolutions/devkit/main/install.sh | bash
    ```
 
-   The installer first lists its five steps, says that nothing has changed yet, and waits: press Return to start,
-   or `Ctrl-C` to stop with nothing changed. Each step then shows `N of 5` and its name. On an Intel Mac without
-   Homebrew, the first step stops and says why; nothing is changed.
-3. **Homebrew, git, Python, and the GitHub CLI.** If your Mac has no Homebrew yet, its installer asks for your Mac
-   password: type it and press Return. Nothing appears while you type; that is normal. This step takes the longest
-   of all, because it also installs Apple's command line tools. Each tool then shows a line with `✓`. The output of
-   git and Homebrew goes to `~/.local/state/devkit/logs/install.log`; the screen shows a line from it only when a
-   step fails.
-4. **devkit.** The installer downloads devkit into `~/Development/fireflysoftwaresolutions/devkit` and shows
-   `✓ Downloaded devkit …`.
-5. **GitHub sign-in.** devkit keeps your project notes in a private GitHub repository, so it needs your GitHub
-   account. Your browser opens GitHub: paste the one-time code the terminal shows, then choose **Authorize** (and
-   your company's organization, when it is listed). If the sign-in does not finish, the installer says why and offers
-   to try again; it never goes on without GitHub.
-6. **Your choices.** A full-screen page shows what the wizard found on your Mac, with **Recommended setup**
-   selected: press Return. It then asks **Which coding agents do you want to use?** The answers are Claude Code and
-   Codex, Claude Code only, or Codex only, with the account each one needs. On a Mac with no projects yet, it then asks **Stacks you
-   work in**, with Python and Node / TypeScript already selected. The review shows every answer: press a number from
-   1 to 8 to change a section, or Return to **Apply**.
+   The installer first lists its five steps by name (**Check this Mac**, **Install the developer tools**,
+   **Download devkit**, **Sign in to GitHub**, and **Choose your agents and tools**). It says that in step 5 you
+   choose and review everything before it is installed, and that nothing has changed yet. Press Enter to start, or
+   `Ctrl-C` to stop with nothing changed. Each step then starts with its number and the same name, such as
+   `Step 1 of 5 · Check this Mac`. On an Intel Mac without Homebrew, the installer stops before this list and says
+   why; nothing is changed.
+3. **Install the developer tools.** devkit needs git, Python, and the GitHub CLI, and Homebrew installs them. If
+   your Mac has no Homebrew yet, its installer asks for your Mac password: type it and press Enter. Nothing appears
+   while you type; that is normal. This step takes the longest of all, because it also installs Apple's command line
+   tools. Each tool then shows a line with `✓`. The output of git and Homebrew goes to
+   `~/.local/state/devkit/logs/install.log`; the screen shows a line from it only when a step fails.
+4. **Download devkit.** The installer downloads devkit into `~/Development/fireflysoftwaresolutions/devkit` and
+   shows `✓ Downloaded devkit …`.
+5. **Sign in to GitHub.** devkit keeps your project notes in a private GitHub repository, so it needs your GitHub
+   account. The installer lists three numbered steps: press Enter when the GitHub CLI asks, and your browser opens
+   GitHub; enter the one-time code from the line that starts with `First copy` (a recent GitHub CLI copies it for
+   you, so you can paste it); then choose **Authorize** (and your company's organization, when it is listed). If the
+   sign-in does not finish, the installer says why and offers to try again; it never goes on without GitHub.
+6. **Choose your agents and tools.** A full-screen page shows what the wizard found on your Mac, with
+   **Recommended setup** selected: press Enter. It then asks **Which coding agents do you want to use?** The answers
+   are Claude Code and Codex, Claude Code only, or Codex only, with the account each one needs. On a Mac with no
+   projects yet, it then asks **Stacks you work in**, with Python and Node / TypeScript already selected. The review
+   shows every answer: press a number from 1 to 8 to change a section, or Enter to **Apply**.
 7. **Installing on its own.** Each install step shows a spinner while it runs and `✓` when it is done, for 10 to 20
    minutes. These steps ask nothing, so you can leave the Mac. `Ctrl-C` stops the step in front of you and asks
    whether to skip it, try it again, or stop the setup.
@@ -97,9 +102,13 @@ exec zsh
 dev doctor
 ```
 
-In a terminal, the installer first lists its five steps and waits for Return: nothing on the Mac changes before that,
-and `Ctrl-C` there stops it with nothing changed (exit code `1`). With `--yes`, or without a terminal, it starts at
-once. Each step then shows `N of 5` and its name. git's and Homebrew's own output goes to
+In a terminal, the installer first lists its five steps (Check this Mac, Install the developer tools, Download
+devkit, Sign in to GitHub, Choose your agents and tools), says that in step 5 you choose and review everything before
+it is installed, and waits for Enter: nothing on the Mac changes before that, and `Ctrl-C` there stops it with
+nothing changed (exit code `1`). With `--yes`, or without a terminal, it starts at once. Each step then starts with
+the same name, such as `Step 2 of 5 · Install the developer tools`. A step that does not finish is named in the
+message, `✗ Step 3 of 5 did not finish: Download devkit` or `Stopped during step 3 of 5, Download devkit.`, with the
+reason and the command that goes on, on a line of its own. git's and Homebrew's own output goes to
 `~/.local/state/devkit/logs/install.log`, and the screen shows a line from it only when a step fails. When the setup
 wizard has run, the installer adds nothing after the wizard's summary and exits with its code. It is safe to run
 again. In order, it:
@@ -159,11 +168,14 @@ curl -fsSL https://raw.githubusercontent.com/fireflysoftwaresolutions/devkit/mai
 | `DEVKIT_REPO` | The repository to clone, for example your fork (default `https://github.com/fireflysoftwaresolutions/devkit.git`) |
 | `DEVKIT_REF` | A tag or branch to check out instead of the newest release |
 | `GH_TOKEN` | A GitHub token, read by the GitHub CLI; signs in an install that has no terminal |
+| `DEVKIT_THEME` | `dark` or `light`: the colors for your terminal's background, when the terminal does not say (Terminal.app does not). The setup wizard gets it too; see [Configuration › Environment variables](configuration.md#environment-variables) |
+| `DEVKIT_PLAIN` | `1`: words only, no block-letter wordmark, for a screen reader |
 
 ### Without a terminal
 
 In CI or a provisioning script, nothing can answer questions, so the installer runs without them: it starts at once,
-Homebrew's installer runs with `NONINTERACTIVE=1` (it needs passwordless `sudo` then), and the wizard gets `--yes`.
+Homebrew's installer runs with `NONINTERACTIVE=1` (it needs passwordless `sudo` then), and the wizard gets `--yes`
+and says at the start why it asks nothing.
 The GitHub sign-in needs a person, or a `GH_TOKEN`: without either, the installer downloads devkit, skips the sign-in
 and the wizard, says how to finish, and exits with code `2`. The wizard skips the agents' sign-ins too: its summary
 lists `claude auth login` and `codex login` under **To finish**, and it exits with `0` when every required step is
@@ -307,9 +319,13 @@ When the input or output is not a terminal (a pipe or a script), when `TERM` is 
 uses plain line prompts instead: each question shows its default in brackets, and Enter keeps it. `--yes` accepts
 every default without asking; in a terminal, the sign-ins still ask, one line each
 (`Sign in to Codex: 1 browser, 2 code, 3 later [1]`), because a sign-in has no default. When nothing can answer (the input
-is not a terminal), the line prompts say so at the start and take every default, as with `--yes`. To get the line prompts in a
-terminal, run `TERM=dumb dev setup`. With `--yes`, the stacks are your saved ones, else the ones found in your
-projects, and otherwise Python and Node.
+is not a terminal) or an agent started the setup, the line prompts take every default, as with `--yes`. Whenever the
+setup asks nothing, it starts with a notice that says why and how to choose instead. When devkit sees an agent but
+the input and output are a terminal, as when it takes your own terminal for an agent's, the notice counts down 10
+seconds first: press Enter to answer the questions, or `Ctrl-C` to stop with nothing changed (see
+[Commands › `dev setup`](commands.md#dev-setup--y---skip-packages---resume---preview--dev-setup-prompt--commit-template--shell---remove--y)).
+To get the line prompts in a terminal, run `TERM=dumb dev setup`. With `--yes`, the stacks are your saved ones, else
+the ones found in your projects, and otherwise Python and Node.
 
 `Ctrl-D` at a line prompt is an answer, as `Ctrl-C` is at that prompt: at a sign-in or the settings lock it means
 **Skip for now**, and at the summary's menu it means **Finish**. During the questions, before anything is applied, it
@@ -391,7 +407,10 @@ session at once. That is why `dev install` first makes a **pinned copy**: a read
   records which copy is installed and which checkout it came from.
 - **What it pins.** Only a commit that has earned it: a **release**, a `vYY.MM.PATCH` tag that GitHub has on the same
   commit (what the installer and `dev update` check out), or a commit whose **tests passed on this Mac**
-  (`bin/dev ci --run` in the checkout). Anything else is refused with the reason and the way forward.
+  (`bin/dev ci --run` in the checkout). Anything else is refused with the reason and the way forward. Without
+  network, GitHub cannot confirm a release, so `dev install` pins it again only from an intact pinned copy of the
+  same commit and tree that GitHub confirmed when it was pinned; otherwise it says to connect and run it again. See
+  [Security policy › What the installer does with administrator rights and pinned releases](../SECURITY.md#what-the-installer-does-with-administrator-rights-and-pinned-releases).
 - **What it refuses.** Tracked files with changes that are not committed, because the copy is made from git and would
   not match what is on disk, and code that does not compile, because the hooks would then fail open.
 - **Installing anyway.** `dev install --unverified --why "<reason>"` pins a commit that is neither a release nor
@@ -632,7 +651,7 @@ and ask once in a terminal:
   Go on? [Y/n]
 ```
 
-Press Return to go on, or type `n` to stop with nothing changed; `--yes` goes on without asking. The end of the
+Press Enter to go on, or type `n` to stop with nothing changed; `--yes` goes on without asking. The end of the
 install lists the sessions that still have another devkit's hooks, after anything that did not finish. Restart each
 session on the list. Until you do, a session still on the older devkit leaves every setting devkit manages alone:
 the agents' settings and hooks, `CLAUDE.md`, `AGENTS.md`, and the global git config stay as the new release wrote

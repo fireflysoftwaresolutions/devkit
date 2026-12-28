@@ -52,7 +52,18 @@ need attention, similar ones grouped, each with the command that fixes it.
   dev status · dev ls · dev dashboard · dev help
 ```
 
-In a narrow terminal the wordmark becomes one line.
+In a workspace with no projects yet, it shows the two ways to start instead:
+
+```text
+  Workspace ────────────────────────────────────────────────────────────────────
+  No projects yet.
+    dev new <name>              starts a project
+    dev clone <owner/repo>      brings one in from GitHub
+```
+
+In a terminal narrower than 64 columns the wordmark becomes one line. With `DEVKIT_PLAIN=1`, without a terminal,
+with `TERM=dumb`, or without UTF-8, it prints `devkit <version>` and the tagline in words; `NO_COLOR` keeps the
+wordmark. See [Configuration › Environment variables](configuration.md#environment-variables).
 
 ## Projects
 
@@ -1779,8 +1790,26 @@ repository, the agents' permission modes, your stacks, your git hosts and the co
 (and whether to start it at the end), automation, and the settings lock. It shows the review and applies it only after
 you choose **Apply**: the packages for your stacks, hosts, and clouds, each chosen agent that is missing, `dev install`,
 Docker; then the sign-in panels, the settings lock, and `dev doctor`, and a summary with the command for each item
-left. Run it again to change your choices. Without a terminal (an agent's call), it uses saved choices or detected
-defaults, and reports missing login, trust, sudo, or host permissions without claiming setup completed.
+left. Run it again to change your choices.
+
+It asks nothing when an agent started it, when there is no terminal to answer from, or with `--yes`. It then takes
+the recommended answer to each question (with `--yes`, it keeps the settings you saved before; for a setup that did
+not finish, the answers you saved), and reports missing login, trust, sudo, or host permissions without claiming
+setup completed. It always starts with a notice that says why it asks nothing and how to choose instead:
+
+```text
+  ! No questions this time: devkit takes the recommended answer to each.
+    Why: devkit was started by an agent (Claude Code), not by you.
+    Press Enter to answer the questions here, or Ctrl+C to stop.
+    To choose later, run this in your own terminal:
+      dev setup
+    Going on in 10 seconds.
+```
+
+The countdown runs only when an agent is detected and both the input and the output are a terminal, so a person may
+be there, for example when devkit takes your own terminal for an agent's. Enter opens the questions there, `Ctrl-C`
+stops with `Nothing changed.` and exit code `2`, and when the 10 seconds are up it goes on with the recommended
+answers. Without the countdown, the notice names `dev setup` to run in a terminal of your own.
 
 | Option | Effect |
 | --- | --- |
@@ -1790,7 +1819,7 @@ defaults, and reports missing login, trust, sudo, or host permissions without cl
 | `--skip-packages` | Skip toolchain packages for this run; bootstrap prerequisites and selected-agent installers still apply |
 
 Exit codes: `0` devkit is ready (sign-ins may be left), `1` a required step failed or you quit before applying, `2`
-not signed in to GitHub, `130` paused by you. See
+not signed in to GitHub or stopped during the notice's countdown, `130` paused by you. See
 [When a step fails or you stop it](getting-started.md#when-a-step-fails-or-you-stop-it).
 
 `dev setup prompt` sets up only the [prompt helper](getting-started.md#the-prompt-helper): it says what it changes,
@@ -2068,10 +2097,27 @@ installed release, so a session that started before the install runs it too. It 
 release or test evidence, your saved settings, and the host's permissions still apply. See
 [Getting started › The pinned copy](getting-started.md#the-pinned-copy).
 
-Its last lines say how it ended: whether devkit is installed, each thing that did not finish and why, and the running
-sessions that still have the hooks of another devkit. It exits with `0` when everything finished, `3` when devkit is
-installed but something did not finish (a skill whose source could not be reached, a plugin, an optional tool), `1` when it
-stopped or a required step failed, and `2` when the configuration is invalid. One install runs at a time on a Mac: a
+In a terminal it opens with a one-line header, `✦ devkit  install`, instead of the banner. Its last lines give the
+outcome first: `✓ devkit <version> is installed.` with a reminder to open a new Terminal window,
+`! devkit <version> is installed, but 2 parts need you.`, or `✗ devkit <version> did not finish installing.` with
+the reason. Each part that needs you follows on a row of its own, `✗` for a required part and `!` for an optional
+one, with what went wrong (failures that share a reason are one row) and the command that repeats only that part:
+
+```text
+  ! devkit 26.12.2 is installed, but 2 parts need you.
+
+  ✗ Claude Code                  frontend-design and impeccable: claude did not answer
+      Fix: dev install --only claude
+  ! Documentation checks         not installed: lychee, vale. dev docs check skips them
+      Fix: dev install --only docs
+
+  Each command is safe to repeat. dev doctor checks every part again.
+```
+
+Then come the running sessions that still have the hooks of another devkit. It exits with `0` when everything
+finished, `3` when devkit is installed but something did not finish (a skill whose source could not be reached, a
+plugin, an optional tool), `1` when it stopped or a required step failed, and `2` when the configuration is invalid.
+One install runs at a time on a Mac: a
 second one changes nothing and says so. When the copy cannot be written (a full disk), the installed one stays.
 Running it again after a stop is safe, and `dev doctor` says when the last install did not reach its last step.
 
