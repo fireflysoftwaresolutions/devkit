@@ -1239,16 +1239,36 @@ def is_active(path) -> bool:
 
 # --------------------------------------------------------------------------- misc
 
+class LockUnavailable(Refusal, OSError):
+    """Lock could not open its lock file: the state folder cannot be written (read-only, a full disk) or the file
+    belongs to another user (a `sudo dev …` run). A refusal, so `dev <command>` says which file and how to repair it
+    instead of crashing; an OSError, so a caller that fails open on one still does."""
+
+
 class Lock:
-    """Advisory file lock in STATE/locks. `with Lock('sync', wait=30) as ok:`."""
+    """Advisory file lock in STATE/locks. `with Lock('sync', wait=30) as ok:`. An flock needs no write access to its
+    file: one the user can only read still locks. Raises LockUnavailable when the file cannot be opened at all."""
 
     def __init__(self, name: str, wait: float = 0):
         self.path = STATE / "locks" / f"{name}.lock"
         self.wait, self.fd = wait, None
 
+    def _open(self) -> int:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            return os.open(str(self.path), os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError as e:
+            try:  # a lock file there that this user cannot write (another user's, a read-only folder)
+                return os.open(str(self.path), os.O_RDONLY)
+            except OSError:
+                pass
+            raise LockUnavailable(
+                f"devkit cannot open its lock file {tilde(self.path)}: {e.strerror or e}",
+                fix=f"make {tilde(self.path.parent)} writable by you and free space on its disk (after a `sudo dev` "
+                    f"run: sudo chown -R \"$USER\" {tilde(STATE)}), then run the command again") from e
+
     def __enter__(self) -> bool:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.fd = open(self.path, "w")
+        self.fd = self._open()
         deadline = time.time() + self.wait
         while True:
             try:
@@ -1256,7 +1276,7 @@ class Lock:
                 return True
             except OSError:
                 if time.time() >= deadline:
-                    self.fd.close()  # busy: a caller that enters by hand and leaves on False never exits
+                    os.close(self.fd)  # busy: a caller that enters by hand and leaves on False never exits
                     self.fd = None
                     return False
                 time.sleep(0.25)
@@ -1270,7 +1290,7 @@ class Lock:
         except (OSError, ValueError):
             pass
         finally:
-            fd.close()
+            os.close(fd)
 
 
 def fmt_ts(ts) -> str:
@@ -1563,7 +1583,16 @@ def _lock_file(lock: Path, wait: float):
     again on the file the path names now. In a hook, `wait` ends by its deadline too (budget.wait)."""
     deadline = time.monotonic() + budget.wait(wait)
     while True:
-        fd = os.open(str(lock), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fd = os.open(str(lock), os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as e:  # a lock file this user can only read still locks (an flock needs no write access)
+            try:
+                fd = os.open(str(lock), os.O_RDONLY)
+            except OSError:
+                raise LockUnavailable(
+                    f"devkit cannot open its lock file {tilde(lock)}: {e.strerror or e}",
+                    fix=f"make {tilde(lock.parent)} writable by you and free space on its disk, then run the "
+                        f"command again") from e
         try:
             got = _flock_within(fd, max(0.0, deadline - time.monotonic()))
             if got and _names(lock, fd):

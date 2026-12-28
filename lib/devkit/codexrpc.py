@@ -28,8 +28,12 @@ class CodexRPC:
         self.timeout, self._id = timeout, 0
         self.p = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, text=True, bufsize=1)
-        self.call("initialize", {"clientInfo": {"name": "devkit", "title": "devkit", "version": core.VERSION}})
-        self._send({"method": "initialized"})
+        try:
+            self.call("initialize", {"clientInfo": {"name": "devkit", "title": "devkit", "version": core.VERSION}})
+            self._send({"method": "initialized"})
+        except BaseException:  # the caller gets no object to close: the process and its pipes end here
+            self.close()
+            raise
 
     def _send(self, msg):
         self.p.stdin.write(json.dumps(msg) + "\n")
@@ -60,13 +64,25 @@ class CodexRPC:
         raise CodexError(f"{method}: timed out")
 
     def close(self):
+        """Stop the app-server: terminate it, kill it when it has not ended 5 seconds later, wait for it, and close
+        both pipes (a wait alone leaves them open)."""
+        p = getattr(self, "p", None)
+        if p is None:
+            return
         try:
-            self.p.terminate()
-            self.p.wait(timeout=5)
+            p.terminate()
+            p.wait(timeout=5)
         except Exception:
             try:
-                self.p.kill()
+                p.kill()
+                p.wait(timeout=5)
             except Exception:
+                pass
+        for pipe in (p.stdin, p.stdout):
+            try:
+                if pipe:
+                    pipe.close()
+            except Exception:  # a pipe whose last write the ended process never read (a broken pipe on flush)
                 pass
 
     def __enter__(self):

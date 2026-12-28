@@ -133,7 +133,10 @@ class CrashTests(BugState, unittest.TestCase):
             rc, _, err = dev("version")
         self.assertEqual(rc, 70)
         self.assertNotIn("Traceback", err)
-        self.assertEqual(err, "devkit: automatic bug report storage unavailable\n")
+        first, said = err.splitlines()  # the storage line, then what failed, by its class: never its raw message
+        self.assertEqual(first, "devkit: automatic bug report storage unavailable")
+        self.assertIn("ValueError in `dev version`", said)
+        self.assertNotIn(": x", said)
 
     def test_crash_handler_survives_a_corrupt_cache(self):
         bugs.BUGS.mkdir(parents=True)

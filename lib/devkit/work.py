@@ -1206,10 +1206,63 @@ def _abort(reason: str, files=(), keep=()) -> bool:
     return rc == 0
 
 
+STALE_INDEX_LOCK = 10  # seconds an index lock that no git works on stands still before it counts as a killed git's
+
+
+def _held_open(path: Path):
+    """Does any process have `path` open (lsof)? -> True, False, or None when lsof could not tell."""
+    rc, out, _ = core.sh(["lsof", "-t", "--", str(path)], timeout=20)
+    if rc == 0 and out.strip():
+        return True
+    return False if rc == 1 and not out.strip() else None
+
+
+def _git_works_in(root: Path):
+    """Does a git process run with its working folder in `root` (lsof)? git moves to the top of the repository it
+    works on, `git -C` too, and holds the index lock for as long as it runs, even with the file closed (`git commit`
+    while its editor is open). -> True, False, or None when lsof could not tell."""
+    rc, out, _ = core.sh(["lsof", "-a", "-c", "git", "-d", "cwd", "-Fn"], timeout=20)
+    if rc not in (0, 1):
+        return None
+    top = core.real(root)
+    return any(ln[1:] == top or ln[1:].startswith(top + os.sep) for ln in out.splitlines() if ln.startswith("n"))
+
+
+def recover_index_lock(where: str) -> bool:
+    """The index lock (.git/index.lock) a git killed while it wrote the index left in the handoff repository: devkit's
+    own timeout kills one, and so do a full disk and a Mac that loses power. While it stays, every `git add`, commit,
+    pull and `git reset` of this checkout fails, and a sync finds nothing to commit. Remove it under _repo_lock (no
+    devkit git works on the checkout meanwhile), only when no process has it open, no git process works in the
+    repository (a person's included) and it has not changed for STALE_INDEX_LOCK seconds, and record it. When lsof
+    cannot tell, it stays. `where`: what found it. -> whether it removed one."""
+    lock = HANDOFF / ".git" / "index.lock"
+    if not lock.is_file():
+        return False
+    with _repo_lock(wait=0) as got:  # busy: a devkit git may be writing the index right now
+        try:
+            age = time.time() - lock.stat().st_mtime
+        except OSError:
+            return False
+        if not got or age < STALE_INDEX_LOCK or _held_open(lock) is not False or _git_works_in(HANDOFF) is not False:
+            return False
+        try:
+            lock.unlink()
+        except OSError:
+            return False
+    from . import audit, ui
+    why = (f"removed .git/index.lock, which a git process that was stopped left in the handoff repository (last "
+           f"written {core.ago(time.time() - age)}); until then no commit or pull of it could run ({where} found it)")
+    audit.record("handoff.index-lock", core.handoff_repo() or "handoff", why)
+    ui.warn(f"handoff repository: {why}.")
+    return True
+
+
 def recover_rebase(where: str, keep=()) -> bool:
-    """A rebase of the handoff repository left stopped, with no devkit process working on it: abort it (its commits
-    come back as they were) and record it as a sync problem. `where`: what found it (`dev sync`, a commit). Runs
-    before every pull and commit. -> True when it aborted one."""
+    """What a stopped devkit process left in the handoff repository, with no devkit process working on it: the index
+    lock of a git that was killed (recover_index_lock), and a rebase left stopped, which it aborts (its commits come
+    back as they were) and records as a sync problem. `where`: what found it (`dev sync`, a commit). Runs before
+    every pull and commit. -> True when it aborted a rebase."""
+    recover_index_lock(where)
     if not _stopped():
         return False
     with _repo_lock(wait=0) as got:  # busy: another devkit process is rebasing right now, so it is not stopped
