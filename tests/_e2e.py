@@ -572,15 +572,29 @@ def next_version(version: str) -> str:
 NEXT = next_version(VERSION)
 
 
+def newest_release_tag(src: Path, version: str) -> str:
+    """v<version> when that tag exists, else the newest release tag below it: on a release branch VERSION already
+    names the release that is not tagged yet."""
+    key = lambda v: tuple(int(x) for x in v.split("."))  # noqa: E731
+    tags = [t[1:] for t in git(src, "tag", "--list", "v*").split() if re.fullmatch(r"v\d+\.\d+\.\d+", t)]
+    older_or_same = [t for t in tags if key(t) <= key(version)]
+    if not older_or_same:
+        raise AssertionError(f"no release tag at or below v{version} in {src}")
+    return "v" + max(older_or_same, key=key)
+
+
 def build_release_origin(root: Path) -> Path:
     """The upstream for updates from real older releases: this repository's history with every release tag, then
-    this working tree's devkit committed on top of v<VERSION> as the next release, v<NEXT>, on main."""
+    this working tree's devkit committed on top of the newest release tag (v<VERSION>, or the one before it on a
+    release branch) as the next release, v<NEXT>, on main."""
     src = root / "releases"
+    if src.exists():  # a build that failed halfway: start again rather than fail every later test on the folder
+        shutil.rmtree(str(src))
     git(root, "clone", "-q", "--no-checkout", "--no-local", str(ROOT), str(src))
     for ref in git(src, "for-each-ref", "--format=%(refname)", "refs/remotes").split():
         git(src, "update-ref", "-d", ref)
     git(src, "remote", "remove", "origin")
-    git(src, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", f"v{VERSION}")
+    git(src, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", newest_release_tag(src, VERSION))
     git(src, "rm", "-rq", "--cached", ".")
     for item in src.iterdir():
         if item.name != ".git":
