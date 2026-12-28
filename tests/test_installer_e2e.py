@@ -10,7 +10,6 @@ and claude. The parent processes devkit sees are set per test (tests/_e2e_hook.p
 iTerm2, or an agent.
 """
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -21,7 +20,10 @@ import _e2e  # noqa: E402
 from _e2e import NEXT, OLD, VERSION, Mac, Orphan, Parents, git  # noqa: E402
 
 ASKS = "How do you want to set up devkit?"
-LINE_MODE = "This wizard sets up devkit on this Mac"
+# nothing is asked: an agent among the parents, or no terminal
+NO_QUESTIONS = "No questions"
+AGENT_NOTICE = "No questions this time: devkit takes the recommended answer to each."
+COUNTDOWN = "Going on in 10 seconds."
 _ORIGIN = {}
 
 
@@ -211,7 +213,7 @@ class GitHubTests(_Case):
         t.expect("type q")
         t.type("q", "enter")
         self.assertEqual(t.wait(30), 2, t.screen)
-        self.assertIn("Stopped before setup", t.screen)
+        self.assertIn("Stopped before the setup.", t.screen)
         self.assertIn("authorization denied", t.screen)  # gh's own reason
         self.assertEqual(len([c for c in self.m.calls() if c.startswith("gh auth login -h")]), 2, self.m.calls())
         self.assertFalse(self.m.record(), t.screen)
@@ -232,7 +234,11 @@ class WizardAsksTests(_Case):
     def setup_screen(self, parents) -> str:
         t = self.opened(self.m.terminal(sys.executable, "-I", "-S", self.m.devkit / "bin" / "dev", "setup",
                                         "--skip-packages", parents=parents))
-        got = t.expect(ASKS, LINE_MODE, timeout=120)
+        got = t.expect(ASKS, NO_QUESTIONS, timeout=120)
+        if got == NO_QUESTIONS:  # the whole notice, down to its countdown
+            t.expect(COUNTDOWN, timeout=30)
+            self.assertNotIn(ASKS, t.screen)
+            got = t.screen
         t.stop()
         return got
 
@@ -246,17 +252,21 @@ class WizardAsksTests(_Case):
         self.assertEqual(self.setup_screen(Parents.TERMINAL), ASKS)
 
     def test_with_an_agent_in_a_ghostty_tab_nobody_is_asked(self):
-        self.assertEqual(self.setup_screen(Parents.AGENT_IN_GHOSTTY), LINE_MODE)
+        screen = self.setup_screen(Parents.AGENT_IN_GHOSTTY)
+        self.assertIn(AGENT_NOTICE, screen)
+        self.assertIn("Why: devkit was started by an agent (Claude Code), not by you.", screen)
 
     def test_a_parent_the_kernel_does_not_confirm_counts_as_an_agent(self):
-        self.assertEqual(self.setup_screen(Parents.UNCONFIRMED), LINE_MODE)
+        screen = self.setup_screen(Parents.UNCONFIRMED)
+        self.assertIn(AGENT_NOTICE, screen)
+        self.assertIn("Why: devkit was started by an agent", screen)
 
     def test_the_installer_in_ghostty_reaches_the_wizard_questions(self):
         """`curl … | bash` in Ghostty, end to end: the welcome, the steps, then the wizard's first question."""
         t = self.opened(self.m.installer_in_terminal("--skip-packages", parents=Parents.GHOSTTY))
         t.expect("Press Enter")
         t.type("enter")
-        self.assertEqual(t.expect(ASKS, LINE_MODE, timeout=240), ASKS)
+        self.assertEqual(t.expect(ASKS, NO_QUESTIONS, timeout=240), ASKS)
         self.quit_wizard(t)
         self.assertFalse(self.m.record(), t.screen)
 
@@ -289,6 +299,48 @@ class WizardAsksTests(_Case):
         t.expect("Keep current setup")
         t.expect("Customize")
         self.quit_wizard(t)
+
+
+class AgentCountdownTests(_Case):
+    """With an agent among its parents, `dev setup` asks nothing: in a terminal it says so and counts down ten seconds,
+    in which a person at the keyboard can still answer (Enter) or stop (Ctrl+C); without a terminal nothing waits."""
+
+    def setUp(self):
+        super().setUp()
+        self.m.signed_in.touch()
+        self.m.clone_at("v" + VERSION)
+
+    def agent_setup(self):
+        t = self.opened(self.m.terminal(sys.executable, "-I", "-S", self.m.devkit / "bin" / "dev", "setup",
+                                        "--skip-packages", parents=Parents.AGENT_IN_GHOSTTY))
+        t.expect(AGENT_NOTICE, timeout=120)
+        t.expect(COUNTDOWN, timeout=30)
+        return t
+
+    def test_enter_during_the_countdown_opens_the_first_question(self):
+        t = self.agent_setup()
+        t.type("enter")
+        t.expect(ASKS, timeout=60)
+        self.quit_wizard(t)
+        self.assertFalse(self.m.record(), t.screen)
+
+    def test_ctrl_c_during_the_countdown_stops_with_nothing_changed(self):
+        t = self.agent_setup()
+        t.type("ctrl-c")
+        self.assertEqual(t.wait(60), 2, t.screen)
+        self.assertIn("Nothing changed. Run dev setup in your own terminal to choose.", t.screen)
+        self.assertNotIn(ASKS, t.screen)
+        self.assertNotIn("Going on.", t.screen)
+        self.assertFalse(self.m.record(), t.screen)
+        self.assertFalse([f for f in self.m.changed() if f.endswith("config.json")], self.m.changed())
+
+    def test_without_a_terminal_the_notice_says_why_and_nothing_waits(self):
+        p = self.m.dev("setup", "--skip-packages", parents=Parents.AGENT_IN_GHOSTTY, timeout=900)
+        self.assertIn(AGENT_NOTICE, p.stdout)
+        self.assertIn("Why: devkit was started by an agent (Claude Code), not by you.", p.stdout)
+        self.assertNotIn("Going on in", p.stdout)
+        self.assertNotIn("Press Enter to answer the questions here", p.stdout)
+        self.assertIn("devkit is not ready yet", p.stdout)  # it went on with the setup (no skill sources here)
 
 
 # --------------------------------------------------------------------------- the whole setup
