@@ -47,7 +47,10 @@ found), and the changed regions outside the anchor become `changed-region` signa
 structure finding is decided by `dev visual map check` on the current map and walks; a journey walked again has
 each step's new capture compared with the one the earlier walk took (`verification.steps`). The findings it is the
 root of are checked on the same evidence (R23). A judgment finding waits for a reviewer, who accepts it with
-`--accept --why`.
+`--accept --why`. A replay whose address answers 404 or 410, where its recipe's did not, shows no screen of the
+finding, so verify keeps its status and names the ways on: `move_finding` (`dev visual finding move`) puts the
+finding on a capture of the screen as it is now, whose recipe verify then replays, or a reviewer accepts the fix on
+that capture (`--accept --on`).
 
 Records name a Mac by its machine id, never by its hostname, which often names the person whose Mac it is.
 Records from before the machine id hold hostnames; `scrub_hosts` (`dev visual scrub`) names each such Mac by its
@@ -749,9 +752,11 @@ def _recipe(viewport, theme, *, dpr, steps, storage_state, data, clock, locale, 
 def capture(project: str, source: str, *, audit=None, state=None, node=None, viewports=None, themes=None, dpr=None,
             steps=(), storage_state=None, data=None, clock=None, locale=None, timezone=None, forced_colors=False,
             contrast=None, vision=None, pages=None, masks=(), css=None, remote=False, check=True, element=None,
-            journey=None, step=None, again_of=None, cwd=None, probe=None) -> list:
+            journey=None, step=None, again_of=None, cwd=None, probe=None, write=True) -> list:
     """`dev visual capture`: one capture of `source` (a URL, a PDF, or a picture file) for every viewport and theme
     (the audit's matrix unless given), or for every PDF page asked; each written as a record. -> the records.
+    write=False returns the records unwritten, for a caller that writes them with others once all of them are
+    taken (the steps of a journey walk): one that fails then records none of them.
 
     `probe`: for a URL or a PDF, a folder of the caller's (`dev visual check`, capture_checks.py) that the driver
     writes the picture and the description into instead of the local store; no record is written, and the driver's
@@ -791,7 +796,8 @@ def capture(project: str, source: str, *, audit=None, state=None, node=None, vie
                "description": None, "redaction": None, "checks": {"ran": [], "skipped": {}, "signals": []}}
         doc = _record(project, new_id("VC", project), aid, rec, _placed(m, rec, node, state, journey, step),
                       again_of, cwd)
-        save(project, doc)
+        if write:
+            save(project, doc)
         return [doc]
     sizes = _viewports(viewports) if viewports else [list(v) for v in a["matrix"]["viewports"]]
     looks = _themes(themes) if themes else list(a["matrix"]["themes"])
@@ -819,7 +825,7 @@ def capture(project: str, source: str, *, audit=None, state=None, node=None, vie
                    _record(project, cid, aid, rec, _placed(m, rec, node, state, journey, step), again_of, cwd))
     # written once every job is done, so a capture that fails at one viewport or page records none of them, as the
     # driver's "Nothing was recorded" says
-    for doc in out if not probe else ():
+    for doc in out if write and not probe else ():
         save(project, doc)
     return out
 
@@ -1198,6 +1204,25 @@ def mark_element(c: dict, mark) -> str:
     return marks[str(mark)]
 
 
+def _element_anchor(c: dict, desc, *, element=None, selector=None) -> dict:
+    """The anchor's fields for the element of capture `c` that `element` (E<n>) or `selector` names in its
+    description `desc` (None when this Mac does not hold it)."""
+    if desc is None:
+        raise VisualError(f"{not_here(c, 'description')}, so its elements cannot be read. Capture it here: dev visual "
+                          f"capture --again {c['id']}")
+    elements = desc.get("elements") or []
+    if element:
+        e = next((e for e in elements if e.get("id") == element), None)
+        if e is None:
+            raise VisualError(f"{element} is not in the description of {c['id']} (E1–E{len(elements)}). List them: "
+                              f"dev visual describe {c['id']} --interactive")
+    else:
+        e = _by_selector(elements, c["id"], selector)
+    box = list(e.get("box") or [])
+    return {"element": e["id"], "locator": e.get("locator"), "region": _region(box, c) if box else None,
+            "selector": e.get("selector"), "name": _name(e), "component": e.get("component")}
+
+
 def add_finding(project: str, capture_id=None, *, element=None, mark=None, selector=None, region=None,
                 from_signal=None, page=None, node=None, edge=None, journey=None, evidence_captures=(), pass_=None,
                 rules=(), severity=None, title=None, impact=None, evidence=None, fix=None, guide=None, root=None,
@@ -1270,20 +1295,7 @@ def add_finding(project: str, capture_id=None, *, element=None, mark=None, selec
         if mark is not None:
             element = mark_element(c, mark)
         if element or selector:
-            if desc is None:
-                raise VisualError(f"{not_here(c, 'description')}, so its elements cannot be read. Capture it "
-                                  f"here: dev visual capture --again {c['id']}")
-            if element:
-                e = next((e for e in elements if e.get("id") == element), None)
-                if e is None:
-                    raise VisualError(f"{element} is not in the description of {c['id']} (E1–E{len(elements)}). "
-                                      f"List them: dev visual describe {c['id']} --interactive")
-            else:
-                e = _by_selector(elements, c["id"], selector)
-            anchor.update(element=e["id"], locator=e.get("locator"), region=list(e.get("box") or []) or None,
-                          selector=e.get("selector"), name=_name(e), component=e.get("component"))
-            if anchor["region"]:
-                anchor["region"] = _region(anchor["region"], c)
+            anchor.update(_element_anchor(c, desc, element=element, selector=selector))
         elif region is not None:
             anchor["region"] = _region(region, c)
         elif anchor["element"] and not anchor["locator"]:
@@ -1422,6 +1434,90 @@ def close_finding(project: str, fid: str, as_: str, why: str, *, of=None, decisi
         doc["status"] = as_
         _history(doc, as_, reason, decision=decision, of=of)
     return _update(project, fid, fn)
+
+
+def move_finding(project: str, fid: str, to: str, why, *, element=None, mark=None, selector=None,
+                 region=None) -> dict:
+    """`dev visual finding move`: put a screen finding on another capture of its audit, for a screen whose route or
+    steps changed, so that verify replays that capture's recipe from then on. Its element is found again on the new
+    capture as verify finds it (by its locator, its own test id or id, its selector, then its role and name), or named
+    there with `element`, `mark`, `selector`, or `region`; one found only at its old position is refused, since what
+    sits there may be another element. The capture it was on stays among its evidence captures. Its verification, of
+    the other recipe, goes, so pictures of that recipe never accept a fix on this one; a verified finding is fixed
+    again until verify shows the fix on the new recipe. The history keeps who, why, both captures with their routes,
+    and the capture of the verification it lost. -> the finding"""
+    if not str(fid).startswith("VF-"):
+        raise VisualError(f"{fid} is not a finding (VF-…).")
+    reason = _clean([_text(why, "--why")])[0]
+    if sum(x is not None for x in (element, mark, selector, region)) > 1:
+        raise VisualError("Name its element on the new capture one way: --element, --mark, --selector, or --region.")
+    f = load(project, fid)
+    old, status = f.get("capture"), f.get("status")
+    if not old:
+        raise VisualError(f"{fid} is a structure finding: dev visual map check decides it on the map, so it has no "
+                          "capture to move from.")
+    if status not in VERIFIES:
+        raise VisualError(f"{fid} is {status}: a closed finding has no fix to verify, so it stays where it is. Reopen "
+                          f"it first: dev visual finding set {fid} --status open --why \"…\"")
+    if not str(to).startswith("VC-"):
+        raise VisualError(f"--to takes a capture (VC-…), not {to}.")
+    if to == old:
+        raise VisualError(f"{fid} is on {to} already.")
+    c, was = load(project, to), load(project, old)
+    if c.get("kind") == "image" or c.get("recipe") is None:
+        raise VisualError(f"{to} is an external picture, which has no recipe to verify a fix on. Capture the screen as "
+                          "it is now: dev visual capture <url>")
+    if c.get("experiment"):
+        raise VisualError(f"{to} is an experiment, which never verifies a finding. Capture the screen without --css: "
+                          "dev visual capture <url>")
+    if c.get("kind") != was.get("kind"):
+        raise VisualError(f"{to} is a capture of a {c.get('kind')} page, and {fid} is on one of a {was.get('kind')} "
+                          f"page. Capture the screen as {old} was taken: dev visual capture <url|file>")
+    if c.get("audit") != f.get("audit"):
+        raise VisualError(f"{to} is in {c.get('audit')}, and {fid} in {f.get('audit')}: a finding stays in its audit. "
+                          f"Capture the screen there (dev visual capture <url> --audit {f.get('audit')}), or move the "
+                          f"capture (dev visual capture {to} --move --audit {f.get('audit')} --why \"…\").")
+    desc = description(project, c) if region is None else None
+    if mark is not None:
+        element = mark_element(c, mark)
+    if element or selector:
+        anchor = _element_anchor(c, desc, element=element, selector=selector)
+    elif region is not None:
+        anchor = {"element": None, "locator": None, "region": _region(region, c), "selector": None, "name": None,
+                  "component": None}
+    else:
+        if desc is None:
+            raise VisualError(f"{not_here(c, 'description')}, so {fid}'s element cannot be found on it. Name its "
+                              "region there: --region x,y,width,height")
+        at = _found_again(desc.get("elements") or [], f.get("anchor") or {}, description(project, was))
+        if at["found_by"] == "region":
+            raise VisualError(f"{fid}'s element is not on {to} by its locator, test id, id, selector, or role and "
+                              "name, and what sits where it was may be another element. Name it there: --element "
+                              f"E<n> (dev visual describe {to} --interactive), --mark <n>, --selector \"…\", or "
+                              "--region x,y,width,height")
+        anchor = _element_anchor(c, desc, element=at["element"])
+    placed = c.get("map") or {}
+    anchor.update(node=placed.get("node"), state=placed.get("state"))
+    if c.get("kind") == "document":
+        anchor["page"] = (c.get("source") or {}).get("page")
+    routes = f"from {old} ({_shows(was) or 'no route'}) to {to} ({_shows(c) or 'no route'})"
+
+    def fn(doc):
+        if doc.get("capture") != old or doc.get("status") not in VERIFIES:
+            raise VisualError(f"{fid} changed while it moved. Run this again.")
+        lost = (doc.get("verification") or {}).get("capture")
+        back = doc.get("status") == "verified"
+        doc["capture"], doc["anchor"] = to, {**(doc.get("anchor") or {}), **anchor}
+        doc["evidence_captures"] = list(dict.fromkeys([to, *(doc.get("evidence_captures") or ()), old]))
+        doc["verification"] = None
+        if back:
+            doc["status"] = "fixed"
+        _history(doc, f"moved {routes}" + (", fixed again until verify shows the fix there" if back else ""), reason,
+                 capture=to, verification=lost)
+    doc = _update(project, fid, fn)
+    if f.get("pass"):  # the pass found it on the new capture too, unless somebody recorded that pass there already
+        _update(project, to, lambda c_: c_.setdefault("passes", {}).setdefault(f["pass"], {"result": "findings"}))
+    return doc
 
 
 # --------------------------------------------------------------------------- signals (R27, R33, R68)
@@ -1736,22 +1832,39 @@ def _verification(capture=None, check="none", **fields) -> dict:
 
 # the recapture reached the app, and what the recipe acts on is no longer there (capture.cjs's step and element errors)
 _RECIPE_GONE = re.compile(r"Step \d+, .+, found nothing in \d+ s\b|The element selector .+ matches 0 elements\b", re.S)
+# the answers that say an address has no page (any more): its route was renamed or removed
+GONE_STATUS = {404: "Not Found", 410: "Gone"}
 
 
-def _failed(project: str, f: dict, message: str, commit, capture=None) -> dict:
+def _route_gone(before: dict, after: dict):
+    """The words for a replay whose address no longer has a page: the document answered 404 Not Found or 410 Gone,
+    and the one the recipe was recorded on did not (an older record keeps no status: its page was there). Its picture
+    is of an error page, so no check or reviewer can judge the finding's screen on it. -> None when the page is
+    there"""
+    now, was = ((c.get("source") or {}).get("status") for c in (after, before))
+    if now not in GONE_STATUS or was in GONE_STATUS:
+        return None
+    return (f"{_shows(after)} answered {now} {GONE_STATUS[now]}, so the recipe of {before['id']} no longer reaches "
+            "its screen")
+
+
+def _failed(project: str, f: dict, message: str, commit, capture=None, gone=False) -> dict:
     """A verification that could not run (the recapture or the comparison failed): the error is kept, the status
-    stays. When the recipe itself can no longer run, the message names the way a reviewer accepts the fix (_accept)."""
+    stays. When the recipe itself can no longer run (`gone`, or a step or element error), the message names the ways
+    on: move the finding to a capture of the screen as it is now (move_finding), or a reviewer accepts the fix there
+    (_accept)."""
     error = re.sub(r"\s*Nothing was (?:recorded|compared)\.?\s*$", "", str(message)).rstrip(" .")
-    gone = bool(_RECIPE_GONE.match(error))
+    gone = gone or bool(_RECIPE_GONE.match(error))
 
     def fn(doc):
         doc["verification"] = _verification(capture, error=error, commit=commit, review="recipe gone" if gone else None)
         _history(doc, "verify failed", error)
     doc = _update(project, f["id"], fn)
     on = f" on commit {commit}" if commit else ""
-    then = (" If the fix removed or moved what the recipe acts on, capture the screen as it is now, and a reviewer "
-            f"accepts the fix on that capture: dev visual verify {f['id']} --accept --on VC-… --why \"…\"") \
-        if gone else ""
+    then = (" If the screen moved, or what the recipe acts on is gone, capture the screen as it is now. Then move the "
+            f"finding to that capture, whose recipe verify replays from then on: dev visual finding move {f['id']} "
+            f"--to VC-… --why \"…\"; or a reviewer accepts the fix on it: dev visual verify {f['id']} --accept --on "
+            "VC-… --why \"…\"") if gone else ""
     return _outcome(doc, "error", f"Could not verify {f['id']}: {error}{on}. Status: {doc['status']}.{then}")
 
 
@@ -1915,6 +2028,9 @@ def _verify_screen(project: str, f: dict, children: list, remote: bool, cwd, ask
         after = capture_again(project, before["id"], remote=remote, cwd=cwd, css=False)[0]
     except VisualError as e:
         return [_failed(project, f, str(e), _git(cwd)["commit"])]
+    gone = _route_gone(before, after)
+    if gone:
+        return [_failed(project, f, gone, _git(cwd)["commit"], capture=after["id"], gone=True)]
     elements = (description(project, after) or {}).get("elements") or []
     out = [_judge_screen(project, f, before, after, elements, regions=True)]
     for g in children:
@@ -2005,7 +2121,8 @@ def _walk_or_crawl(project: str, f: dict, remote: bool, cwd, asked: dict):
     with what its captures record (the app's address, the sign-in file, the emulation), a crawl with the options the
     map keeps of its last one; a sign-in file is read only from inside the project. A map that was only declared,
     with no address from a crawl, is checked as it is. -> (what was done, for the message; the step comparisons of a
-    walk, else [])"""
+    walk, else []). The walk's captures are written with its record once every step is captured, so a capture
+    that fails at a later step records none of them."""
     from . import walk
     anchor = (_original(project, f).get("anchor") or {}) if f.get("signal") else {}
     m = vmap.load(project)
@@ -2019,14 +2136,19 @@ def _walk_or_crawl(project: str, f: dict, remote: bool, cwd, asked: dict):
         _answers(base, asked, remote)
         file = _in_project(journey, "storage state", held, _project_root(cwd)) if held else None
         looks = {k: again[k] for k in ("viewports", "themes") if again.get(k)}
+        taken = []
 
         def shoot(source, **step):
-            return capture(project, source, audit=audit["id"], remote=remote, cwd=cwd,
-                           **{**step, **options, "storage_state": file, "viewports": looks.get("viewports"),
-                              "themes": looks.get("themes")})
+            records = capture(project, source, audit=audit["id"], remote=remote, cwd=cwd, write=False,
+                              **{**step, **options, "storage_state": file, "viewports": looks.get("viewports"),
+                                 "themes": looks.get("themes")})
+            taken.extend(records)
+            return records
         record = walk.walk(m, journey, base_url=base, capture=shoot, storage_state=file, remote=remote,
                            viewports=[walk._viewport(v) for v in looks.get("viewports") or ()] or None,
                            themes=looks.get("themes"))
+        for doc in taken:
+            save(project, doc)
         walk.save(project, audit["id"], record)
         steps = _compare_steps(project, earlier, record)
         compared = len({s["step"] for s in steps if s["diff"]})

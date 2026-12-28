@@ -21,11 +21,12 @@ captured in each viewport and theme of the audit's matrix, with a recipe that re
 step from the start URL, so each capture reproduces its step's state on its own. `save` keeps the walk record under
 the audit in the handoff repository (visual/<owner>/<repo>/walks/VA-…/<journey>.json); `load` reads an audit's walks.
 `cmd` is `dev visual journey walk`: it opens a journey audit when none is open, walks, captures each step through
-the store, and keeps the walk. With `--path` instead of a declared journey, `declare_path` first walks the path once
-without captures and declares, as one map version, its nodes (with the routes and headings the walk reached), its
-edges (each triggered by its step), and the journey; a walk that breaks declares nothing. A journey whose steps are
-pages of a document (the storyline a deck's map declares) has no browser steps: `walk` and `cmd` refuse it with the
-command that captures its pages, `dev visual product <file>.pdf`.
+the store, and keeps the walk; the steps' captures are written with it once the last step is captured, so a capture
+that fails at a later step records none of them, as its message says. With `--path` instead of a declared journey,
+`declare_path` first walks the path once without captures and declares, as one map version, its nodes (with the
+routes and headings the walk reached), its edges (each triggered by its step), and the journey; a walk that breaks
+declares nothing. A journey whose steps are pages of a document (the storyline a deck's map declares) has no browser
+steps: `walk` and `cmd` refuse it with the command that captures its pages, `dev visual product <file>.pdf`.
 """
 from __future__ import annotations
 
@@ -304,9 +305,13 @@ def cmd(a) -> int:
     options = commands._capture_options(a)
     for key in ("state", "node", "steps", "viewports", "themes", "audit"):
         options.pop(key)
+    taken = []
     record = walk(m, jid, base_url=base, viewports=[_viewport(v) for v in viewports], themes=themes,
-                  capture=functools.partial(_store_capture, store.capture, pid, aid, options, a.viewport, a.theme),
+                  capture=functools.partial(_store_capture, store.capture, pid, aid, options, a.viewport, a.theme,
+                                            taken),
                   storage_state=a.storage_state, remote=a.remote)
+    for doc in taken:
+        store.save(pid, doc)
     save(pid, aid, record)
     caps = [store.load(pid, cid) for s in record["steps"] for cid in s["captures"]]
     if record["broken"]:
@@ -319,12 +324,15 @@ def cmd(a) -> int:
     return 0
 
 
-def _store_capture(capture, project, audit_id, options, sizes, looks, source, **step):
+def _store_capture(capture, project, audit_id, options, sizes, looks, taken, source, **step):
     """One step's captures through the store: in the audit's matrix, or the --viewport and --theme given (`sizes`,
-    `looks`), which the store reads in its own form."""
+    `looks`), which the store reads in its own form. They are not written yet: they go into `taken`, which the
+    walk writes once every step is captured."""
     step.pop("viewports", None)
     step.pop("themes", None)
-    return capture(project, source, audit=audit_id, viewports=sizes, themes=looks, **options, **step)
+    records = capture(project, source, audit=audit_id, viewports=sizes, themes=looks, write=False, **options, **step)
+    taken.extend(records)
+    return records
 
 
 def _folder(project: str, audit_id: str) -> Path:

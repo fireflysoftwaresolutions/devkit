@@ -471,6 +471,15 @@ def cmd_finding_set(a):
 
 
 @_refusing
+def cmd_finding_move(a):
+    """dev visual finding move: a finding put on another capture of its audit, whose recipe verify replays."""
+    f = store.move_finding(_project(a), a.finding, a.to, a.why, element=a.element, mark=a.mark, selector=a.selector,
+                           region=a.region)
+    print(f"{ui.OK} {f['id']}  on {f['capture']} · {f['status']}: {f['history'][-1]['why']}")
+    print(ui.dim(f"  {f['history'][-1]['change']}; next: dev visual verify {f['id']}"))
+
+
+@_refusing
 def cmd_finding_close(a):
     """dev visual finding close: closed without a fix, with the reason."""
     f = store.close_finding(_project(a), a.finding, getattr(a, "as"), a.why, of=a.of, decision=a.decision)
@@ -1087,7 +1096,7 @@ def register(add):
     p.add_argument("--note", required=True, help="what the reviewer saw")
     p.add_argument("--model", help="the model that judged, or human")
 
-    f = cmd(sub, "finding", None, "Findings: add, list, show, set, close, and their work items")
+    f = cmd(sub, "finding", None, "Findings: add, list, show, set, move, close, and their work items")
     f.set_defaults(fn=lambda a: (f.print_help(), 0)[1])
     fsub = f.add_subparsers(dest="finding_cmd", metavar="<command>")
     p = cmd(fsub, "add", cmd_finding_add, "One problem pinned where it is, with its rule, severity, and fix")
@@ -1132,6 +1141,17 @@ def register(add):
     p.add_argument("--commit", help="the commit that fixes it")
     p.add_argument("--severity", help="the new severity")
     p.add_argument("--root", help="the finding that is its root cause")
+    p = cmd(fsub, "move", cmd_finding_move, "Put a finding on another capture of its audit, for a screen whose route "
+                                            "or steps changed; verify replays that capture's recipe from then on")
+    p.add_argument("finding", help="VF-…")
+    p.add_argument("--to", required=True, metavar="VC", help="a capture of the screen as it is now, in the finding's "
+                                                             "audit")
+    p.add_argument("--element", help="its element there, E<n> (default: found again by its locator, test id, id, "
+                                     "selector, or role and name)")
+    p.add_argument("--mark", type=int, help="its element there, by a mark of the capture's marked copy")
+    p.add_argument("--selector", help="its element there, by its selector or locator, or role=<role>[name=\"<name>\"]")
+    p.add_argument("--region", help="x,y,width,height in the capture's CSS px, for a finding on a region")
+    p.add_argument("--why", required=True, help="why it moves, which its history keeps")
     p = cmd(fsub, "close", cmd_finding_close, "Close a finding without a fix, with the reason")
     p.add_argument("finding", help="VF-…")
     p.add_argument("--as", required=True, help="wontfix, duplicate, or not-a-problem")
