@@ -30,6 +30,7 @@ Claude Desktop, or Codex update, compare your versions with [Where to use devkit
 | `~/.local/state/devkit/binds/` | Crew members' bindings that a busy hook dropped, one folder per session, until the session's next hook makes them (at most a day). A file there that does not parse, or a link, is renamed `<name>.unreadable` and kept for you to look at: devkit never reads it again and never removes it |
 | `~/.local/state/devkit/trash.jsonl` | Every `dev rm` (and replaced file of `dev mv` and `dev cp`): what went to the Trash, from where, and why |
 | `~/.local/state/devkit/cache/ci/` | Recent CI/CD runs and typical durations for `dev ci status` |
+| `~/.local/state/devkit/cache/tools/` | The third-party tools devkit runs in projects, one folder per tool and version (`<name>@<version>`), installed at first use from `config/tools.json`; `.locks/` keeps one install at a time ([Pinned tools](#pinned-tools)) |
 | `~/.local/state/devkit/backups/` | Copies of every file devkit rewrote |
 | `~/.local/state/devkit/cache/` | GitHub user and organizations, sizes; `prs/` holds PR lists |
 | `~/.local/state/devkit/cache/git/` | The git answers of `dev ls` and `dev overview` that depend only on refs (branches, last commits, commits to push, merged branches), one file per repository, kept until a ref, a HEAD, or the git configuration changes |
@@ -738,6 +739,62 @@ dev rm --undo        # restore the last run; --undo 3 restores the last three
 
 A restored file that was tracked by git is unstaged again. A path that exists again is not overwritten; the message
 names the copy in the Trash. Files you emptied from the Trash cannot be restored.
+
+## Pinned tools
+
+devkit runs third-party tools in projects (the Angular CLI, Redocly, pnpm, oasdiff, squawk, osv-scanner) only at the
+versions `config/tools.json` pins, installed into `~/.local/state/devkit/cache/tools/` at first use. When a tool
+cannot run as pinned, the command that needed it exits 2 with the reason and the fix; it never reports a pass.
+[Developing devkit › Pinned tools](development.md#pinned-tools) explains the rules.
+
+### A command says npm is not on PATH
+
+npm tools install with the npm of your `PATH`. Install the Node.js version the message names, which ships an npm
+recent enough for the install settings devkit uses, then run the command again:
+
+```bash
+brew install node@24        # or: nvm install 24.24.0
+node --version && npm --version
+```
+
+### A tool's SHA-256 differs from its pin
+
+devkit deleted the file, so nothing that differs from the pin can run. Run the command again: devkit downloads the
+file afresh and checks it. If it differs a second time, the file published at that URL changed after devkit pinned
+it. Do not use it, and report it to the devkit maintainers with the message.
+
+### devkit refuses a tool's archive
+
+The pinned archive holds an absolute path, a `..` part, a link, or a special file, so devkit refused all of it and
+deleted it, and wrote nothing outside the tool's cache folder. Do not extract the archive by hand; report it to the
+devkit maintainers with the message.
+
+### `npm ci` could not install a tool, or did not finish
+
+The message ends with npm's own error. Check the network connection and the registry npm uses
+(`npm config get registry`), then run the command again. A failed or stopped install leaves nothing in the cache, so
+the next run starts clean. Install scripts stay off, and the cutoff in `npm_config_before` stays, whatever your npm
+configuration says.
+
+### The pinned pnpm reports another version
+
+pnpm's program runs the platform build it finds, so devkit asks it for its version after each install and keeps the
+install only when the answer is the pinned version. When it is not, devkit removes the install and runs no step with
+it. Run the command again; if pnpm reports the other version a second time, report it to the devkit maintainers with
+the message.
+
+### A tool has no pinned build for this machine
+
+The message lists the platforms the pin covers. Run the tool on one of them, or let CI run it.
+
+### Start a tool's install over
+
+devkit installs a tool again by itself when its lockfile changes, and deletes a binary that changed. To start one
+over anyway, move its folder to the Trash; the next command that needs the tool installs it again:
+
+```bash
+dev rm -r --outside ~/.local/state/devkit/cache/tools/@angular-cli@22.3.2
+```
 
 ## Delivery
 

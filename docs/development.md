@@ -45,6 +45,7 @@ lib/devkit/
   canary.py             status block parsing, format score and canary reports
   policy.py             managed settings: diff, repair, the Claude Code lock, project overrides
   security.py           dev sec scan and the pre-commit secret check
+  toolrun.py            the third-party tools devkit runs in projects, at the pins of config/tools.json
   ci.py                 GitHub Actions workflow reader for dev ci
   cistatus.py           dev ci status: CI/CD runs on GitHub, GitLab, Bitbucket, and Azure, with an ETA
   ciwatch.py            dev ci watch: follow a run to its end and say why it failed and what to do
@@ -105,6 +106,7 @@ plugin/                 the devkit plugin: skills, slash commands, the crew's ag
 desktop/                the Claude Desktop extension: manifest and launcher
 changes/                change fragments: each unreleased branch's CHANGELOG lines (see changes/README.md)
 config/                 Claude Code, Codex, git, docs, skill and skill-rule configuration applied by dev install
+                        tools.json and tools/: the pinned tools and their committed lockfiles (Pinned tools)
 templates/              plan, task, pull request and handoff templates
 shell/                  zsh integration and completion
 scripts/                security_corpus.py: qualifies the generated security corpus
@@ -284,6 +286,84 @@ feature changes what agents should do, change them in the same branch, or agents
 4. Try the change in your own sessions (see [Trying a change in your own sessions](#trying-a-change-in-your-own-sessions)):
    your agents read the pinned copy, and `agents/AGENTS.md` reaches `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`
    only through `bin/dev install`.
+
+## Pinned tools
+
+devkit runs third-party tools in projects (the Angular CLI, Redocly, pnpm, oasdiff, squawk, osv-scanner, skeema) only
+at the exact versions `config/tools.json` pins, through `lib/devkit/toolrun.py`. Code that needs a tool calls
+`toolrun.run(tool, args, cwd)` and gets its exit code and output, or a `ToolUnavailable` refusal (exit 2) whose fix
+says what to do. Never start one of these tools with `npx`, `npm exec`, or a Homebrew copy.
+
+| Kind | The pin holds | How the runner uses it |
+| --- | --- | --- |
+| `npm` | `version`, `bin`, the package's sha512 `integrity`, and `lockfile`, the tool's committed `config/tools/<name>/package-lock.json` | `npm ci --ignore-scripts` from that lockfile into `<cache>/<name>@<version>`, with `npm_config_before` set to the cutoff, then runs `node_modules/.bin/<bin>`. The lockfile's entry for the tool must carry the pin's integrity, and every package in it a sha512 integrity from registry.npmjs.org. A changed lockfile installs again. A pnpm install counts only when `pnpm --version` reports the pin |
+| `npm` with `"project": true` | `version` and `integrity` | Not run by the runner: the project installs it as a devDependency at that exact version |
+| `binary` | `version` and one asset per platform (`darwin-arm64`, `darwin-amd64`, `linux-amd64`, `linux-arm64`, or `darwin-all`): an HTTPS `url`, its `sha256`, and for a tar archive the `member` to extract | Downloads over HTTPS only and checks the SHA-256 on the first download and on every run: a file that differs is deleted and refused. From an archive it writes only the named member, and refuses an archive with an absolute path, a `..` part, a link, or a special file |
+| `image` | `ref`, `digest`, `engine` (an engine id of the data model), `version` | Read by the checks that start containers, by digest |
+| `git` | `repo`, `commit` (40 hex characters), `tag` | Read by the commands that clone it |
+
+Every tool and every install starts without the credentials of your environment: no variable whose name contains
+`TOKEN`, `SECRET`, `KEY`, `PASSWORD`, `PASSWD`, or `CREDENTIAL`, or starts with `AWS_`, `GH_`, `GITHUB_`, or
+`NPM_CONFIG__AUTH`. The one exception is `NODE_AUTH_TOKEN`, which a caller hands to pnpm explicitly for the step that
+installs a team's package scope; handing a credential to any other tool is a `ValueError`.
+
+The installed tools live in `~/.local/state/devkit/cache/tools/` (a folder for each tool and version). The runner repairs
+what it can on its own: a file whose checksum differs is deleted and downloaded again on the next run, and a failed or
+interrupted install leaves nothing behind. [Troubleshooting › Pinned tools](troubleshooting.md#pinned-tools) covers
+each refusal.
+
+`tests/test_toolrun.py` checks the pins file on every run of the suite: every `published` is a UTC date on or before
+`cutoff`, and `cutoff` is at least 7 days before `recorded`; every pin is an exact version with its integrity,
+lockfile, SHA-256, archive member, digest and engine, or commit and tag; `node` is exact and `node_npm`, the npm it
+bundles, is 11.10 or newer; and every license is in the allowed list in `toolrun.py`.
+
+### Bump a pin
+
+Review the pins at each devkit release, as you review skill refs.
+
+1. Set `recorded` to today and `cutoff` to at least 7 days earlier. For each tool, take the newest release published
+   on or before the cutoff:
+
+   ```bash
+   npm view @angular/cli time --json                       # npm: each version's publish time, in UTC
+   gh api repos/oasdiff/oasdiff/releases --jq '.[] | .tag_name + " " + .published_at'
+   ```
+
+2. For an npm tool, make its lockfile in an empty scratch folder, resolved before the cutoff with scripts off, and
+   scan it:
+
+   ```bash
+   printf '{"name": "devkit-tool-angular-cli", "version": "0.0.0", "private": true,
+     "dependencies": {"@angular/cli": "22.3.2"}}\n' > package.json
+   npm install --package-lock-only --ignore-scripts --before=2026-12-21
+   osv-scanner scan source --lockfile package-lock.json
+   npm view @angular/cli@22.3.2 dist.integrity
+   ```
+
+   Copy `package-lock.json` to `config/tools/<name with / as ->/package-lock.json` (`config/tools/@angular-cli/`), and
+   set `version`, `integrity`, and `published` (the UTC date of the version's `time`).
+3. For a binary, take each asset's SHA-256 from the vendor's checksums file and compare it with the digest GitHub
+   records. If the vendor publishes no checksums file, hash the downloaded asset yourself. List an archive to
+   find its member:
+
+   ```bash
+   gh api repos/oasdiff/oasdiff/releases/tags/v1.46.0 --jq '.assets[] | .name + " " + .digest'
+   shasum -a 256 squawk-darwin-arm64
+   tar -tzf oasdiff_1.46.0_darwin_all.tar.gz
+   ```
+
+   Set `published` to the UTC date of the release's `published_at`.
+4. For an image, check that the digest exists on the registry for the tag it pins.
+5. Run `python3 -m unittest tests.test_toolrun` and `/usr/bin/python3 -m unittest tests.test_toolrun`: the pins file
+   test names each invariant a pin breaks.
+6. Run each changed tool once for real through the runner, with a cache in a scratch folder, so a tool that cannot
+   start as installed shows up before the release:
+
+   ```bash
+   python3 -I -c 'import sys; sys.path.insert(0, "lib"); from pathlib import Path; from devkit import toolrun
+   toolrun.CACHE = Path(sys.argv[1]); r = toolrun.run(sys.argv[2], ["--version"], Path.cwd()); print(r.code, r.stdout)' \
+     ~/Development/.tmp/tool-cache pnpm
+   ```
 
 ## Release process
 

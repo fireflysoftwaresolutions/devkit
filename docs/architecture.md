@@ -78,7 +78,7 @@ stays in the state folder. [Work states](work-states.md) describes the records, 
 | **Sessions and turns** | What a session is told at its start, keeps through a compaction, and must show in a reply; messages, waits, and other sessions | `scope` `canary` `language` `skillguard` `welcome` `continuity` `watch` `messaging` `notifications` `peers` `peerscli` |
 | **Tests** | Picks the tests a change can break, proves that tests can fail, and finds unfinished and dead code | `testx` `testaudit` `redrun` `mutants` `stubs` `dead` `deadconfig` `deadread` |
 | **Delivery and CI** | Branches, commits, pushes, pull requests, releases, the delivery policy, and CI on every host | `gitx` `gitrules` `branches` `backup` `changes` `delivery` `ci` `cistatus` `ciwatch` `pipelines` |
-| **Security and audit** | Scans for secrets and vulnerable code, and records what devkit changed or decided | `security` `audit` |
+| **Security and audit** | Scans for secrets and vulnerable code, runs third-party tools only at their checked pins, and records what devkit changed or decided | `security` `audit` `toolrun` |
 | **Lessons and bugs** | Mistakes recorded once and recalled later, their nightly review, and devkit's own failures | `lessons` `lessonevents` `lessonlint` `lessonrules` `sleep` `ai` `bugs` |
 | **Handoff and work items** | The map of projects, notes, tasks with their locks, plans, the documents of a change, and the git sync | `registry` `notes` `work` `plans` `flowdocs` `asfound` `migrate` |
 | **Views and reports** | Shows recorded state: the dashboard, the shell prompt, and the status report | `dashboard` `dashnow` `dashserver` `prompt` `report` |
@@ -212,6 +212,7 @@ clones a handoff repository that already exists, and the code shows no check tha
 | Open calls, who made them, and the result of a proof that ran in one | State folder: `calls/` | The hooks around each tool call; the `dev` command that is the proof |
 | Messages and claims between sessions | State folder: `messaging-v2/`, `peers/` | `dev crew`, `dev session` |
 | CI evidence and watches | State folder: `ci/` | `dev ci` |
+| The pinned tools devkit runs in projects | State folder: `cache/tools/` (a folder for each tool and version) | `toolrun.run`, at a tool's first use, from `config/tools.json` |
 | The audit trail | State folder: `audit/`; a daily copy in the handoff repository | `audit.record`, append only, each record linked to the one before by a hash |
 | Tasks, plans, lessons, policies | Handoff repository | The `dev` command that owns each kind, one git commit per change |
 | Project notes | Handoff repository: `projects/` | The sessions of that project; `dev sync` for the generated blocks |
