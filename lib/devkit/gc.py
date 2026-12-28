@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import time
 from pathlib import Path
 
@@ -85,7 +86,13 @@ def _temp_entries():
             continue
 
 
-def _newest_mtime(path: str, limit=2000) -> float:
+TEMP_SCAN_LIMIT = 20000  # entries the age check of one temp entry reads; past them it counts as changed now
+
+
+def _newest_mtime(path: str, limit: int = None) -> float:
+    """The newest change in a temp entry, itself and everything below it. An entry with more than `limit` entries
+    counts as changed now: a recent file may lie past the ones read, and the cleanup never takes a guess for old."""
+    limit = TEMP_SCAN_LIMIT if limit is None else limit
     newest, n = os.lstat(path).st_mtime, 0
     for dirpath, dirnames, filenames in os.walk(path):
         for f in filenames + dirnames:
@@ -95,8 +102,51 @@ def _newest_mtime(path: str, limit=2000) -> float:
                 pass
             n += 1
             if n > limit:
-                return newest
+                return time.time()
     return newest
+
+
+def _temp_in_use(name: str, slugs: set) -> bool:
+    """Whether a temp entry is named after a folder where a process works, or one above it (core.claude_slug: Claude
+    Code names each temp folder after the session's working folder). A process in / or in the home folder keeps only
+    the entry named after that folder, not every entry whose name starts like it."""
+    return any(s == name or s.startswith(name + "-") for s in slugs)
+
+
+def _temp_kept(path: str, slugs: set, now: float):
+    """Why a temp entry stays, or None when the cleanup may purge it: a process works in its folder, or something in
+    it changed within gc.temp_days."""
+    name = os.path.basename(path)
+    if _temp_in_use(name, slugs):
+        return "a process works in its folder"
+    try:
+        changed = _newest_mtime(path) if os.path.isdir(path) and not os.path.islink(path) else \
+            os.lstat(path).st_mtime
+    except OSError:
+        return "it can't be read"
+    days = CFG["gc"]["temp_days"]
+    if now - changed <= days * 86400:
+        return f"it changed within {days} days"
+    return None
+
+
+def remove_tree(path) -> str:
+    """Delete a folder the cleanup or `dev free` owns -> "" when it is gone, else why not, with the first file that
+    stayed ("Permission denied: ~/x/dist/a.js"). What could go goes; nothing is reported deleted that is still there."""
+    errors = []
+
+    def failed(func, p, exc):
+        errors.append((p, exc if isinstance(exc, BaseException) else exc[1]))
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=failed)
+    else:
+        shutil.rmtree(path, onerror=failed)
+    if not os.path.lexists(path):
+        return ""
+    if not errors:
+        return "it is still there"
+    p, e = errors[0]
+    return f"{getattr(e, 'strerror', None) or e}: {tilde(p)}"
 
 
 def _branch_plan(p: dict):
@@ -219,7 +269,7 @@ def plan(reg: dict, with_sizes=True) -> dict:
             _branch_actions(p, bp, grace, now, actions, notes)
     for root, e in _temp_entries():
         try:
-            if e.name in active_slugs or any(e.name.startswith(s) for s in active_slugs):
+            if _temp_in_use(e.name, active_slugs):
                 continue
             age = now - _newest_mtime(e.path) if e.is_dir(follow_symlinks=False) else now - e.stat(follow_symlinks=False).st_mtime
         except OSError:
@@ -647,9 +697,21 @@ def remove_worktree(main: str, path: str, branch: str = None, github: str = None
     return True, msg
 
 
+FREE_WAIT = 5  # seconds the cleanup waits for a dev free that holds the "free" lock; then this run deletes nothing
+
+
 def apply(pl: dict, only_auto=True, *, remote: bool) -> list:
     """Carry out the plan's actions (only the automatic ones by default) -> [(ok, message)]. Every caller says
-    whether the run may delete on origin: remote False keeps every branch there (dev sync --offline or --no-push)."""
+    whether the run may delete on origin: remote False keeps every branch there (dev sync --offline or --no-push).
+    It holds the "free" lock that `dev free` holds, so the two never delete at once: dev gc --apply, the nightly gc
+    job and the scheduled sync's cleanup wait FREE_WAIT seconds for a running dev free, then delete nothing."""
+    with core.Lock("free", wait=FREE_WAIT) as ok:
+        if not ok:
+            return [(False, "nothing was cleaned up: dev free or another cleanup is running; the next run cleans up")]
+        return _apply(pl, only_auto, remote=remote)
+
+
+def _apply(pl: dict, only_auto: bool, *, remote: bool) -> list:
     results = []
     for a in pl["actions"]:
         if only_auto and not a.get("auto"):
@@ -674,24 +736,41 @@ def apply(pl: dict, only_auto=True, *, remote: bool) -> list:
             if not ok:
                 results.append((False, f"kept artefacts in {tilde(a['path'])}: {why}"))
                 continue
-            freed = []
+            freed, stayed = [], []
             for item in a["items"]:
                 rc, _, _ = git(a["path"], "check-ignore", "-q", item)
                 if rc == 0 and os.path.isdir(item) and not os.path.islink(item):
-                    shutil.rmtree(item, ignore_errors=True)
-                    freed.append(os.path.relpath(item, a["path"]))
-            ok, msg = True, f"pruned {', '.join(freed)} in {tilde(a['path'])}; freed {human_kb(a['kb'])}"
+                    why = remove_tree(item)
+                    (stayed if why else freed).append(f"{os.path.relpath(item, a['path'])}" +
+                                                      (f" ({why})" if why else ""))
+            if stayed:
+                ok, msg = False, f"kept part of {', '.join(stayed)} in {tilde(a['path'])}" + (
+                    f"; pruned {', '.join(freed)}" if freed else "")
+            else:
+                ok, msg = True, f"pruned {', '.join(freed)} in {tilde(a['path'])}; freed {human_kb(a['kb'])}"
             _log("gc · " + msg)
         elif k == "purge-temp":
             p = a["path"]
+            if not os.path.lexists(p):
+                results.append((True, f"temp {tilde(p)} was gone already"))
+                continue
+            core._CWDS = None  # checked again at this moment: a session may have come back to it since the plan
+            kept = _temp_kept(p, {core.claude_slug(c) for c in core.active_cwds()}, time.time())
+            if kept:
+                results.append((False, f"kept temp {tilde(p)}: {kept}"))
+                continue
             if os.path.isdir(p) and not os.path.islink(p):
-                shutil.rmtree(p, ignore_errors=True)
+                why = remove_tree(p)
             else:
                 try:
                     os.remove(p)
-                except OSError:
-                    pass
-            ok, msg = True, f"purged temp {tilde(p)} ({human_kb(a['kb'])})"
+                    why = ""
+                except FileNotFoundError:
+                    why = ""
+                except OSError as e:
+                    why = e.strerror or str(e)
+            ok, msg = (False, f"kept part of temp {tilde(p)}: {why}") if why else \
+                (True, f"purged temp {tilde(p)} ({human_kb(a['kb'])})")
         elif k == "prune-meta":
             git(a["main"], "worktree", "prune")
             ok, msg = True, f"pruned stale worktree metadata in {tilde(a['main'])}"
