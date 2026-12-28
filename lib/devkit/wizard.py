@@ -1952,9 +1952,9 @@ class _Wizard:
         return rows
 
     def welcome(self) -> list:
-        """B1: the banner, the greeting, what devkit is, what this Mac has. When that and the question would not fit
-        the window, or the installer already showed the banner (DEVKIT_INSTALLER), the screen header replaces the
-        banner and the description goes (B1-24)."""
+        """The banner, the greeting, what devkit is, what this Mac has. When that and the question would not fit the
+        window, or the installer already showed the banner (DEVKIT_INSTALLER), the screen header replaces the banner
+        and the description goes."""
         full = self._welcome(compact=False)
         width, height = self.term.size()
         asked = len(self.welcome_prompt().lines(width - 1))

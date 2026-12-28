@@ -42,6 +42,11 @@ class LastWordsTests(unittest.TestCase):
                                  "    Open a new Terminal window, so the dev command is loaded.",
                                  "    dev doctor checks the whole setup at any time."])
 
+    def test_a_named_part_that_installed_gives_its_outcome_too(self):
+        lines = [x for x in self.words(whole=False) if x]
+        self.assertEqual(lines, ["  ✓ The parts you named are installed.",
+                                 "    dev doctor checks the whole setup at any time."])
+
     def test_parts_that_need_the_person_come_after_the_outcome_each_with_its_fix(self):
         self.assertIn(DOCS, setup.OPTIONAL_PARTS)
         lines = self.words([(CLAUDE, "frontend-design: claude did not answer"),

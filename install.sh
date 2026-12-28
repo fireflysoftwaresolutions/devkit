@@ -70,7 +70,8 @@ colors() {
   local depth=16 spark="" quiet="" good=32 bad=31 bg
   C_B="" C_DIM="" C_ACC="" C_OK="" C_WARN="" C_BAD="" C_Q="" C_OFF="" THEME=""
   case "${DEVKIT_THEME:-}" in
-    dark | light) THEME="$DEVKIT_THEME" ;;
+    [Dd][Aa][Rr][Kk]) THEME=dark ;;
+    [Ll][Ii][Gg][Hh][Tt]) THEME=light ;;
     *)
       bg="${COLORFGBG:-}"
       bg="${bg##*;}"

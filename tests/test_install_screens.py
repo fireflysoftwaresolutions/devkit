@@ -207,7 +207,8 @@ class TerminalScreenTests(_Case):
         self.assertIn("\x1b[1;38;2;255;179;74m▀▀", raw)
 
     def test_the_theme_the_installer_knows_reaches_the_setup(self):
-        for env, theme in (({"COLORFGBG": "0;15"}, "light"), ({"DEVKIT_THEME": "dark"}, "dark"), ({}, "")):
+        for env, theme in (({"COLORFGBG": "0;15"}, "light"), ({"DEVKIT_THEME": "dark"}, "dark"),
+                           ({"DEVKIT_THEME": "Light"}, "light"), ({}, "")):  # any case, as the setup reads it
             with self.subTest(env=env):
                 self.m.setup_log.unlink() if self.m.setup_log.exists() else None
                 rc, raw = self.terminal("--yes", "--skip-packages", **env)

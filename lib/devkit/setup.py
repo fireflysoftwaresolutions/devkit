@@ -4019,6 +4019,8 @@ def _last_words(failed: str, whole: bool, tty: bool = None):
     elif whole:
         print(f"\n  {ui.OK} {ui.bold(f'devkit {core.VERSION} is installed.')}")
         print("    Open a new Terminal window, so the dev command is loaded.")
+    else:  # dev install --only <part> that worked: its outcome, as a whole install gives one
+        print(f"\n  {ui.OK} {ui.bold('The parts you named are installed.')}")
     if not n:
         print("    dev doctor checks the whole setup at any time.")
     elif tty:
