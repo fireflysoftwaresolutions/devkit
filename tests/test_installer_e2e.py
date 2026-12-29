@@ -36,6 +36,9 @@ def setUpModule():
 
 
 def tearDownModule():
+    # The release origin lives under this root: forget it with the root, so a module set up again (a run that names
+    # tests one by one) builds its own instead of cloning a folder that is gone.
+    _RELEASES.clear()
     if "tmp" in _ORIGIN:
         _writable(_ORIGIN["root"])
         _ORIGIN["tmp"].cleanup()
