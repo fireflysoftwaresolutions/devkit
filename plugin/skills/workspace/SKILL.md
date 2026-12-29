@@ -51,11 +51,17 @@ session are kept. A branch deleted on origin cannot be restored from there: `--l
 squash- or cherry-pick-merged branch counts as merged, not unpushed, and a `dev sync --offline` or `--no-push`
 deletes nothing on origin. Remove the worktree of an abandoned branch with `dev wt rm <branch>`.
 
+One worktree removal runs at a time: `dev free`, the cleanup (`dev gc --apply`, the nightly `gc`, the hourly sync),
+`dev wt rm`, `dev branch prune`, `dev pr merge`, and `dev release` take the same lock. While another one holds it, a
+command keeps the worktree, says why, and gives the command to run once the other one ends; run that, never
+`git worktree remove` or `rm -rf`.
+
 ## Disk
 
-`dev gc` (dry run) shows merged/contained worktrees, regenerable build output in idle worktrees and stale temp;
-`dev gc --apply` reclaims it. It never touches uncommitted or unpushed work, live sessions, or main checkouts. The
-nightly `gc` job applies the safe cases automatically. `dev du` reports usage, Docker included.
+`dev du` shows what fills the disk and a numbered plan; `dev free <n>` frees those items after it checks them again
+(`dev gc` is its old name). `dev gc --apply` runs the unattended cleanup. Neither touches uncommitted or unpushed
+work, live sessions, or main checkouts. The nightly `gc` job applies the safe cases automatically. On a full disk
+they still work, and say what they could not save.
 
 ## Docker
 

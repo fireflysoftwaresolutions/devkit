@@ -1892,7 +1892,7 @@ _dev__backup() {
 _dev__sync() {
   _arguments -s -S : \
     '(- *)'{-h,--help}'[show this help message and exit]' \
-    '--offline[no network (cached PR data)]' \
+    '--offline[no GitHub API calls and no branch backup]' \
     '--scheduled[background mode]' \
     '--no-push[no push]' \
     '--quiet[quiet]'
@@ -2193,7 +2193,9 @@ _dev__pr__merge() {
     '--merge[method]' \
     '--rebase[method]' \
     '--auto[let GitHub merge once the checks and reviews the base branch requires…]' \
-    '--keep-branch[keep branch]' \
+    '--on-local-evidence[merge past the checks GitHub never started for an account limit]' \
+    '--why=[why the PR merges on local CI evidence, which the audit trail records]:why: ' \
+    '--keep-branch[keep the branch after the merge]' \
     '--dry-run[dry run]' \
     '::number: '
 }
@@ -2885,7 +2887,7 @@ _dev__visual() {
         'describe:The description as text, with element ids'
         'marks:Viewport tiles and the set-of-marks copy'
         'judge:Record a judgment with marks, by member and model'
-        'finding:Findings: add, list, show, set, close, and their work items'
+        'finding:Findings: add, list, show, set, move, close, and their work items'
         'verify:The recipe again after a fix, compared with the capture before'
         'compare:Two captures of one recipe compared'
         'report:The audit'\''s report'
@@ -3554,6 +3556,7 @@ _dev__visual__finding() {
         'ls:The findings that match every filter'
         'show:One finding, with its anchor, evidence, fix, and history'
         'set:Fixing or fixed, a new severity, or a root'
+        'move:Put a finding on another capture of its audit, for a screen whose route…'
         'close:Close a finding without a fix, with the reason'
         'task:A work item that links to the finding'
       )
@@ -3565,6 +3568,7 @@ _dev__visual__finding() {
         (ls) _dev__visual__finding__ls && ret=0 ;;
         (show) _dev__visual__finding__show && ret=0 ;;
         (set) _dev__visual__finding__set && ret=0 ;;
+        (move) _dev__visual__finding__move && ret=0 ;;
         (close) _dev__visual__finding__close && ret=0 ;;
         (task) _dev__visual__finding__task && ret=0 ;;
       esac ;;
@@ -3627,6 +3631,19 @@ _dev__visual__finding__set() {
     '--commit=[the commit that fixes it]:commit: ' \
     '--severity=[the new severity]:severity: ' \
     '--root=[the finding that is its root cause]:root: ' \
+    ':finding: '
+}
+
+_dev__visual__finding__move() {
+  _arguments -s -S : \
+    '(- *)'{-h,--help}'[show this help message and exit]' \
+    '(--project -p)'{-p+,--project=}'[the project, owner/repo]:project: _dev_live projects -' \
+    '--to=[a capture of the screen as it is now, in the finding'\''s audit]:vc: ' \
+    '--element=[its element there, E<n>]:element: ' \
+    '--mark=[its element there, by a mark of the capture'\''s marked copy]:mark: ' \
+    '--selector=[its element there, by its selector or locator, or…]:selector: ' \
+    '--region=[x,y,width,height in the capture'\''s CSS px, for a finding on a region]:region: ' \
+    '--why=[why it moves, which its history keeps]:why: ' \
     ':finding: '
 }
 
@@ -3711,6 +3728,7 @@ _dev__install() {
     '--version=[switch to a pinned copy kept from an earlier install]:pinned copy: _dev_live versions -' \
     '--unverified[pin HEAD although it is neither a release nor tested]' \
     '--why=[the reason for --unverified, recorded in the audit]:why: ' \
+    '--check-pin[only say whether dev install would pin the checkout]' \
     '--skip-packages[skip Homebrew/npm tool installation for this run without changing saved…]' \
     '(--yes -y)'{--yes,-y}'[go on without asking when Claude Code or Codex sessions that use devkit…]' \
     '--commit-template=[dev setup'\''s answer for the commit template]:commit template:(yes no)'

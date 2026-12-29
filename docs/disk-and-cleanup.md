@@ -21,7 +21,7 @@ dev gc --apply    # reclaim it (asks for confirmation in a terminal; -y to skip)
 | Remove worktree | Linked worktree, not a Codex app worktree, clean, idle longer than `gc.grace_hours` (24), and either its branch is merged (see [Merged branches](#merged-branches)), or nothing is unpushed and its PR is merged or closed or its branch has no commits beyond `origin/<default>` |
 | Delete merged branch | A merged local branch without a worktree that has not moved for `gc.grace_hours`, and a merged remote branch whose PR merged or that devkit pushed as a backup (see [Merged branches](#merged-branches)) |
 | Prune dependency folders and caches | Worktree idle longer than `gc.idle_artefact_days` (7) and clean: deletes the ignored folders a tool fills again on its own (see below). Generic build output is listed as check first instead, and only `dev gc --apply` deletes it; the nightly job leaves it |
-| Purge temp | Entries in Claude Code's temp root (`/tmp/claude-<uid>/`) and `~/Development/.tmp` untouched for `gc.temp_days` (7), except folders of projects where a process is working |
+| Purge temp | Entries in Claude Code's temp root (`/tmp/claude-<uid>/`) and `~/Development/.tmp` in which nothing changed for `gc.temp_days` (7), except folders of projects where a process is working. It checks each entry again right before it purges it, and an entry too large to read whole (more than 20,000 files and folders) counts as changed now |
 | Prune metadata | A registered worktree whose folder no longer exists (`git worktree prune`) |
 | Remove Codex chat | Only when you set `codex.session_days`: a Codex session untouched for that many days (see [Codex sessions](#codex-sessions)) |
 | Docker | Dangling images and build cache older than 7 days, when Docker is running and `gc.docker` is on |
@@ -82,8 +82,13 @@ Checked when planning **and again right before acting**:
 - `git worktree remove` is used (never `rm -rf`), so git metadata stays consistent; the local branch is deleted
   only when all its commits are on a remote or the merge test finds it merged at the commit the plan saw;
 - a remote branch is deleted with a lease on the commit the plan saw, so a branch someone pushed to since stays;
+- one cleanup at a time: it holds the lock that `dev free` holds from its question to its last deletion, and that
+  `dev wt rm`, `dev branch prune`, `dev pr merge`, and `dev release` take to remove a worktree. When another one
+  holds it for 5 seconds, this run deletes nothing and the next run cleans up (see
+  [Disk use › Free space](disk.md#free-space));
 - every action is logged in the handoff repository (`log/YYYY-MM.md`), and a merged branch deleted without a
-  worktree is also audited as `branch.pruned`.
+  worktree is also audited as `branch.pruned`. When that log cannot be written (a full disk, a read-only handoff
+  folder), the cleanup warns once and goes on; the audit trail keeps every action (`dev audit --action ops`).
 
 Kept items are reported with their reason: active session, locked, uncommitted work, unpushed commits, open PR,
 work in progress, a merged branch that moved recently, and a merged remote branch that devkit did not push.

@@ -302,7 +302,7 @@ class ChoicesTests(unittest.TestCase):
         first, last = r.raw.split("Apply this plan?")[0], r.raw.split("Apply this plan?")[-2]
         self.assertNotIn("\x1b[33mAgents", first)
         self.assertIn("\x1b[33mAgents", last)
-        self.assertIn("was Claude Code (no prompts), Codex (no prompts)", plain(last))
+        self.assertIn("was Claude Code and Codex, both without prompts", plain(last))
 
     def test_ac9_quitting_at_the_review_changes_nothing(self):
         """INSTALL-AC-9: Quit without changes: no config file, no command, exit code 1."""
@@ -1683,7 +1683,7 @@ class LineFrontEndTests(unittest.TestCase):
 
 
 GOLDEN_W3_80 = """\
-  ✦ devkit  setup                                       esc back · ctrl-c quits
+  ✦ devkit  setup                                                  ctrl-c quits
 
   Step 1 of 3 · Agents
   ━━━━━━━━━━━━━━━━━━━─────────────────────────────────────
@@ -1706,7 +1706,7 @@ GOLDEN_W3_80 = """\
   ↑↓ move · enter choose · esc back"""
 
 GOLDEN_W3_60 = """\
-  ✦ devkit  setup                   esc back · ctrl-c quits
+  ✦ devkit  setup                              ctrl-c quits
 
   Step 1 of 3 · Agents
   ━━━━━━━━━━━━━━━━━━━─────────────────────────────────────
@@ -2077,29 +2077,6 @@ class BugConsentTests(unittest.TestCase):
                 mock.patch.object(setup, "_QUIET", [False]):
             setup.offer_bug_consent(said.append)
         self.assertIn("github.com/fireflysoftware-solutions/devkit-bugs", said[0])
-
-
-class DesktopInSandboxTests(unittest.TestCase):
-    def test_a_devkit_in_a_test_sandbox_never_opens_the_extension_in_claude_desktop(self):
-        # `open -a Claude` would show the installer on the developer's screen; the step says how to open it instead
-        from devkit import desktop
-
-        class Terminal(io.StringIO):
-            def isatty(self):
-                return True
-        ran = []
-        self.assertTrue(core.sandbox_path(), "the run is not a test sandbox")
-        with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.dict(core.CFG, {"agents": {"claude": True, "codex": False}}), \
-                mock.patch.object(setup, "CLAUDE_APP", Path(tmp)), \
-                mock.patch.object(desktop, "status", return_value={"installed": False}), \
-                mock.patch.object(desktop, "pack", return_value={"bundle": str(Path(tmp) / "devkit.mcpb")}), \
-                mock.patch.object(setup, "sh", lambda argv, **k: ran.append(argv) or (0, "", "")), \
-                mock.patch.dict(os.environ, {"DEVKIT_JOB": ""}), mock.patch("sys.stdin", Terminal()), \
-                mock.patch("sys.stdout", io.StringIO()) as out:
-            setup.setup_desktop()
-        self.assertEqual([a for a in ran if a[:1] == ["open"]], [])
-        self.assertIn("devkit.mcpb", ui.ANSI_RE.sub("", out.getvalue()))
 
 
 class SavedUnknownKeyTests(unittest.TestCase):

@@ -583,7 +583,8 @@ COMMAND_ARGS = {
     "visual": "", "visual capture": "source:text?", "visual check": "record:name",
     "visual compare": "before:name after:name", "visual component": "source:text", "visual describe": "capture:name",
     "visual finding": "", "visual finding add": "capture:name?", "visual finding close": "finding:name",
-    "visual finding ls": "", "visual finding set": "finding:name", "visual finding show": "finding:name",
+    "visual finding ls": "", "visual finding move": "finding:name", "visual finding set": "finding:name",
+    "visual finding show": "finding:name",
     "visual finding task": "finding:name", "visual journey": "", "visual journey walk": "journey:name?",
     "visual judge": "capture:name", "visual ls": "", "visual map": "", "visual map apply": "file:name",
     "visual map attach": "", "visual map check": "", "visual map component": "", "visual map component add": "id:name",
@@ -655,13 +656,14 @@ NAME_TEXT = {
 # dev's options that take no value: with TEXT_OPTIONS and NAME_OPTIONS, every option name dev's parser knows
 FLAG_OPTIONS = frozenset((
     "--abort --accept-ci --affected --age --all --all-branches --all-jobs --all-projects --allow-behind --amend "
-    "--apply --as-pinned --ast --auto --auto-only --baseline --cached --case-sensitive --changed --ci-passed --claim --commands "
+    "--apply --as-pinned --ast --auto --auto-only --baseline --cached --case-sensitive --changed --check-pin --ci-passed --claim --commands "
     "--comment --comments --continue --count --cross --delete --discard --draft --dry-run --duplicates --edit --fail-fast "
     "--failed --fill --final --finish --fixed --for-chat --force --force-in-use --force-with-lease --forced-colors --full-path "
     "--github --global --help --history --ignore-case --include-heavy --interactive --isolated-imports --json "
     "--keep-branch --keep-going --later --latest --lift --list --listed --local --mark-passed --markdown --md --members "
     "--merge --mermaid --mine --move --name-only --names --new --no-check --no-copy --no-deps --no-git --no-index "
-    "--no-open --no-prose --no-push --no-template --no-validate --now --offline --old-format --online --open --outline "
+    "--no-open --no-prose --no-push --no-template --no-validate --now --offline --old-format --on-local-evidence "
+    "--online --open --outline "
     "--outside "
     "--patch --pending --pending-launch --prerelease --preview --prune --public --publish --queue --quiet --ready --rebase "
     "--record --recursive --refresh --regex --regions --remote --remove --replace --request-changes --resume --run "
@@ -2167,6 +2169,7 @@ ACTIONS = {
     "dev.install": ("lifecycle", "notice"), "dev.update": ("lifecycle", "notice"),
     "dev.uninstall": ("lifecycle", "warning"),
     "dev.release": ("release", "notice"), "dev.delivery": ("release", "info"),
+    "dev.pr.merge.local-evidence": ("release", "notice"),  # a PR merged past checks GitHub never started
     "dev.rm": ("data", "notice"), "dev.mv": ("data", "info"), "dev.cp": ("data", "info"),
     "dev.audit": ("data", "notice"), "dev.gc": ("job", "info"), "dev.sleep": ("job", "info"),
     "dev.sync": ("job", "info"),

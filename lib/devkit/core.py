@@ -868,9 +868,12 @@ def agent_process(args: str, pid=None):
     by their own name, and a process that only names itself an agent (`exec -a claude`: argv[0]) or starts from a
     link named after one is not. The path it started from proves nothing alone: when the kernel keeps no executable
     path (an update deleted the file), an agent-named start path is unknown. Otherwise the line's first word decides;
-    nothing is ever tried on disk. None: a pid whose line starts with an absolute path, which may have spaces in it,
-    that the kernel did not confirm (it exited, a sandbox denies the read, or the pid is another process now): a
-    caller that must not miss an agent counts it as one, one that trusts an agent never does (is_agent_process)."""
+    nothing is ever tried on disk. A process whose arguments the kernel keeps from this account but whose
+    executable it gives, a system program (_system_program: the root-owned /usr/bin/login that Ghostty and iTerm2
+    start the developer's shell with), is no agent. None: a pid whose line starts with any other absolute path, which
+    may have spaces in it, that the kernel did not confirm (it exited, a sandbox denies the read, or the pid is
+    another process now): a caller that must not miss an agent counts it as one, one that trusts an agent never does
+    (is_agent_process)."""
     words = (args or "").split()
     if not words:
         return False
@@ -884,7 +887,31 @@ def agent_process(args: str, pid=None):
         return None if _is_agent_program(path) or _node_agent(path, argv[1:3]) else False
     if _is_agent_program(words[0]) or _node_agent(words[0], words[1:3]):
         return True
-    return None if pid is not None and words[0].startswith("/") else False
+    if pid is None or not words[0].startswith("/"):
+        return False
+    if kernel is None and _system_program(exe_path(pid), line):
+        return False
+    return None
+
+
+# Folders of the read-only, signed system volume on macOS (root-owned system folders on Linux): programs the system
+# ships, where no agent is installed. Never /System/Volumes/ (the data volume, home folders included), /usr/local/,
+# /opt/ or /Library/, where an install, a person or an agent can write.
+_SYSTEM_FOLDERS = ("/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/System/Library/")
+
+
+def _system_program(exe: str, line: str) -> bool:
+    """Is a process whose arguments the kernel keeps from this account (another account's: the root-owned
+    /usr/bin/login that Ghostty and iTerm2 start the developer's shell with, sudo, su, sshd) a system program, by the
+    executable the kernel still gives (exe_path, links resolved)? Its line must start with that executable as a whole
+    word, so a pid another program took since is not; the executable lies in a system folder (_SYSTEM_FOLDERS) and is
+    neither an agent's program nor node, whose script, out of reach, would decide. A path the kernel does not give,
+    or one elsewhere, proves nothing: the caller keeps it unknown."""
+    if not exe or not exe.startswith(_SYSTEM_FOLDERS) or "/../" in exe or "/./" in exe:
+        return False
+    if not line.startswith(exe) or (len(line) > len(exe) and not line[len(exe)].isspace()):
+        return False
+    return not _is_agent_program(exe) and not os.path.basename(exe).casefold().startswith("node")
 
 
 def agent_executable(pid) -> bool:
@@ -1212,16 +1239,36 @@ def is_active(path) -> bool:
 
 # --------------------------------------------------------------------------- misc
 
+class LockUnavailable(Refusal, OSError):
+    """Lock could not open its lock file: the state folder cannot be written (read-only, a full disk) or the file
+    belongs to another user (a `sudo dev …` run). A refusal, so `dev <command>` says which file and how to repair it
+    instead of crashing; an OSError, so a caller that fails open on one still does."""
+
+
 class Lock:
-    """Advisory file lock in STATE/locks. `with Lock('sync', wait=30) as ok:`."""
+    """Advisory file lock in STATE/locks. `with Lock('sync', wait=30) as ok:`. An flock needs no write access to its
+    file: one the user can only read still locks. Raises LockUnavailable when the file cannot be opened at all."""
 
     def __init__(self, name: str, wait: float = 0):
         self.path = STATE / "locks" / f"{name}.lock"
         self.wait, self.fd = wait, None
 
+    def _open(self) -> int:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            return os.open(str(self.path), os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError as e:
+            try:  # a lock file there that this user cannot write (another user's, a read-only folder)
+                return os.open(str(self.path), os.O_RDONLY)
+            except OSError:
+                pass
+            raise LockUnavailable(
+                f"devkit cannot open its lock file {tilde(self.path)}: {e.strerror or e}",
+                fix=f"make {tilde(self.path.parent)} writable by you and free space on its disk (after a `sudo dev` "
+                    f"run: sudo chown -R \"$USER\" {tilde(STATE)}), then run the command again") from e
+
     def __enter__(self) -> bool:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.fd = open(self.path, "w")
+        self.fd = self._open()
         deadline = time.time() + self.wait
         while True:
             try:
@@ -1229,7 +1276,7 @@ class Lock:
                 return True
             except OSError:
                 if time.time() >= deadline:
-                    self.fd.close()  # busy: a caller that enters by hand and leaves on False never exits
+                    os.close(self.fd)  # busy: a caller that enters by hand and leaves on False never exits
                     self.fd = None
                     return False
                 time.sleep(0.25)
@@ -1243,7 +1290,7 @@ class Lock:
         except (OSError, ValueError):
             pass
         finally:
-            fd.close()
+            os.close(fd)
 
 
 def fmt_ts(ts) -> str:
@@ -1536,7 +1583,16 @@ def _lock_file(lock: Path, wait: float):
     again on the file the path names now. In a hook, `wait` ends by its deadline too (budget.wait)."""
     deadline = time.monotonic() + budget.wait(wait)
     while True:
-        fd = os.open(str(lock), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fd = os.open(str(lock), os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as e:  # a lock file this user can only read still locks (an flock needs no write access)
+            try:
+                fd = os.open(str(lock), os.O_RDONLY)
+            except OSError:
+                raise LockUnavailable(
+                    f"devkit cannot open its lock file {tilde(lock)}: {e.strerror or e}",
+                    fix=f"make {tilde(lock.parent)} writable by you and free space on its disk, then run the "
+                        f"command again") from e
         try:
             got = _flock_within(fd, max(0.0, deadline - time.monotonic()))
             if got and _names(lock, fd):

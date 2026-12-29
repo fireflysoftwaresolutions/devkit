@@ -274,6 +274,11 @@ files.
   answered, the step runs again in that lane, or goes first in its queue, or goes to the member's next lane if that
   lane ended. `dev progress begin` refuses a step whose decision still waits for the developer: record the answer
   with `dev crew decide`, or close a decision that no longer matters with `dev crew withdraw`.
+- **A busy hook loses nothing.** When another devkit process holds the session record, a hook saves what it could
+  not record and the session's next hook applies it: a launch (`crew.launch-deferred`), a member's start or binding
+  (`crew.bind-dropped`, then bound), a stop (`crew.stop-deferred`), and the files a read-only member's shell call
+  wrote (`crew.scope-write-deferred`). Do not relaunch the member or report a devkit bug: `hooks.log` says what
+  waited, and `dev audit --action crew` shows when it was applied.
 - **Who is calling:** devkit names who runs a `dev` command by its call token: the PreToolUse hook puts
   `DEVKIT_CALL=<call id>.<nonce>` in front of the call, and the token holds only for the shell the agent ran the call
   in, and its child processes, and only while the call is open. Your own plan commands
@@ -453,7 +458,10 @@ them).
    When the member must not run `dev ci --run` (a shared checkout, runner preparation that must not run twice), put
    `Waived proof: dev ci --run — <why>` on a line of its own in the brief, or in a message to the member after the
    launch (`dev crew answer`, `dev crew ask --to`), or run `dev ci --run` yourself on the tree
-   it leaves: only you can meet that proof for a member, and its own `dev ci --mark-passed` does not.
+   it leaves: only you can meet that proof for a member, and its own `dev ci --mark-passed` does not. A brief too
+   long for the launch prompt goes in the `briefs/` folder of the session scratchpad, named in the prompt
+   (`Read the whole brief at <scratchpad>/briefs/<file>`): the launch reads a waiver there before the member starts.
+   A file anywhere else, a lane's own scratch folder included, and a line added after the launch do not count.
 
    `dev canary` counts the crew apart (`crew 12/13`), and `dev audit --action crew.gate` lists the gate findings. A
    member let through with background work still running is named once in your next context: stop it with

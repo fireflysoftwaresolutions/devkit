@@ -87,14 +87,16 @@ Pass options after `bash -s --`, for example `curl -fsSL … | bash -s -- --yes`
 
 | Option or variable | Effect |
 | --- | --- |
-| `--yes` | Accept every default in the setup wizard |
+| `--yes` | Start without waiting at the welcome, and accept every default in the setup wizard |
 | `--skip-packages` | Skip toolchain packages for this run; bootstrap prerequisites and selected-agent installers still apply |
 | `--no-setup` | Get devkit and its prerequisites, but do not sign in or run the wizard |
 | `DEVKIT_HOME` | Where devkit goes (default `~/Development/fireflysoftwaresolutions/devkit`) |
 | `DEVKIT_REPO` | The repository to clone, for example your fork |
 | `DEVKIT_REF` | A tag or branch to check out instead of the newest release |
 
-Set a variable for `bash`, not for `curl`: `curl -fsSL … | DEVKIT_REF=v26.11.3 bash`. Everything the installer and the
+Set a variable for `bash`, not for `curl`: `curl -fsSL … | DEVKIT_REF=v26.11.3 bash`. `DEVKIT_THEME`, `DEVKIT_PLAIN`
+and the other options are in [Getting started › Installer options](docs/getting-started.md#installer-options).
+Everything the installer and the
 wizard change on your Mac, and how to undo each change, is listed in
 [Getting started › What devkit touches](docs/getting-started.md#what-devkit-touches-and-how-to-undo-it).
 

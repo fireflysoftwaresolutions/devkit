@@ -87,5 +87,18 @@ class DocumentNamedInACommentTests(unittest.TestCase):
                "lockers.py": "HASH = '#'; TEXT = open('GUIDE.md').read()\n"}))
 
 
+class DocumentNamedInADocstringTests(unittest.TestCase):
+    FILES = DocumentNamedInACommentTests.FILES
+    reached = DocumentNamedInACommentTests.reached
+
+    # a Python docstring (a module's, a class's, a function's) and any other string that stands alone as a statement
+    # are prose: they point a reader to the guide, and no code reads it there
+    def test_code_that_names_a_document_only_in_its_docstrings_does_not_read_it(self):
+        self.assertEqual([], self.reached(**{"lockers.py": '"""Locker sizes (GUIDE.md, "Sizes")."""\n\n\n'
+                                                           'class Locker:\n    """As GUIDE.md says."""\n\n'
+                                                           '    def width(self):\n        """\n        GUIDE.md\n'
+                                                           '        """\n        return 3\n\n\n"GUIDE.md again"\n'}))
+
+
 if __name__ == "__main__":
     unittest.main()

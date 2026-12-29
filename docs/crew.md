@@ -266,7 +266,11 @@ time? Work counts only when it is the step's:
 
 - A `dev progress step` or note of such a lane that names the step, or that names no step or a step the lane does not
   hold, given while the lane held no other open step. A lane holds a step from when it takes it until the step is
-  done, so a step assigned to the lane later does not hide work the lane did before.
+  done, so a step assigned to the lane later does not hide work the lane did before. A `dev progress step` with a ✓
+  Check given while the step it names was already done is not work on it: it restates that close (the commit's id
+  added to the evidence, a corrected Check), so the member's later report leaves the step closed. One with a ⚠ or ✗
+  Check, or with none, is new work on that step, such as a regression found after the close: the member's stop
+  leaves the step unverified and tells the tech lead.
 - A file such a lane or a helper it launched wrote with an edit tool, a file the shell call of a review-only or
   read-only lane (or of such a helper) wrote, which write detection records, or a file the tech lead wrote with an
   edit tool, when the file is the step's: a file of its scope in a checkout of the project, never the same path in
@@ -527,10 +531,17 @@ that launch alone, so two members launched together never swap lanes:
   checks your rules, devkit stamps no such calls, so there it tells nothing.
 - **A report that meets a busy hook.** When SubagentStop finds the run locked by another hook, it saves the stop and
   applies it at the next hook, so no report is dropped (`crew.stop-deferred` in the audit trail).
+- **A launch or a write that meets a busy hook.** A launch that finds the session record locked is saved, and the
+  session's next hook records it with the time it happened (`crew.launch-deferred`). It comes first there, since the
+  stops and writes of its member need its lane. The files a read-only member's shell call changed while the record was locked are kept
+  the same way and judged at the next hook (`crew.scope-write-deferred`), so no write goes unnoticed. An event that
+  cannot be applied there is recorded as `crew.launch-dropped` or `crew.scope-write-dropped`, with the reason.
 - **A binding that meets a busy hook.** A member's link to its lane and step waits for the session record for most
   of the hook's time budget. One that still cannot be made is recorded (`crew.bind-dropped`) and made by the
   session's next hook, also when the member has already stopped (see
-  [Agent setup › The hook time budget](agent-setup.md#the-hook-time-budget)).
+  [Agent setup › The hook time budget](agent-setup.md#the-hook-time-budget)). A member's start that finds the record
+  busy binds the same way, at the session's next hook. None of these is a devkit bug: `hooks.log` says what waited
+  (see [Troubleshooting › A record is busy or cannot be written](troubleshooting.md#a-record-is-busy-or-cannot-be-written)).
 
 [Work states](work-states.md#crew-lanes) explains every state of a lane and what moves it.
 
@@ -982,7 +993,11 @@ the reviewer of that work is told to run the proof again.
 
 With no record, the gates refuse the call as before: the wrapper killed the command, the command never ran, or its
 call carried no token (a permission mode that checks your rules). Then nothing but the shell's code is left, which
-says nothing about the proof, so a positive report needs the proof run alone. `dev progress step` is the exception: when the member's lane
+says nothing about the proof, so a positive report needs the proof run alone. For a call without its token, the
+PreToolUse hook warns the member before the call runs: a member's call that runs a proof of its procedure piped into a
+filter, behind a redirect, inside a compound command, or inside another program's command gets advice to run the
+proof as a command of its own (a `cd <folder> &&` before it is fine). A call that carries its token gets no advice,
+because the proof records its own result. `dev progress step` is the exception: when the member's lane
 holds the update that same command recorded (its text and Check) since the call started, the gate takes that record
 as the proof, and the audit trail keeps the warning that the pipe hid the command's exit code. As for every proof,
 the latest call decides: an earlier step of the lane, even one with the same text, never stands in for a later call
@@ -995,8 +1010,13 @@ the proofs gate for the member, with either of these:
 - A line in the brief, on a line of its own: `Waived proof: dev ci --run — <why>`. The reason is a sentence of at
   least 15 characters; a colon, a hyphen, or "because" can stand for the dash, and the line can be a list item with
   bold text. Only a brief the main session launched counts, never one a member wrote for its helper, and no other
-  proof can be waived. The same line in a message the tech lead sends that member (`dev crew answer`,
-  `dev crew ask --to`) counts too; one the member writes does not.
+  proof can be waived. A brief that reaches the member through a file counts too: when the launch prompt names a
+  file in the `briefs/` folder of the session's scratchpad (`Read the whole brief at <scratchpad>/briefs/<file>`),
+  where the tech lead writes the briefs, the launch reads that file before the member starts and records the waiver
+  it holds. Other paths the prompt names, such as the files to change, are left out first, and the launch then reads
+  up to five brief files. A file in a lane's own scratch folder or anywhere else outside `briefs/`, a link that
+  leads out of it, and a line written into the file after the launch do not count. The same line in a message the
+  tech lead sends that member (`dev crew answer`, `dev crew ask --to`) counts too; one the member writes does not.
 - A passed `dev ci --run` or `dev ci --run --resume` on exactly the tree the member leaves, such as the tech lead's
   run after integration. devkit writes that record only after every step passed.
 
@@ -1260,6 +1280,8 @@ dashboard and the handoff read, and devkit's audit trail (`dev audit`), publishe
 | `plan.done`, `plan.running`, `plan.pending`, `plan.blocked`, `plan.skipped` | every step change, by the tech lead, a member, or devkit |
 | `crew.start`, `crew.finish`, `crew.lost`, `crew.stopped` | a member starts, finishes (with its active minutes), stops reporting, or is stopped before its report |
 | `crew.stop-deferred` | a member's stop met a busy hook and is applied at the next one |
+| `crew.launch-deferred`, `crew.scope-write-deferred` | a launch, or the files a read-only member's shell call changed, met a busy hook and are applied at the session's next one |
+| `crew.launch-dropped`, `crew.scope-write-dropped` | such an event could not be applied (it had no usable key, or applying it failed), with the reason |
 | `crew.bind-dropped` | a member's binding to its lane and step found the session record busy past the hook's time budget; the session's next hook makes it |
 | `crew.bind`, `crew.resume`, `crew.launch-failed`, `crew.unbound` | a lane binds to its launch, a member resumes, a launch fails, or a lane runs restricted because its launch record was lost |
 | `crew.limit`, `crew.reserve` | the effective slot limit changes, or a launch takes the slot kept for your request |

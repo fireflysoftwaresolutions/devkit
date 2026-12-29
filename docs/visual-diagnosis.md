@@ -170,6 +170,11 @@ You need:
    dev visual map check
    ```
 
+   The walk writes its captures together with the walk's record, once the last step is captured. A walk whose
+   capture fails at any step records none of its captures, as its message says (`… Nothing was recorded.`), so the
+   audit never holds half a walk. Fix the step and walk again. When `dev visual verify` walks a journey again for a
+   structure finding, a failed step there adds none of its captures either.
+
 6. Capture the states the walk does not reach, then work through the structure passes and the screen passes as in
    [Review one screen](#review-one-screen).
 
@@ -232,9 +237,18 @@ project, for example `e2e/.auth/clerk.json`.
      there does not verify the finding: the element may have moved with its defect, so the finding keeps its status
      and waits for a reviewer.
    - When a step of the recipe acts on something that is gone (the button moved to another page), the fix cannot be
-     shown on that recipe. Capture the screen as it is now, and a reviewer accepts the fix on that capture:
-     `dev visual verify VF-… --accept --on VC-… --why "…"`. devkit refuses a capture taken before the fix, an
-     experiment, one the finding's check did not run on, and one where that check still fires on the element. The
+     shown on that recipe. The same holds when the replayed page answers `404 Not Found` or `410 Gone` and the
+     original did not: its route was renamed or removed, so the picture is of an error page. verify keeps the
+     finding's status and says so:
+
+     ```text
+     Could not verify VF-…: /members answered 404 Not Found, so the recipe of VC-… no longer reaches its screen …
+     ```
+
+     Capture the screen where it is now. Then move the finding to that capture, whose recipe verify replays from
+     then on: `dev visual finding move VF-… --to VC-… --why "…"` (see step 3). Or a reviewer accepts the fix on that
+     capture: `dev visual verify VF-… --accept --on VC-… --why "…"`. devkit refuses a capture taken before the fix,
+     an experiment, one the finding's check did not run on, and one where that check still fires on the element. The
      capture shows the finding's own route; when the fix moved the screen, the reviewer names the new one with
      `--route "/org/people"`, and the finding's history and the report show both. An app that is down, or a page
      that does not load, never opens this way.
@@ -281,11 +295,34 @@ project, for example `e2e/.auth/clerk.json`.
    the rounding of the boxes. An element that moved by the same offset as its nearest matched ancestor is not
    listed, and neither is one inside an element that appeared or disappeared.
 
-3. When a reviewer finds that a fix does not hold, or a verified problem comes back, send the finding back:
+3. Move a finding to a new recipe when its screen's route or steps changed, so its old recipe no longer reaches it.
+   Capture the screen as it is now in the finding's audit, then move the finding there:
+
+   ```bash
+   dev visual capture http://127.0.0.1:4200/org/people
+   dev visual finding move VF-g33z2c4h1m --to VC-g34a0b2k7q --why "the members list moved to /org/people"
+   dev visual verify VF-g33z2c4h1m
+   ```
+
+   The finding's element is found again on the new capture as verify finds it: by its locator, then its own test id
+   or id, then its selector, then its role and name. When none of these finds it, the move is refused, because what
+   sits at the old position may be another element; name it there with `--element E<n>`
+   (`dev visual describe VC-… --interactive` lists them), `--mark <n>`, `--selector "…"`, or `--region x,y,w,h`.
+   devkit also refuses a capture in another audit, an external picture or an experiment (neither has a recipe that
+   can verify a fix), a capture of another kind of page, a structure finding (it has no capture), and a closed
+   finding (reopen it first).
+
+   The old capture stays among the finding's evidence. The finding loses the verification of its old recipe, so
+   pictures of that recipe never accept a fix on the new one: a `verified` finding is `fixed` again until verify shows
+   the fix on the new recipe, and any other keeps its status. Its history keeps who moved it, why, and both captures
+   with their routes (`moved from VC-… (/members) to VC-… (/org/people)`), and names the capture of the verification
+   it lost.
+
+4. When a reviewer finds that a fix does not hold, or a verified problem comes back, send the finding back:
    `dev visual finding set VF-… --status open --why "…"`. It becomes `reopened` and loses its verification, so the
    next fix needs new evidence; its history names the capture of the earlier one.
 
-4. To close a finding without a fix (an open, fixing, reopened, or fixed one), give the reason. `wontfix` on a P0
+5. To close a finding without a fix (an open, fixing, reopened, or fixed one), give the reason. `wontfix` on a P0
    or P1 finding needs a recorded decision of the Product owner:
 
    ```bash
@@ -421,6 +458,8 @@ dev visual finding add [<VC-…>] (--element E<n> | --mark <n> | --selector "<cs
 dev visual finding ls [--status open] [--severity P0,P1] [--pass <pass>] [--audit VA-…] [--json]
 dev visual finding show VF-… [--json]
 dev visual finding set VF-… (--status fixing|fixed|open --why "…" [--commit <sha>] | --severity P1 --why "…" | --root VF-…)
+dev visual finding move VF-… --to VC-… [--element E<n> | --mark <n> | --selector "…" | --region x,y,w,h] --why "…"
+                                           put a finding on a capture of its screen as it is now, whose recipe verify replays
 dev visual finding close VF-… --as wontfix|duplicate|not-a-problem --why "…" [--of VF-…] [--decision D<n>]
 dev visual finding task VF-…               a work item that links to the finding
 dev visual verify <VF-…|VA-…> [--accept [--on VC-… [--route "<new route>"]] --why "…"] [--remote]
@@ -583,6 +622,9 @@ and why:
 | `open`, `fixing`, `fixed`, `reopened`, `verified` | `verify`: the check no longer fires, or `--accept` on a `fixed` finding that only a reviewer can judge (a judgment finding, a finding on an external picture, one whose element was found by its old position only, or, with `--on`, one whose recipe can no longer run) | `verified` |
 | `fixed`, `verified` | `verify`: the check still fires | `reopened` |
 | `open`, `fixing`, `reopened` | `verify`: the check still fires | unchanged |
+| `open`, `fixing`, `fixed`, `reopened`, `verified` | `verify`: the replayed page answers 404 or 410, or a step finds nothing | unchanged |
+| `open`, `fixing`, `fixed`, `reopened` | `finding move --to VC-…` | unchanged, without its verification |
+| `verified` | `finding move --to VC-…` | `fixed`, without its verification |
 | `open`, `fixing`, `fixed`, `reopened` | `finding close --as …` | `wontfix`, `duplicate`, `not-a-problem` |
 | `fixed`, `verified`, any closed state | `finding set --status open --why` | `reopened`, without its verification |
 
@@ -730,6 +772,8 @@ runs, and a marker inside the text is printed escaped (`<\<`), so the block ends
 | `VF-…  verified · overlap no longer fires on VC-… · nothing compared: the picture before was taken on studio (m-0000beef) and is not on this Mac` | The check decided on a new capture of the recipe here; the pictures were not compared, since the one before is on the Mac named. To see the difference too, run `dev visual verify VF-…` on that Mac |
 | `The storage state e2e/clerk.json is not a file in …` | The sign-in file is neither in the folder you are in nor at that path in the project. Save the sign-in state there, then run the command again |
 | `Could not verify VF-…: http://127.0.0.1:4200 did not answer (connection refused). Start the app, then verify again.` | The recipe's app is down, so no browser was started. Start it, then verify again |
+| `Could not verify VF-…: /members answered 404 Not Found, so the recipe of VC-… no longer reaches its screen …` | The route the recipe replays was renamed or removed (`410 Gone` reads the same), so the finding keeps its status. Capture the screen where it is now, then `dev visual finding move VF-… --to VC-… --why "…"`, or a reviewer runs `dev visual verify VF-… --accept --on VC-… --route "…" --why "…"` |
+| `VF-…'s element is not on VC-… by its locator, test id, id, selector, or role and name, …` | `finding move` found the element nowhere but at its old position, where another element may sit. Name it there: `--element E<n>` (`dev visual describe VC-… --interactive`), `--mark <n>`, `--selector "…"`, or `--region x,y,width,height` |
 | `VF-…'s recipe can still run, as far as devkit knows, …` | `--accept --on` is for a finding whose recipe can no longer run. Run `dev visual verify VF-…` first; it says when the way is open |
 | `VC-… shows /about, not /members.` | `--accept --on` takes a capture of the finding's own screen. When the fix moved the screen there, add `--route "/about"` |
 | `VC-… is not removed: somebody reviewed it, and it holds 1 judgment, …` | Move it instead: `dev visual capture VC-… --move --audit VA-… --why "…"` |

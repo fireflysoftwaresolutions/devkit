@@ -459,7 +459,7 @@ one class and gives one next action; when the first error says too little, the e
 | `build` | A compile or packaging error | The build command CI runs, fix, `dev ci --run --resume`, push once |
 | `cancelled` | The run was cancelled or timed out: a newer push, someone cancelled it, or a job ran past its timeout. Never read as a flaky runner | Read where it stopped (`dev run view <id>`); for a timeout, find what hung or ran slow, reproduce it locally, fix, push once; for a newer push, follow that push's run |
 | `not_started` | No log: the job never started, and its check run's annotation names why, such as a `runs-on` label no runner has | Fix the cause its annotation names, then rerun once without a new push |
-| `budget` (a `not_started` subclass) | An annotation about a spending limit or failed payments: an account limit, not the code | The developer checks billing; do not push again, and rerun once the limit is lifted |
+| `budget` (a `not_started` subclass) | An annotation about a spending limit or failed payments: an account limit, not the code | The developer checks billing; do not push again, and rerun once the limit is lifted. To merge a PR meanwhile, run `dev ci --run` on its head, then `dev pr merge <n> --on-local-evidence --why "<reason>"` (see [Git and GitHub › Follow, review, and merge](git-and-github.md#follow-review-and-merge)) |
 | `workflow_invalid` | GitHub could not start the run (`startup_failure`), so no job ran | `dev ci audit` and actionlint, fix the file, push once |
 | `unknown` | Anything else | Read the log from the first error (`dev run view <id> --failed`), reproduce, fix, push once |
 

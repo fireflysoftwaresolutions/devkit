@@ -78,6 +78,19 @@ dev desktop status             # installed version, enabled, and whether the lau
 dev desktop pack               # build and validate the bundle only (mcpb validate)
 ```
 
+`dev install` opens the installer only when you are at the Mac: you run it in your own terminal, or `dev setup` runs
+it for you. When a coding agent or a scheduled job runs it, nobody is there to click **Install**, so it prints the
+step to take by hand instead:
+
+```text
+! open ~/.local/share/devkit/desktop/devkit-<version>.mcpb to install it in Claude Desktop: double-click it, or drag it onto Claude Desktop → Settings → Extensions
+```
+
+When Claude Desktop is not running, opening the bundle starts it, and it shows the installer once its window is up.
+When macOS cannot open the bundle, a `✗` line gives the reason and the same step by hand. The summary at the end of
+`dev setup` shows the outcome on a **Claude Desktop extension** row: opened for install, installed and current, or
+the step by hand.
+
 Every tool runs a `dev` command without a shell, with a timeout, and passes your text only as arguments. Writes go
 through `dev task`, so its checks and the audit trail apply, recorded as `claude-desktop`.
 

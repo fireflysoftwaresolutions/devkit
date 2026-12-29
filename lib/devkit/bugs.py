@@ -3673,6 +3673,18 @@ def _crash_file(fp: str, command: str, exc: BaseException) -> Path:
     return path
 
 
+def _unstored(said: str, exc: BaseException) -> str:
+    """What a crash says when neither its report nor its traceback could be stored (the state folder is read-only,
+    the disk is full): the error's class and command (`said`) and, for an OSError, the system's reason and the file,
+    the usual cause of that very storage failure. Never the raw message, which can hold a secret (the notice never
+    shows it either)."""
+    why = ""
+    if isinstance(exc, OSError) and exc.strerror:
+        why = f": {exc.strerror}" + (f": {core.tilde(str(exc.filename))}" if exc.filename is not None else "")
+    return (f"devkit bug: {said}{why}. No report or traceback could be stored on this Mac; make "
+            f"{core.tilde(core.STATE)} writable and free space on its disk, then run the command again.")
+
+
 def handle_crash(argv: list, exc: BaseException) -> int:
     """A `dev` command raised `exc`: capture its safe report, archive the traceback, print the notice to stderr and
     return 70. Any error in here prints one plain line
@@ -3691,6 +3703,7 @@ def handle_crash(argv: list, exc: BaseException) -> int:
         if not occ["saved"]:
             if occ.get("report_status") != "storage_unavailable":
                 sys.stderr.write("devkit: occurrence storage unavailable; automatic report retained\n")
+            sys.stderr.write(_unstored(said, exc) + "\n")
             return CRASH_EXIT
         try:
             occ["crash_file"] = str(_crash_file(fp, command, exc))

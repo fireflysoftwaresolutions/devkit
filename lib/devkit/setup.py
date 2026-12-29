@@ -23,6 +23,7 @@ import subprocess
 import tarfile
 import textwrap
 import time
+import zipfile
 from pathlib import Path
 
 from . import core, ui
@@ -132,10 +133,13 @@ class quiet_mode:
 
 FAILED = []  # (the step, what it said) of each ✗ line since `dev install` started, for its last words
 _STEP = [""]
+_PART = [""]  # the part of run_install that runs now ("skills"), the id `dev install --only` takes
+PART_OF = {}  # each step header printed since `dev install` started -> its part's id, for the fix in the last words
 
 
 def step(title):
     _STEP[0] = title
+    PART_OF[title] = _PART[0]
     if not _QUIET[0]:
         print(f"\n{ui.bold(ui.cyan('▸'))} {ui.bold(title)}")
 
@@ -148,6 +152,13 @@ def done(msg):
 def note(msg):
     if not _QUIET[0]:
         print(f"  {ui.WARN} {msg}")
+
+
+def skipped(msg):
+    """A part with nothing to do here (the app is not installed, the agent is off): a neutral line, never a warning;
+    the wizard shows no row for it."""
+    if not _QUIET[0]:
+        print(f"  {ui.dim(ui.glyph('none'))} {msg}: skipped")
 
 
 def fail(msg):
@@ -253,21 +264,37 @@ def _precompile(lib: Path):
         sh([other, "-m", "compileall", "-q", "--invalidation-mode", "checked-hash", str(lib)], timeout=180)
 
 
-def _release(source: Path, commit: str, version: str):
-    """-> (tag, "") when HEAD is the release v<VERSION> and origin has that tag on the same commit, else (None, why).
-    A tag made only in this checkout (by anyone, an agent too) is not a release."""
+def _release(source: Path, commit: str, version: str, tree: str = ""):
+    """-> (tag, "", how origin confirmed it) when HEAD is the release v<VERSION> and origin has that tag on the same
+    commit, else (None, why, ""). A tag made only in this checkout (by anyone, an agent too) is not a release. When
+    origin cannot be reached (no network), a pinned copy of this very commit and tree that origin confirmed as this
+    release when it was pinned still counts (_recorded_release); origin that answers is always asked."""
     tag = f"v{version}"
     if tag not in core.gitout(source, "tag", "--points-at", commit).split():
-        return None, f"it is not the release {tag}"
+        return None, f"it is not the release {tag}", ""
     rc, out, err = core.git(source, "ls-remote", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}", timeout=60)
     if rc != 0:
-        return None, f"origin could not confirm the tag {tag} ({(err or out).strip()[:160] or f'exit {rc}'})"
+        if tree and _recorded_release(commit, tree, tag):
+            return tag, "", "confirmed on origin when it was pinned; origin could not be reached now"
+        return None, f"origin could not confirm the tag {tag} ({(err or out).strip()[:160] or f'exit {rc}'})", ""
     refs = {parts[1]: parts[0] for parts in (ln.split() for ln in out.splitlines()) if len(parts) == 2}
     remote = refs.get(f"refs/tags/{tag}^{{}}") or refs.get(f"refs/tags/{tag}")  # annotated tags: the peeled commit
     if remote != commit:
         return None, (f"origin has no tag {tag}" if not remote else
-                      f"origin's {tag} is {remote[:7]}, not {commit[:7]}, so the local tag is not the release")
-    return tag, ""
+                      f"origin's {tag} is {remote[:7]}, not {commit[:7]}, so the local tag is not the release"), ""
+    return tag, "", "the same commit on origin"
+
+
+def _recorded_release(commit: str, tree: str, tag: str) -> bool:
+    """Whether an intact pinned copy of exactly `commit` and `tree` was verified as the release `tag` on origin when
+    `dev install` pinned it: its manifest says so (the copy is read-only, and verify_pin checks it file by file). A
+    copy pinned as tested or unverified never counts as a release, whatever tag the checkout has now."""
+    for man, d in pinned_copies():
+        v = man.get("verified") or {}
+        if man.get("commit") == commit and man.get("tree") == tree and v.get("how") == "release" \
+                and str(v.get("detail") or "").startswith(f"release {tag},") and not verify_pin(d):
+            return True
+    return False
 
 
 def _tested(source: Path, commit: str):
@@ -283,12 +310,12 @@ def _tested(source: Path, commit: str):
     return None, "no `dev ci --run` passed for this tree"
 
 
-def _verify_source(source: Path, commit: str, version: str, unverified_why: str = None) -> dict:
+def _verify_source(source: Path, commit: str, version: str, unverified_why: str = None, tree: str = "") -> dict:
     """How this commit earned its pin -> {"how": release|tests|unverified, "detail"}. Raises PinError when it did not."""
     from . import gitx
-    tag, not_release = _release(source, commit, version)
+    tag, not_release, how = _release(source, commit, version, tree)
     if tag:
-        return {"how": "release", "detail": f"release {tag}, the same commit on origin"}
+        return {"how": "release", "detail": f"release {tag}, {how}"}
     ev, not_tested = _tested(source, commit)
     if ev:
         return {"how": "tests", "detail": f"tests passed for this tree ({gitx.describe_evidence(ev)})",
@@ -296,17 +323,19 @@ def _verify_source(source: Path, commit: str, version: str, unverified_why: str 
     why = (unverified_why or "").strip()
     if why:
         return {"how": "unverified", "detail": f"unverified: {why}", "why": why}
+    offline = not_release.startswith("origin could not confirm")
     raise PinError(f"{commit[:7]} is not verified: {not_release}, and {not_tested}. The hooks run only a release or a "
-                   f"commit whose tests passed here. Run `bin/dev ci --run` in {tilde(source)}, then "
-                   f"`dev install`; or {_back_to_release(source)}; or install it anyway with "
-                   f"`dev install --unverified --why \"<reason>\"` (recorded in the audit).")
+                   f"commit whose tests passed here. "
+                   + (f"Without network, origin cannot confirm the release: connect to the network, then run `dev "
+                      f"install` again; or run" if offline else "Run")
+                   + f" `bin/dev ci --run` in {tilde(source)}, then `dev install`; or {_back_to_release(source)}; or "
+                   f"install it anyway with `dev install --unverified --why \"<reason>\"` (recorded in the audit).")
 
 
 def _back_to_release(source: Path) -> str:
-    """How to get from `source` back to a release. On a branch `dev update` only pulls the branch again, so the way
-    back names the newest release tag to check out; detached, `dev update` moves to the newest release itself."""
-    if not core.gitout(source, "symbolic-ref", "-q", "--short", "HEAD"):
-        return "move to the newest release with `dev update`"
+    """How to get from `source` back to a release: the newest release tag to check out, then `dev update`. On a
+    branch `dev update` only pulls the branch again, and detached at a commit that is not a release it refuses, so
+    the way back always names the tag."""
     from .cli import newest_release
     tag = newest_release(core.gitout(source, "tag", "--list", "v*").split()) or "<release tag>"
     return f"go back to the newest release with `git -C {tilde(source)} checkout {tag}`, then `dev update`"
@@ -377,11 +406,47 @@ def _build(source: Path, commit: str, tree: str, version: str, name: str, verifi
     return dest
 
 
+def check_pin(source=None, unverified_why: str = None) -> tuple:
+    """`dev install --check-pin`: whether `dev install` would pin the checkout `source` (default: core.source_home()),
+    by the checks pin() makes, with nothing pinned, built or recorded -> (True, what it would pin and how it is
+    verified) or (False, the refusal with its fix). install.sh and the setup wizard run it before anything else, so a
+    checkout `dev install` refuses stops there, not at the end of the whole setup."""
+    try:
+        source, commit, _, version, verified = _pin_source(source, unverified_why)
+    except PinError as e:
+        return False, str(e)
+    return True, f"devkit {version} ({commit[:7]}) in {tilde(source)}: {verified['detail']}"
+
+
 def pin(source=None, unverified_why: str = None) -> dict:
     """Pin the HEAD of the devkit checkout `source` (default: core.source_home()) -> what was pinned (name, version,
     commit, path, source, verified, files). Refused (PinError) when tracked files have uncommitted changes, or when
     HEAD is neither a release nor tested and no `unverified_why` is given. The copy is always built from git; when one
     of that commit had changed since it was pinned, that is audited (outcome "tampered")."""
+    source, commit, tree, version, verified = _pin_source(source, unverified_why)
+    name = f"{version}-{commit[:7]}"
+    dest = core.pin_root() / name
+    if dest.exists():  # rebuilt from git all the same: a manifest rewritten to match a change would look intact
+        core.restore_pin(dest)  # a copy a newer install retired gets its own bin/dev back first: that is no change
+        problems = verify_pin(dest)
+        rec = core.install_record()
+        if rec.get("manifest_sha256") and core.real(rec.get("path") or "") == core.real(dest) \
+                and (dest / core.PIN_MANIFEST).is_file() and _sha256(dest / core.PIN_MANIFEST) != rec["manifest_sha256"]:
+            problems.insert(0, f"changed {core.PIN_MANIFEST}")
+        if problems:
+            _audit("install.pin", name, "the copy had changed since it was pinned, rebuilt from git: "
+                   + "; ".join(problems[:6]), outcome="tampered")
+    dest = _build(source, commit, tree, version, name, verified)
+    man = read_json(dest / core.PIN_MANIFEST, {}) or {}
+    _audit("install.pin", name, verified["detail"], outcome="unverified" if verified["how"] == "unverified" else "ok",
+           commit=commit, verified=verified["how"])
+    return dict(_info(man, dest, verified), source=str(source))
+
+
+def _pin_source(source=None, unverified_why: str = None) -> tuple:
+    """What pin() checks before it builds anything -> (checkout, commit, tree, version, verification). Raises PinError
+    with the reason and its fix: not a checkout, uncommitted changes to tracked files, no commit or usable VERSION,
+    or a HEAD that is neither a release nor tested and no `unverified_why`."""
     source = Path(source or core.source_home())
     where = tilde(source)
     top = core.gitout(source, "rev-parse", "--show-toplevel")
@@ -406,24 +471,7 @@ def pin(source=None, unverified_why: str = None) -> dict:
     version = core.gitout(source, "show", f"{commit}:VERSION").strip()
     if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}", version):
         raise PinError(f"{where} has no usable VERSION file at {commit[:7]}.")
-    verified = _verify_source(source, commit, version, unverified_why)
-    name = f"{version}-{commit[:7]}"
-    dest = core.pin_root() / name
-    if dest.exists():  # rebuilt from git all the same: a manifest rewritten to match a change would look intact
-        core.restore_pin(dest)  # a copy a newer install retired gets its own bin/dev back first: that is no change
-        problems = verify_pin(dest)
-        rec = core.install_record()
-        if rec.get("manifest_sha256") and core.real(rec.get("path") or "") == core.real(dest) \
-                and (dest / core.PIN_MANIFEST).is_file() and _sha256(dest / core.PIN_MANIFEST) != rec["manifest_sha256"]:
-            problems.insert(0, f"changed {core.PIN_MANIFEST}")
-        if problems:
-            _audit("install.pin", name, "the copy had changed since it was pinned, rebuilt from git: "
-                   + "; ".join(problems[:6]), outcome="tampered")
-    dest = _build(source, commit, tree, version, name, verified)
-    man = read_json(dest / core.PIN_MANIFEST, {}) or {}
-    _audit("install.pin", name, verified["detail"], outcome="unverified" if verified["how"] == "unverified" else "ok",
-           commit=commit, verified=verified["how"])
-    return dict(_info(man, dest, verified), source=str(source))
+    return source, commit, tree, version, _verify_source(source, commit, version, unverified_why, tree)
 
 
 def verify_pin(path) -> list:
@@ -585,8 +633,8 @@ def select_pin(version: str) -> dict:
 
 def _choose_copy(only=None, unverified_why=None, version=None, as_pinned=False) -> Path:
     """Which pinned copy this install runs from -> its path. Full installs pin the checkout (or switch to --version)
-    and record it; `--only` re-applies steps from the installed copy. Raises PinError."""
-    step("Pinned copy of devkit (what the hooks run)")
+    and record it; `--only` re-applies steps from the installed copy. Raises PinError. The second half (`as_pinned`)
+    goes on under the first half's header: one part, said once."""
     if as_pinned:  # the second half of `dev install`, started by the first in the copy it pinned
         problems = verify_pin(DEVKIT_HOME) if core.is_pinned(DEVKIT_HOME) else ["it is not a pinned copy"]
         if problems:
@@ -600,6 +648,7 @@ def _choose_copy(only=None, unverified_why=None, version=None, as_pinned=False) 
             record_install(_info(read_json(DEVKIT_HOME / core.PIN_MANIFEST, {}) or {}, DEVKIT_HOME))
         done(f"running from {tilde(DEVKIT_HOME)}")
         return DEVKIT_HOME
+    step("Pinned copy of devkit (what the hooks run)")
     if only:
         if version or unverified_why:
             raise PinError("--version and --unverified choose the copy every step runs, so they go without --only.")
@@ -675,6 +724,21 @@ def dev_on_path_check(path=None) -> tuple:
     return ("Workspace", "dev on PATH", False, detail, fix)
 
 
+def _release_not_installed(src: Path, rec: dict) -> str:
+    """Why the checkout `src`, detached at a release (where install.sh and dev update leave it), is ahead of what the
+    hooks run: the installer or an update moved it, and the `dev install` that pins it did not run. "" when the
+    hooks run its commit, and on a branch, which is the developer's own work in progress."""
+    if not src.is_dir() or core.gitout(src, "symbolic-ref", "-q", "HEAD"):
+        return ""
+    head = core.gitout(src, "rev-parse", "--verify", "-q", "HEAD^{commit}")
+    from .cli import newest_release
+    tag = newest_release(core.gitout(src, "tag", "--points-at", "HEAD").split())
+    if not head or not tag or head == rec.get("commit"):
+        return ""
+    return (f"{tilde(src)} is at {tag}, but the hooks run devkit {rec.get('version')}: an update moved the checkout "
+            f"and its install did not run")
+
+
 def pin_checks() -> list:
     """The doctor's checks of the pinned install -> [(name, ok, detail, fix)]."""
     rec = core.install_record()
@@ -700,6 +764,10 @@ def pin_checks() -> list:
     if rec.get("finished") is False:
         out.append(("the last install finished", False, f"the install of devkit {rec.get('version')} stopped before "
                     f"its last step, so some settings can still be the version before's", "dev install"))
+    ahead = _release_not_installed(Path(src), rec) if src else ""
+    if ahead:
+        out.append(("the checkout's release is installed", False, ahead,
+                    f"{tilde(Path(src) / 'bin' / 'dev')} install"))
     problems = verify_pin(path)
     if rec.get("manifest_sha256") and (path / core.PIN_MANIFEST).is_file() \
             and _sha256(path / core.PIN_MANIFEST) != rec["manifest_sha256"]:
@@ -778,16 +846,17 @@ def install_notifications():
     done(f"{tilde(app)} · notification permission is requested on the first alert")
 
 
-def setup_git(quiet=False, commit_template=None):
-    """`commit_template`: dev setup's answer ("yes" or "no"), passed by `dev install --commit-template`. A copy older
-    than the pinned release changes no global git setting (core.older_copy_skip)."""
+def setup_git(quiet=False, commit_template=None, assume_yes=False):
+    """`commit_template`: dev setup's answer ("yes" or "no"), passed by `dev install --commit-template`;
+    `assume_yes`: `dev install --yes`, which asks nothing. A copy older than the pinned release changes no global git
+    setting (core.older_copy_skip)."""
     if core.older_copy_skip("the global git config (core.excludesFile, include.path)"):
         return
     with quiet_mode(quiet):
         _setup_git()
     if not quiet:  # a quiet run repairs drift: it never asks, so it never offers the template either
         step("Commit template")
-        offer_commit_template(answer=commit_template)
+        offer_commit_template(answer=commit_template, assume_yes=assume_yes)
 
 
 # --------------------------------------------------------------------------- the commit template
@@ -828,6 +897,10 @@ def record_commit_template(answer: str, added=()) -> None:
                  + "\n")
 
 
+def _repos(n: int) -> str:
+    return f"{n} repositor{'y' if n == 1 else 'ies'}"
+
+
 def _names(rs) -> str:
     return ", ".join(Path(r).name for r in rs[:6]) + (f" (+{len(rs) - 6} more)" if len(rs) > 6 else "")
 
@@ -850,11 +923,14 @@ def _commit_template_rows(repos, reset=False):
     return ours, own, free
 
 
-def offer_commit_template(repos=None, ask=None, say=None, interactive=None, answer=None, reset=False) -> dict:
+def offer_commit_template(repos=None, ask=None, say=None, interactive=None, answer=None, reset=False,
+                          assume_yes=False) -> dict:
     """Give devkit's commit template to the repositories (default: the workspace's main checkouts) that have none, as
     the developer answered (`answer`, else the recorded one). Without an answer, `ask(question) -> text` asks when
-    `interactive` (default: a terminal, not quiet, not a scheduled job). `say(text)` reports (default: the install
-    step's lines). `reset`: also the repositories the developer took it out of. -> {"answer", "set", "devkit", "own"}."""
+    `interactive` (default: a terminal, not quiet, not a scheduled job); `assume_yes` (`dev install --yes`, so
+    `dev update` too) asks nothing and takes the setup wizard's default, yes. `say(text)` reports (default: the
+    install step's lines). `reset`: also the repositories the developer took it out of. -> {"answer", "set",
+    "devkit", "own"}."""
     explain = say or print
     report = (lambda kind, text: say(text)) if say else (lambda kind, text: (done if kind == "done" else note)(text))
     if interactive is None:
@@ -864,7 +940,7 @@ def offer_commit_template(repos=None, ask=None, say=None, interactive=None, answ
         copy.parent.mkdir(parents=True, exist_ok=True)
         copy.write_text(text)
     recorded = commit_template_answer()
-    answer = answer or recorded
+    answer = answer or recorded or ("yes" if assume_yes else "")
     ours, own, free = _commit_template_rows(repos, reset)
     res = {"answer": answer, "set": [], "devkit": ours, "own": own}
     kept = f"; {len(own)} keep their own" if own else ""
@@ -893,7 +969,7 @@ def offer_commit_template(repos=None, ask=None, say=None, interactive=None, answ
         else:
             report("note", f"{Path(r).name}: git config commit.template failed: {err}")
     record_commit_template("yes", res["set"])
-    report("done", f"commit.template set in {len(res['set'])} repositories: {_names(res['set'])} · "
+    report("done", f"commit.template set in {_repos(len(res['set']))}: {_names(res['set'])} · "
                    f"{len(ours) + len(res['set'])} use devkit's{kept} · take it out: dev setup commit-template --remove")
     return res
 
@@ -907,7 +983,7 @@ def setup_commit_template(assume_yes: bool = False, remove: bool = False, ask=No
         ours, _, _ = _commit_template_rows(repos)
         gone = [r for r in ours if core.git(r, "config", "--local", "--unset", "commit.template")[0] == 0]
         record_commit_template("no")
-        say(f"  {ui.OK} devkit's commit template is off; taken out of {len(gone)} repositories"
+        say(f"  {ui.OK} devkit's commit template is off; taken out of {_repos(len(gone))}"
             + (f": {_names(gone)}" if gone else "") + ". Turn it on again: dev setup commit-template")
         return 0
     if not assume_yes:
@@ -979,8 +1055,8 @@ def handoff_merge_rules():
 
 
 def setup_handoff():
-    step(f"Handoff repository ({core.handoff_repo()} → {tilde(HANDOFF)})")
     repo = core.handoff_repo()
+    step(f"Handoff repository ({repo} → {tilde(HANDOFF)})" if repo else f"Handoff repository ({tilde(HANDOFF)})")
     if not repo:
         fail("no handoff_repo configured")
         return
@@ -1152,6 +1228,15 @@ def install_skills(quiet=False):
 
 
 CLAUDE_APP = Path("/Applications/Claude.app")
+
+
+def claude_app():
+    """Where Claude Desktop is installed: /Applications, else the Applications folder in the home folder, where
+    macOS puts an app installed for this account only. None when it is in neither."""
+    for app in (CLAUDE_APP, HOME / "Applications" / "Claude.app"):
+        if app.exists():
+            return app
+    return None
 CHATGPT_APP = Path("/Applications/ChatGPT.app")
 CHATGPT_CODEX = CHATGPT_APP / "Contents/Resources/codex-cli/bin/codex"
 
@@ -1179,7 +1264,7 @@ def app_checks(codex_plugins=None) -> list:
     """The desktop apps run their own copies of the agents on the same configuration as the terminal:
     Claude Desktop's Code tab reads ~/.claude, the ChatGPT app's Codex reads ~/.codex. Proof, not assumption."""
     res = []
-    if agent_on("claude") and CLAUDE_APP.exists():
+    if agent_on("claude") and claude_app():
         bundled = sorted((Path.home() / "Library/Application Support/Claude/claude-code").glob("[0-9]*"))
         ver = bundled[-1].name if bundled else "?"
         recs = _surface_sessions("claude", "Claude Desktop")
@@ -1918,7 +2003,7 @@ def _install_skills():
     managed_f.write_text(json.dumps({n: sorted(only.get(n, {"claude", "codex"})) for n in sorted(wanted)}))
     both = [n for n in wanted if n not in only]
     extra = "; " + ", ".join(f"{n} → {'/'.join(sorted(a))} only" for n, a in sorted(only.items())) if only else ""
-    done(f"{len(both)} skills linked into {tilde(CLAUDE_HOME / 'skills')} and {tilde(AGENTS_HOME / 'skills')}{extra}")
+    _skills_said(len(both), extra, failed_here=any(t == _STEP[0] for t, _ in FAILED))
     print("    " + ui.dim(", ".join(sorted(wanted))))
 
 
@@ -2068,6 +2153,18 @@ def write_claude_settings(include_hooks=True):
                 from None
     _note_defaults_written(new)
     return new != cur
+
+
+def _skills_said(linked: int, extra: str = "", failed_here: bool = False):
+    """How many skills the agents have now: a check mark only when some are linked and none of them failed."""
+    if not linked:
+        note("No skills linked: the skill sources could not be read (above); dev install --only skills tries again")
+        return
+    said = f"{linked} skills linked into {tilde(CLAUDE_HOME / 'skills')} and {tilde(AGENTS_HOME / 'skills')}{extra}"
+    if failed_here:
+        note(f"{said}; the ones above are not")
+    else:
+        done(said)
 
 
 def _plugins_said(there: int, missing: int):
@@ -3131,9 +3228,16 @@ def _installed_plugins(agent: str, home: Path) -> set:
             for plug in market.iterdir() if plug.is_dir() and any(v.is_dir() for v in plug.iterdir())}
 
 
+# The headers of the optional parts (OPTIONAL_PARTS), which the setup wizard tells from the others
+TOOLS_STEP = "Tools for your stacks, git hosts and clouds"
+DOCKER_STEP = "Docker on Colima"
+DOCS_STEP = "Documentation checks (markdownlint, lychee, Vale)"
+LAUNCHD_STEP = "Scheduled jobs (launchd)"
+
+
 def setup_tools():
     """Homebrew packages for the configured stacks, git hosts and clouds (only what is missing)."""
-    step("Tools for your stacks, git hosts and clouds")
+    step(TOOLS_STEP)
     from . import profiles, toolchain, wizard
     profile = profiles.resolve(CFG)
     if not core.have("brew"):
@@ -3275,7 +3379,7 @@ def ensure_pinned_chromium(groups) -> None:
 
 
 def setup_docker():
-    step("Docker on Colima")
+    step(DOCKER_STEP)
     f = HOME / ".docker" / "config.json"
     cur = read_json(f, {}) or {}
     dirs = list(dict.fromkeys((cur.get("cliPluginsExtraDirs") or []) + [f"{core.brew_prefix()}/lib/docker/cli-plugins"]))
@@ -3297,32 +3401,44 @@ def setup_docker():
 
 
 def setup_docs_tools():
-    step("Documentation checks (markdownlint, lychee, Vale)")
+    """Whether `dev docs check` has its tools; Vale's styles synced when Vale is here. A missing tool is a warning
+    that names it (the tools step installs them), never a check mark."""
+    step(DOCS_STEP)
     from . import docs
     have = {t: core.have(t) for t in ("markdownlint-cli2", "lychee", "vale")}
     ok = docs.ensure_vale() if have["vale"] else False
-    done(", ".join(f"{t} {'✓' if v else '✗'}" for t, v in have.items()) + (" · Vale styles Google + write-good synced"
-                                                                         if ok else ""))
+    synced = " · Vale styles Google + write-good synced" if ok else ""
+    missing = [t for t, v in have.items() if not v]
+    if missing:
+        note(f"not installed: {', '.join(missing)}. dev docs check skips them; dev install --only tools installs "
+             f"them{synced}")
+    else:
+        done(f"{', '.join(have)}{synced}")
 
 
 def setup_launchd():
     """Scheduled jobs (sync, sleep, gc, repair, audit, doctor, lessons) as launchd agents, from the devkit config."""
-    step("Scheduled jobs (launchd)")
+    step(LAUNCHD_STEP)
     from . import jobs
     for state, name, detail in jobs.install(quiet=True):
         (done if state in ("ok", "loaded", "legacy", "disabled") else fail)(f"{name}: {state}" +
                                                                           (f" · {detail}" if detail else ""))
 
 
+DESKTOP_STEP = "Claude Desktop: the devkit extension"
+
+
 def setup_desktop():
     """Claude Desktop: build devkit's extension (.mcpb) and open its installer when it is missing or outdated.
-    The Code tab needs nothing here: it runs Claude Code on ~/.claude, set up by the claude step."""
-    step("Claude Desktop: the devkit extension")
+    The Code tab needs nothing here: it runs Claude Code on ~/.claude, set up by the claude step. Its last line is
+    the outcome (installed and current, opened for install, or how to install it by hand), which the wizard shows."""
+    step(DESKTOP_STEP)
     if not agent_on("claude"):
-        note("Claude is turned off in devkit — skipped")
+        skipped("Claude is turned off in devkit")
         return
-    if not CLAUDE_APP.exists():
-        note("Claude Desktop is not installed — skipped")
+    app = claude_app()
+    if not app:
+        skipped("Claude Desktop is not installed")
         return
     from . import desktop
     st = desktop.status()
@@ -3332,18 +3448,49 @@ def setup_desktop():
         return
     try:
         rep = desktop.pack(validate=False, say=lambda *_: None)
-    except ValueError as e:
+    except OSError as e:  # a full disk, a folder this account cannot write, a missing icon: this part only
+        fail(f"could not build the extension: {e.strerror or e}" + (f" ({tilde(e.filename)})" if e.filename else "")
+             + "; fix that, then run dev install --only desktop")
+        return
+    except (ValueError, zipfile.BadZipFile) as e:
         fail(f"could not build the extension: {e}")
         return
     bundle = rep["bundle"]
-    # no terminal, a scheduled job, or a devkit in a test sandbox (core.sandbox_path), whose `open` would show the
-    # installer on the developer's screen: say how to open it
-    if not sys.stdin.isatty() or os.environ.get("DEVKIT_JOB") or core.sandbox_path():
-        note(f"open {tilde(bundle)} to {'update' if st.get('installed') else 'install'} it in Claude Desktop")
+    manual = f"open {tilde(bundle)} to {'update' if st.get('installed') else 'install'} it in Claude Desktop: " \
+             f"{DESKTOP_BY_HAND}"
+    # only a person clicks Install: an agent's run or a scheduled job says how instead. The rule is never stdin: the
+    # wizard runs `dev install` with /dev/null as stdin, in the developer's own terminal
+    program = _desktop_open() if core.set_by_developer() and not os.environ.get("DEVKIT_JOB") else None
+    if not program:
+        note(manual)
         return
-    sh(["open", "-a", "Claude", bundle], timeout=30)
+    # Claude Desktop that is not running starts and shows the installer once its window is up: it queues a
+    # .mcpb it is asked to open before then (its Info.plist declares .mcpb and .dxt as "Desktop Extension")
+    rc, out, err = sh([program, "-a", app, bundle], timeout=30)
+    if rc != 0:
+        why = (err or out or f"exit {rc}").splitlines()[-1].strip()
+        fail(f"could not open the extension in Claude Desktop ({why}); {manual}")
+        return
     done(f"opened {tilde(bundle)} in Claude Desktop: click Install"
          + (f" (replaces {desktop_version_text(st)})" if st.get("installed") else ""))
+
+
+DESKTOP_BY_HAND = "double-click it, or drag it onto Claude Desktop → Settings → Extensions"
+SYSTEM_OPEN = "/usr/bin/open"
+
+
+def _desktop_open():
+    """The `open` that may show Claude Desktop's installer, or None. This Mac's own when devkit runs for real; in a
+    test (DEVKIT_TEST_PATH is set), only a stand-in: the `open` on PATH when its real path lies in a folder of the
+    test sandbox (core.sandbox_path), since this Mac's would show the developer the real app. A test whose sandbox
+    is not honored (a folder it names is outside the temporary ones) gets none."""
+    stand_ins = core.sandbox_path()
+    if not stand_ins:
+        return None if os.environ.get("DEVKIT_TEST_PATH") else SYSTEM_OPEN
+    found = shutil.which("open")
+    real = os.path.realpath(found) if found else ""
+    inside = [d for d in map(os.path.realpath, stand_ins) if real.startswith(d.rstrip("/") + "/")]
+    return real if inside else None
 
 
 # --------------------------------------------------------------------------- the prompt segment
@@ -3525,9 +3672,10 @@ def setup_prompt(assume_yes: bool = False, remove: bool = False, ask=None, zshrc
     return 0
 
 
-def install_prompt(starship: Path = None):
-    """`dev install`'s step: keep the segment as the developer chose; ask once when no answer is recorded yet. A
-    Starship block the developer took out by hand is not added back: only `dev setup prompt` asks for that."""
+def install_prompt(starship: Path = None, assume_yes=False):
+    """`dev install`'s step: keep the segment as the developer chose; ask once when no answer is recorded yet, but
+    never under `--yes` (`assume_yes`, as `dev update` runs it), which leaves it as it is, as the setup wizard does.
+    A Starship block the developer took out by hand is not added back: only `dev setup prompt` asks for that."""
     from . import prompt
     step("Prompt helper")
     m = prompt.mode()
@@ -3551,7 +3699,7 @@ def install_prompt(starship: Path = None):
         done(f"on ({m}); take it out: dev setup prompt --remove")
     elif m == "off":
         done("off; add it: dev setup prompt")
-    elif sys.stdin.isatty() and not _QUIET[0]:
+    elif sys.stdin.isatty() and not _QUIET[0] and not assume_yes:
         setup_prompt()
     else:
         note("not set up yet: dev setup prompt adds it to your prompt")
@@ -3590,8 +3738,9 @@ def setup_shell(assume_yes: bool = False, remove: bool = False, ask=None, say=_p
     return 0
 
 
-def install_shell():
-    """`dev install`'s step: keep the developer's answer; ask once, in their terminal, when there is none yet."""
+def install_shell(assume_yes=False):
+    """`dev install`'s step: keep the developer's answer; ask once, in their terminal, when there is none yet, but
+    never under `--yes` (`assume_yes`), which leaves the helpers off, as the setup wizard does."""
     from . import completion
     step("zsh helpers")
     m = completion.helpers_mode()
@@ -3599,7 +3748,7 @@ def install_shell():
         done("on (fzf pickers on Ctrl-X i, p and b); turn them off: dev setup shell --remove")
     elif m == "off":
         done("off; turn them on: dev setup shell")
-    elif sys.stdin.isatty() and not _QUIET[0] and not os.environ.get("DEVKIT_JOB"):
+    elif sys.stdin.isatty() and not _QUIET[0] and not os.environ.get("DEVKIT_JOB") and not assume_yes:
         setup_shell()
     else:
         note("not set up yet: dev setup shell turns on the fzf pickers")
@@ -3670,8 +3819,15 @@ def _line_buffered():
 
 # Steps whose failure leaves devkit working: its rules and hooks are in place, and `dev doctor` names what is
 # missing. An install whose only failures are theirs finishes with problems (INSTALL_PROBLEMS), not failed (1).
-OPTIONAL_STEPS = frozenset({"tools", "docker", "docs", "launchd"})
+# OPTIONAL_PARTS: their headers in the install's output, which the setup wizard reads (part_name shortens them).
+OPTIONAL_STEPS = frozenset({"tools", "desktop", "docker", "docs", "launchd"})
+OPTIONAL_PARTS = (TOOLS_STEP, DESKTOP_STEP, DOCKER_STEP, DOCS_STEP, LAUNCHD_STEP)
 INSTALL_PROBLEMS = 3
+
+
+def part_name(title: str) -> str:
+    """A part of `dev install` by its header, without what the parentheses add: "Documentation checks"."""
+    return title.split(" (")[0].strip()
 
 
 INSTALL_LOCK = "install"  # core.Lock's name: one `dev install` at a time on this Mac
@@ -3703,7 +3859,8 @@ def run_install(only=None, unverified_why=None, version=None, as_pinned=False, c
         fail(str(e))
         return 2
     if not as_pinned:
-        print(ui.banner("install"))
+        if sys.stdout.isatty():  # a person's terminal; the wizard and a log read the part lines alone
+            print(ui.header("install", right=core.VERSION))
         from . import hooks
         if not hooks.confirm_restart(assume_yes=assume_yes):
             fail("stopped before any change: restart those sessions, or run dev install again and go on")
@@ -3751,18 +3908,23 @@ def _run_install(only, unverified_why, version, as_pinned, commit_template, assu
                 done(f"the other pinned copies run devkit {core.VERSION} now: {', '.join(retired)}")
         except OSError as e:
             fail(f"the other pinned copies still run their own code ({e}); `dev config repair` retries")
-    steps = [("config", ensure_config), ("tools", setup_tools), ("cli", install_cli), ("git", lambda: setup_git(commit_template=commit_template)), ("handoff", setup_handoff),
-             ("instructions", write_agent_instructions), ("skills", install_skills), ("claude", setup_claude),
-             ("codex", setup_codex), ("desktop", setup_desktop), ("docker", setup_docker), ("docs", setup_docs_tools),
-             ("launchd", setup_launchd), ("prompt", install_prompt), ("shell", install_shell),
-             ("bugs", install_bug_consent)]
+    # --yes (dev update runs dev install with it) asks nothing: the parts that could ask get it too
+    steps = [("config", ensure_config), ("tools", setup_tools), ("cli", install_cli),
+             ("git", lambda: setup_git(commit_template=commit_template, assume_yes=assume_yes)),
+             ("handoff", setup_handoff), ("instructions", write_agent_instructions), ("skills", install_skills),
+             ("claude", setup_claude), ("codex", setup_codex), ("desktop", setup_desktop), ("docker", setup_docker),
+             ("docs", setup_docs_tools), ("launchd", setup_launchd),
+             ("prompt", lambda: install_prompt(assume_yes=assume_yes)),
+             ("shell", lambda: install_shell(assume_yes=assume_yes)), ("bugs", install_bug_consent)]
     failed, problems = "", False  # failed: why, for the first required step that failed
     FAILED.clear()
     EXT_CHANGED.clear()
     PIN_MOVES.clear()  # this run's moves only (move_npm_pins), for the summary below
+    PART_OF.clear()
     for name, fn in steps:
         if only and name not in only:
             continue
+        _PART[0] = name
         if name == "tools" and skip_packages:
             note("package installation skipped for this run; saved tool selections stay unchanged")
             continue
@@ -3788,6 +3950,7 @@ def _run_install(only, unverified_why, version, as_pinned, commit_template, assu
                 failed = failed or f"{name}: {e}"
     if EXT_CHANGED:
         ask_extension_changes()
+    _PART[0] = ""
     if not only:
         step("Pinned copies")
         removed = prune_pins()
@@ -3805,30 +3968,78 @@ def _run_install(only, unverified_why, version, as_pinned, commit_template, assu
     if not only and not failed:
         record_finished()
     _last_words(failed, whole=not only)
-    print(f"\n{ui.ARROW} Run {ui.bold('dev doctor')} to verify, and open a new terminal (or `exec zsh`).")
     return (1 if failed else INSTALL_PROBLEMS if problems or FAILED else 0), None
 
 
 PROBLEMS_SHOWN = 8
 
 
-def _last_words(failed: str, whole: bool):
-    """How the install ended, after pages of output: whether devkit is installed, each thing that did not finish (its
-    ✗ line scrolled away long ago), and the running sessions that still have the hooks they started with."""
-    n = len(FAILED)
-    if n:
-        what = f"{n} thing{'s' if n > 1 else ''} did not finish"
-        print(f"\n{ui.WARN} " + (f"devkit {core.VERSION} is installed, but {what}:" if whole and not failed else
-                                f"{what[0].upper()}{what[1:]}:"))
-        for title, msg in FAILED[:PROBLEMS_SHOWN]:  # not "✗": the wizard counts those lines, and has counted these
-            print(f"  - {title}: {' '.join(msg.split())[:200]}")
+def _grouped(msgs) -> list:
+    """A part's problems with failures that share a reason as one: "a: x", "b: x", "c: x" -> "a, b and c: x"; from
+    four on, "a, b and 2 more: x"."""
+    by, order = {}, []
+    for m in msgs:
+        m = " ".join(str(m).split())
+        subject, sep, reason = m.partition(": ")
+        key = reason if sep and subject and " " not in subject else m
+        if key not in by:
+            order.append(key)
+            by[key] = []
+        by[key].append(subject if key != m else "")
+    out = []
+    for key in order:
+        names = [n for n in by[key] if n]
+        if len(names) < 2:
+            out.append(f"{names[0]}: {key}" if names else key)
+        elif len(names) <= 3:
+            out.append(f"{', '.join(names[:-1])} and {names[-1]}: {key}")
+        else:
+            out.append(f"{names[0]}, {names[1]} and {len(names) - 2} more: {key}")
+    return out
+
+
+def _last_words(failed: str, whole: bool, tty: bool = None):
+    """How the install ended, after pages of output: the outcome first (installed, installed but parts need you, or
+    not finished), then each part that needs the person with its fix, failures that share a reason as one line; then
+    the running sessions that still have the hooks they started with. In a terminal the parts are rows with their
+    glyph; for the wizard and a log (`tty` False) they are `  - <part>: <what>` lines, never `✗` lines, which the
+    wizard has counted already under the part they followed."""
+    tty = sys.stdout.isatty() if tty is None else tty
+    parts = {}
+    for title, msg in FAILED:
+        parts.setdefault(title, []).append(msg)
+    n = len(parts)
+    need = f"{n} part{'s' if n != 1 else ''} need{'s' if n == 1 else ''} you"
+    if failed:
+        print(f"\n  {ui.FAIL} {ui.bold(f'devkit {core.VERSION} did not finish installing.')}")
+        print("\n".join(ui.para(f"Reason: {' '.join(failed.split())}", indent=4)))
+    elif n:
+        head = f"devkit {core.VERSION} is installed, but {need}" if whole else need[0].upper() + need[1:]
+        print(f"\n  {ui.WARN} {ui.bold(head + '.')}" if tty else f"\n{ui.WARN} {head}:")
+    elif whole:
+        print(f"\n  {ui.OK} {ui.bold(f'devkit {core.VERSION} is installed.')}")
+        print("    Open a new Terminal window, so the dev command is loaded.")
+    else:  # dev install --only <part> that worked: its outcome, as a whole install gives one
+        print(f"\n  {ui.OK} {ui.bold('The parts you named are installed.')}")
+    if not n:
+        print("    dev doctor checks the whole setup at any time.")
+    elif tty:
+        print()
+        for title, msgs in list(parts.items())[:PROBLEMS_SHOWN]:
+            mark = ui.WARN if title in OPTIONAL_PARTS else ui.FAIL
+            for i, line in enumerate(ui.wrap("; ".join(_grouped(msgs)), ui.text_width() - 1 - 31)):
+                print(f"  {mark if i == 0 else ' '} {part_name(title).ljust(27) if i == 0 else ' ' * 27}  {line}")
+            part = PART_OF.get(title, "")
+            print(f"      Fix: dev install{f' --only {part}' if part else ''}")
+        if n > PROBLEMS_SHOWN:
+            print(f"  and {n - PROBLEMS_SHOWN} more parts, marked ✗ above")
+        print("\n  Each command is safe to repeat. dev doctor checks every part again.")
+    else:
+        for title, msgs in list(parts.items())[:PROBLEMS_SHOWN]:
+            print(f"  - {title}: {'; '.join(_grouped(msgs))[:200]}")
         if n > PROBLEMS_SHOWN:
             print(f"  - and {n - PROBLEMS_SHOWN} more, marked ✗ above")
         print("  Fix what they say, then run `dev install` again; it is safe to repeat.")
-        if failed:
-            print(f"  {ui.FAIL} devkit {core.VERSION} did not finish installing: {failed}")
-    elif whole:
-        print(f"\n{ui.OK} devkit {core.VERSION} is installed")
     if whole:
         from . import hooks
         old = [s for s in hooks.sessions_to_restart() if s["devkit"] != core.VERSION]
@@ -4189,7 +4400,8 @@ def _gh_account(said: str) -> str:
 
 
 def doctor() -> int:
-    print(ui.banner("doctor"))
+    if sys.stdout.isatty():
+        print(ui.header("doctor", right=core.VERSION))
     from . import profiles, wizard
     cfg, errors = core.config_snapshot()
     stop, unknown_keys = config_diagnosis(errors)

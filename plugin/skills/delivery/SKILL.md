@@ -133,6 +133,12 @@ When the fix is not trivial and you lead the crew, hand it to the Release engine
    make the smallest targeted fix, push once, and explain the reasoning in the PR.
 5. Flaky? Prove it (passes locally repeatedly, unrelated to the change, history of flakiness), record it in the
    handoff note, then `dev run rerun <id> --flaky "<reason>"`.
+6. Never started for an account limit (class `budget`: a billing lock or a spending limit)? No push or rerun fixes
+   it; the developer checks billing. To merge meanwhile, rebase the PR's branch on its base (`dev rebase`), run
+   `dev ci --run` on its head, push, then `dev pr merge <n> --on-local-evidence --why "<reason>"`. It merges only
+   past such checks, only a head that contains its base, and only on a local run (`dev ci --run` or its
+   `--resume`; never `--ci-passed` or `dev ci --mark-passed`), and records the reason in the audit trail. Never
+   merge past red checks with raw `gh pr merge`.
 
 A second failed push of the same branch, or the urge to rerun a red run, is the signal to stop and reproduce
 locally; `dev run rerun` takes only `--flaky` with the reason.

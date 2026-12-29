@@ -715,6 +715,75 @@ class DeepTrailLineTests(Sandbox):
                 self.assertEqual(branches.backups(PID), {"feat/y": {"backup": self.now, "skipped": None}})
 
 
+class LargeTrailBackupTests(unittest.TestCase):
+    # Every session start reads the project's backups from this Mac's audit trail: a few hundred backup lines in
+    # months of records, 336 MB on a busy Mac. Holding a file whole, and then a copy of it split in lines, took 500 MB
+    # and most of the hook's time; the backup lines are found while the file is read a block at a time, so what the
+    # hook holds stays a small part of the file, and a line across two blocks or with no newline after it still counts
+    def test_the_backup_lines_of_a_large_audit_file_are_read_without_holding_the_file(self):
+        import tracemalloc
+
+        def backup(ts, action="git.backup", detail=""):
+            return json.dumps({"ts": ts, "action": action, "outcome": "ok", "project": PID, "branch": f"feat/{ts}",
+                               "detail": detail})
+        noise = json.dumps({"ts": 1, "action": "tool.call", "outcome": "ok", "detail": "x" * 300}) + "\n"
+        edge = getattr(branches, "_TRAIL_BLOCK", 1 << 20) - 40  # where the second backup line starts: 40 bytes
+        with tempfile.TemporaryDirectory() as d:          # before the end of the reader's first block
+            f = Path(d) / "2026-12.jsonl"
+            with f.open("wb") as fh:
+                crossed = False
+                for i in range(60_000):  # about 21 MB of other records
+                    fh.write(noise.encode())
+                    if i == 7:
+                        fh.write(backup(100).encode() + b"\n")
+                    if not crossed and fh.tell() > edge - 1000:
+                        fh.write(b'{"pad": "' + b"x" * (edge - fh.tell() - 12) + b'"}\n')
+                        self.assertEqual(fh.tell(), edge)
+                        fh.write(backup(200).encode() + b"\n")
+                        crossed = True
+                    if i == 40_000:
+                        fh.write(backup(300).encode() + b"\n")
+                fh.write(backup(400, "git.backup-skipped", "the push would start a CI run").encode())  # no newline
+            size = f.stat().st_size
+            branches._AUDIT_CACHE.clear()
+            tracemalloc.start()
+            try:
+                recs = branches._backup_records(f)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+        self.assertEqual([(r["action"], r["ts"], r["branch"]) for r in recs],
+                         [("git.backup", 100, "feat/100"), ("git.backup", 200, "feat/200"),
+                          ("git.backup", 300, "feat/300"), ("git.backup-skipped", 400, "feat/400")])
+        self.assertEqual(recs[-1]["detail"], "the push would start a CI run")
+        self.assertLess(peak, size // 4, f"held {peak} bytes reading a {size}-byte file")
+
+    def test_the_embargo_lines_of_a_large_audit_file_are_read_without_holding_the_file(self):
+        # the same session start reads every embargo from the same files (branches.map, embargo_trails)
+        import tracemalloc
+        noise = json.dumps({"ts": 1, "action": "tool.call", "outcome": "ok", "detail": "x" * 300}) + "\n"
+        embargo = json.dumps({"id": "E1", "ts": 5, "action": "git.embargo", "outcome": "ok", "project": PID,
+                              "branch": "fix/hole", "detail": "set until the release", "actor": {"user": "ana"},
+                              "evidence": {"commit": "a" * 40}})
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "2026-12.jsonl"
+            with f.open("w") as fh:
+                for i in range(60_000):  # about 21 MB of other records
+                    fh.write(noise)
+                    if i == 30_000:
+                        fh.write(embargo + "\n")
+            size = f.stat().st_size
+            branches._TRAIL_CACHE.clear()
+            tracemalloc.start()
+            try:
+                recs = branches._embargo_records(f)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+        self.assertEqual([(r["branch"], r["commit"], r["who"]) for r in recs], [("fix/hole", "a" * 40, "ana")])
+        self.assertLess(peak, size // 4, f"held {peak} bytes reading a {size}-byte file")
+
+
 class NoteEncodingTests(Sandbox):
     # a note saved with a byte-order mark or CRLF line endings keeps its embargo and its backup policy: read as "no
     # embargo" and "no backup policy", its branches would be backed up

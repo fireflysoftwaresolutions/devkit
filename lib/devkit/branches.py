@@ -48,6 +48,7 @@ Python 3.9 compatible, stdlib only.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -77,6 +78,30 @@ def after_minutes(cfg=None) -> int:
 
 _AUDIT_CACHE: dict = {}  # (file, size, mtime) -> the git.backup* records in it, so a registry build reads each once
 _CACHES_LOCK = threading.Lock()  # held while a file of _AUDIT_CACHE or _TRAIL_CACHE is read and stored
+_TRAIL_BLOCK = 1 << 20  # bytes of an audit file read at a time: its backup lines are a few hundred among many records
+
+
+def _marked_lines(f: Path, mark: bytes) -> list:
+    """The lines of audit file `f` that hold `mark` (b'"git.backup', b'"git.embargo"'), found while it is read a block
+    at a time: a month of this Mac's records can be hundreds of megabytes, and a session start must not hold them. A
+    line that crosses two blocks waits for the next one; the last line counts without a newline after it."""
+    out, rest = [], b""
+    with open(f, "rb") as fh:
+        while True:
+            block = fh.read(_TRAIL_BLOCK)
+            if not block:
+                break
+            buf = rest + block
+            end = buf.rfind(b"\n") + 1  # whole lines only
+            whole, rest = buf[:end], buf[end:]
+            i = whole.find(mark)
+            while i != -1:
+                start, stop = whole.rfind(b"\n", 0, i) + 1, whole.find(b"\n", i)
+                out.append(whole[start:stop])
+                i = whole.find(mark, stop)
+    if mark in rest:
+        out.append(rest)
+    return out
 
 
 def _backup_records(f: Path) -> list:
@@ -95,18 +120,15 @@ def _backup_records(f: Path) -> list:
             return hit
         recs = []
         try:
-            data = f.read_bytes()
+            lines = _marked_lines(f, b'"git.backup')
         except OSError:
-            data = b""
-        if b'"git.backup' in data:
-            for ln in data.splitlines():
-                if b'"git.backup' not in ln:
-                    continue
-                r = audit.parse_line(ln)  # None for a line no reader can read: cut short, or nested past any record
-                if isinstance(r, dict) and r.get("action") in ("git.backup", "git.backup-skipped"):
-                    recs.append({"action": r["action"], "project": r.get("project") or "",
-                                 "branch": r.get("branch") or "", "ts": r.get("ts") or 0,
-                                 "outcome": r.get("outcome") or "", "detail": r.get("detail") or ""})
+            lines = []
+        for ln in lines:
+            r = audit.parse_line(ln)  # None for a line no reader can read: cut short, or nested past any record
+            if isinstance(r, dict) and r.get("action") in ("git.backup", "git.backup-skipped"):
+                recs.append({"action": r["action"], "project": r.get("project") or "",
+                             "branch": r.get("branch") or "", "ts": r.get("ts") or 0,
+                             "outcome": r.get("outcome") or "", "detail": r.get("detail") or ""})
         for k in [k for k in _AUDIT_CACHE if k[0] == key[0]]:
             del _AUDIT_CACHE[k]
         _AUDIT_CACHE[key] = recs
@@ -190,22 +212,19 @@ def _embargo_records(f: Path):
             return hit
         recs = []
         try:
-            data = f.read_bytes()
+            lines = _marked_lines(f, b'"git.embargo"')
         except FileNotFoundError:
-            data = b""
+            lines = []
         except OSError:
             return None
-        if b'"git.embargo"' in data:
-            for ln in data.splitlines():
-                if b'"git.embargo"' not in ln:
-                    continue
-                r = audit.parse_line(ln)  # None for a line no reader can read: cut short, or nested past any record
-                if isinstance(r, dict) and r.get("action") == "git.embargo" and r.get("outcome") == "ok":
-                    recs.append({"id": r.get("id") or "", "project": r.get("project") or "",
-                                 "branch": r.get("branch") or r.get("target") or "", "ts": r.get("ts") or 0,
-                                 "detail": str(r.get("detail") or ""),
-                                 "who": str((r.get("actor") or {}).get("user") or ""), "time": str(r.get("time") or ""),
-                                 "commit": str((r.get("evidence") or {}).get("commit") or "")})
+        for ln in lines:
+            r = audit.parse_line(ln)  # None for a line no reader can read: cut short, or nested past any record
+            if isinstance(r, dict) and r.get("action") == "git.embargo" and r.get("outcome") == "ok":
+                recs.append({"id": r.get("id") or "", "project": r.get("project") or "",
+                             "branch": r.get("branch") or r.get("target") or "", "ts": r.get("ts") or 0,
+                             "detail": str(r.get("detail") or ""),
+                             "who": str((r.get("actor") or {}).get("user") or ""), "time": str(r.get("time") or ""),
+                             "commit": str((r.get("evidence") or {}).get("commit") or "")})
         for k in [k for k in _TRAIL_CACHE if k[0] == key[0]]:
             del _TRAIL_CACHE[k]
         _TRAIL_CACHE[key] = recs
@@ -1520,38 +1539,48 @@ def _record(plan: dict, r: dict, what: str, outcome: str = "ok", error: str = ""
                  project=plan["project"], branch=r["name"], commit=r["sha"])
 
 
-def prune(plan: dict, only=None) -> list:
+def prune(plan: dict, only=None, locked: bool = False) -> list:
     """Delete the rows of `plan` whose action is delete (and `only(row)` holds): each remote branch with a lease on
     the commit the plan saw (a branch someone pushed to since stays), then each local branch with its worktree
     (gc.remove_worktree, which checks again that it is clean and idle). Each deletion is audited (branch.pruned).
+    Worktrees go under the free lock dev free holds (gc.free_lock), taken at the first one: without it (busy, or a
+    lock file devkit cannot open), each branch with a worktree stays, with the reason. `locked`: the caller holds
+    that lock already (gc.apply).
     -> the rows acted on, each with result (deleted|failed) and error."""
     from . import gc
     top = plan["top"]
     todo = [r for r in plan["branches"] if r["action"] == "delete" and (only is None or only(r))]
-    for r in sorted(todo, key=lambda r: r["where"] != "remote"):
-        name = r["name"]
-        if r["where"] == "remote":
-            rc, _, err = core.git(top, "push", "--quiet", f"--force-with-lease=refs/heads/{name}:{r['sha']}", "origin",
-                                  "--delete", name, timeout=120)
-            what = "remote branch deleted"
-        else:
-            what, rc, err = "local branch deleted", 0, ""
-            if r["worktree"] and os.path.isdir(r["worktree"]):
-                ok, msg = gc.remove_worktree(plan["main"], r["worktree"], name, log=False,
-                                             merged={"base": plan["base"], "sha": r["sha"], "prs": plan.get("prs")})
-                rc, err, what = (0, "", "local branch and its worktree deleted") if ok else (1, msg, what)
-            elif r["worktree"]:
-                core.git(plan["main"], "worktree", "prune", timeout=60)
-            tip = _sha(top, f"refs/heads/{name}")
-            if rc == 0 and tip and tip != r["sha"]:
-                rc, err = 1, f"it moved to {tip[:7]} since the listing"
-            elif rc == 0 and tip:
-                rc, _, err = core.git(top, "branch", "-D", name, timeout=60)
-        last = (err or "").strip().splitlines()[-1:] or ["failed"]  # a kept worktree's line ends with how to remove it
-        r["result"], r["error"] = ("deleted", "") if rc == 0 else ("failed", last[0][:400])
-        _record(plan, r, what if rc == 0 else what.replace("deleted", "not deleted"), "ok" if rc == 0 else "failed",
-                r["error"])
-        r["did"] = what
+    with contextlib.ExitStack() as stack:
+        unlocked = "" if locked else None  # why the lock is not held: None until the first worktree takes it
+        for r in sorted(todo, key=lambda r: r["where"] != "remote"):
+            name = r["name"]
+            if r["where"] == "remote":
+                rc, _, err = core.git(top, "push", "--quiet", f"--force-with-lease=refs/heads/{name}:{r['sha']}",
+                                      "origin", "--delete", name, timeout=120)
+                what = "remote branch deleted"
+            else:
+                what, rc, err = "local branch deleted", 0, ""
+                if r["worktree"] and os.path.isdir(r["worktree"]):
+                    if unlocked is None:
+                        unlocked = gc.hold_free_lock(stack)
+                    if unlocked:
+                        rc, err = 1, gc.kept_unlocked(r["worktree"], unlocked, "dev branch prune --apply")
+                    else:
+                        ok, msg = gc.remove_worktree(plan["main"], r["worktree"], name, log=False, merged={
+                            "base": plan["base"], "sha": r["sha"], "prs": plan.get("prs")})
+                        rc, err, what = (0, "", "local branch and its worktree deleted") if ok else (1, msg, what)
+                elif r["worktree"]:
+                    core.git(plan["main"], "worktree", "prune", timeout=60)
+                tip = _sha(top, f"refs/heads/{name}")
+                if rc == 0 and tip and tip != r["sha"]:
+                    rc, err = 1, f"it moved to {tip[:7]} since the listing"
+                elif rc == 0 and tip:
+                    rc, _, err = core.git(top, "branch", "-D", name, timeout=60)
+            last = (err or "").strip().splitlines()[-1:] or ["failed"]  # a kept worktree's ends with how to remove it
+            r["result"], r["error"] = ("deleted", "") if rc == 0 else ("failed", last[0][:400])
+            _record(plan, r, what if rc == 0 else what.replace("deleted", "not deleted"),
+                    "ok" if rc == 0 else "failed", r["error"])
+            r["did"] = what
     plan["applied"] = True
     return todo
 

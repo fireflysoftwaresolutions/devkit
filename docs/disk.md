@@ -116,10 +116,23 @@ deletes a volume (see [Docker](docker.md#when-dockers-disk-fills-up)).
    folder. A refusal says why and what to do, for example
    `✗ Not freed: kit-consulting-ci has 4 changed files. Commit or discard them first.`
 5. It reports what it freed (`✓ Freed 6.4 GB.`) and records each deletion in the audit trail and in the handoff
-   repository's activity log.
+   repository's activity log. A folder that went only in part (it held a file your account may not delete) counts
+   the space that went and names what stayed.
 
 A number always means the item you saw. `dev du` saves the plan with its time; if a newer measurement changed the plan
 since then, `dev free` prints the new plan and deletes nothing. `dev free` without numbers prints the plan.
+
+One cleanup runs at a time. From its question to its last deletion, `dev free` holds a lock that every command that
+removes a worktree takes too: `dev gc --apply`, the nightly `gc` job, the cleanup of the hourly `dev sync`,
+`dev wt rm`, `dev branch prune`, `dev pr merge`, and `dev release`. A `dev free` that finds the lock held for 5
+seconds deletes nothing, names those commands, and exits with `1`; run it again when the other one ends. The
+unattended cleanup then deletes nothing until its next run. The other commands keep the worktree they would have
+removed, say why, and give the command that removes it later, such as `dev wt rm <worktree>`.
+
+On a full disk, `dev du` and `dev free` still work. When devkit cannot save the measurement or remember the plan you
+saw, it says so, and `dev free` never acts on an older plan: free a few MB by hand (empty the Trash, for example),
+then run `dev du --refresh`. When the activity log cannot be written, `dev free` and the cleanup warn once and go on,
+and the audit trail keeps each deletion (`dev audit --action ops`).
 
 `dev gc` is the same command under its old name. `dev gc --apply` still runs the unattended cleanup that the nightly
 `gc` job uses (see [Disk and cleanup](disk-and-cleanup.md)).

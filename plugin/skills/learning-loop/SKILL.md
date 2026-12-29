@@ -18,6 +18,7 @@ First decide whose mistake it is:
 | A mistake in the project or the way you worked: a bug you fixed, a revert, CI that failed, a correction from the developer, a refusal that was right | A lesson (below) |
 | A `dev` command crashed, or a hook failed | Nothing by hand: devkit records it and tells you what to do (see "When devkit itself fails") |
 | A `dev` command misbehaved without crashing, or refused something it should allow | `dev bug report --title "…"` |
+| A record was busy (exit `75`), the disk was read-only or full (`… cannot be locked: …`), or the shell's folder was removed (`the current folder no longer exists`, exit `2`) | Nothing: no devkit bug. Run the command again, free the disk, or `cd` into an existing folder, as the message says |
 
 When you record a lesson whose anchors are `dev` commands, `dev lesson add` suggests the bug report instead: take it
 when the defect is devkit's.

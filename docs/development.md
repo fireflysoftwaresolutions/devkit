@@ -165,6 +165,21 @@ temporary state folder. GitHub CI runs the same suite on Python 3.9 and 3.13, ea
 every test file once (`tests (Python 3.13, part 1 of 2)`); `dev ci --run` runs the whole suite in one step. Run it
 locally first.
 
+`tests/test_installer_e2e.py` runs the real installer and setup wizard end to end, as a person meets them, in a
+temporary Mac: a temporary home folder under macOS's `sandbox-exec`, with no network and stand-ins for `brew`, `gh`,
+`claude`, and `codex`. Its `dev update` cases need a clone with git history, because the older releases they install
+are this checkout's tags; an exported tree skips them. The suite takes about 8 minutes:
+
+```bash
+python3 -m unittest tests.test_installer_e2e
+```
+
+`install.sh` reads three test hooks, which are no supported settings: `DEVKIT_TEST_BREW_PATHS`
+(`<Apple silicon brew>:<Intel brew>`, so the tests never reach this Mac's Homebrew), `DEVKIT_TEST_GH_LIMIT` (the
+GitHub sign-in's time limit in seconds, instead of 10 minutes), and `DEVKIT_TEST_SUDO` (a stand-in for
+`/usr/bin/sudo`, used only when it is an absolute path; see
+[Security policy › What the installer does with administrator rights](../SECURITY.md#what-the-installer-does-with-administrator-rights-and-pinned-releases)).
+
 ### Consistency checks
 
 Parts of devkit describe each other: the crew's rules and the functions that enforce them, the parser and

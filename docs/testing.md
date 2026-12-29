@@ -92,7 +92,7 @@ devkit maps the files you changed to the tests that can see them:
 | A file that a code file names by its whole path (`'lib/devkit/state.py'` in a script) | the tests of that code file |
 | Any file under a folder that a test walks (`(ROOT / "lib" / "devkit").rglob("*.py")`, `os.walk("pkg")`) | that test, though it imports nothing |
 | Lint, format, or release tool configuration | nothing |
-| Documentation | nothing, unless code names the file outside its comments |
+| Documentation | nothing, unless code names the file outside its comments and, in Python, outside its docstrings and other strings that stand alone as a statement |
 | A file no test maps to | the tests of its directory or package, widened up to all tests, never nothing |
 | Build files, lockfiles, test configuration, shared fixtures, CI files | everything: they can break any test |
 
@@ -167,10 +167,20 @@ from the record:
 ```
 
 A runner's own answer for a name that is gone counts as that confirmation, whatever its exit code: pytest stops with
-"no tests ran" and exits with `4`. An incomplete unittest run cannot remove failures this way. A test module that
-exists but fails to import is a real failure and stays recorded. A failure recorded in a file that is no test here any
-more (a module named `test_*.py` outside pytest's `testpaths`, which an older devkit ran) is named and forgotten, so it
-never blocks `dev test` again.
+"not found" and exits with `4`. pytest refuses the whole selection then, so devkit runs the other recorded failures
+again without the missing name, and a renamed test never hides one that still fails. An incomplete unittest run
+cannot remove failures this way. A failure recorded in a file that is no test here any more (a module named
+`test_*.py` outside pytest's `testpaths`, which an older devkit ran) is named and forgotten, so it never blocks
+`dev test` again.
+
+A test module that exists but fails to load (an import or a syntax error) is a real failure and stays recorded, and it
+stops no other test. pytest runs with `--continue-on-collection-errors`, and the recorded ids of a module that pytest
+cannot collect run again as that file, which reports why it did not load. With unittest, only the names of that
+module fail. The summary names each such file with its error, apart from the tests that ran and failed:
+
+```text
+✗ 1 test file did not load, so its tests did not run: tests/test_b.py:6 ModuleNotFoundError: No module named 'no_such_module'
+```
 
 ### After a CI step fails
 
@@ -267,8 +277,12 @@ never touched):
 
 1. **It fails without your change.** devkit restores the base version of every production file you changed (the
    merge-base with `origin/<default>`, or `--since REF`) and runs the test. A changed test helper or fixture counts
-   as part of the change and is restored too. A changed Python test module follows three rules, so the run without
-   your change never mixes code of the base with code of your change:
+   as part of the change and is restored too. A test helper the change adds has no base version, so it stays in the
+   copy for the tests that use it. A test named for that helper that imports it (`test_hosts.py` for `hosts.py`)
+   then runs the helper as it is now, and its pass says nothing about your change: it is "cannot be proven: it tests
+   a test helper the change adds, which the run without the change keeps: tests/hosts.py." Prove it against the
+   commit before you added the helper: `dev test prove --since <ref>`. A changed Python test module follows three
+   rules, so the run without your change never mixes code of the base with code of your change:
 
    - **Only helper bodies changed: the module is rebuilt from the base text.** devkit compares the base and the
      module now outside their tests and outside the bodies of helpers that both sides hold in the same places, byte
@@ -334,9 +348,13 @@ never touched):
 A test counts as new or changed when its own text differs from the same-named test at the base, so a test that moved,
 or that new tests were inserted around, stays unchanged. A changed helper of the test file (a method of a shared test
 class, a module function, a JavaScript function between two `it()` blocks) changes the tests that call it directly or
-through other helpers. A helper the test framework calls rather than a test (a test class's `setUp`, `run` or
+through other helpers. A method of a test class changes only the tests of its class and of the subclasses that
+inherit it, never those of another class with a method of the same name; a subclass that defines its own method of
+that name runs the base one only when its own calls it (`super()`). A module function changes the tests of every
+class that calls it. A helper the test framework calls rather than a test (a test class's `setUp`, `run` or
 `__init__`, a `beforeEach`, a module setup, `load_tests`, `pytestmark`, a pytest hook, any fixture) changes every test
-it runs for.
+it runs for. A test class's `setUp`, `run` or `__init__` also runs for the subclasses that inherit it, and a change to
+a helper it calls changes every test it runs for too.
 A helper the change adds changes only the tests that call it, such as an unchanged test that called a base class's
 method of that name. A test file whose only change is a helper that no test calls has no changed tests, so `prove`
 leaves it out (`no_changed_tests` in `--json`). This holds only for a helper the change adds: a helper that was there

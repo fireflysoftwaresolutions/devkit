@@ -227,28 +227,136 @@ def detect() -> dict:
     except Exception:
         prov = {"claude": {"installed": core.have("claude")}, "codex": {"installed": core.have("codex")}}
     return {"cpus": cpus, "ram": ram, "macos": macos, "arch": arch, "brew": core.have("brew"), "gh": gh,
-            "providers": prov, "config": core.read_json(CONFIG_FILE, None)}
+            "providers": prov, "config": core.read_json(CONFIG_FILE, None), "pin": pin_refusal()}
 
 
 def run(assume_yes=False, skip_packages=False, resume=False) -> int:
     """`dev setup`: the interactive wizard in a terminal; the line prompts otherwise (and always with --yes). A saved
     setup that did not finish is offered first ("Pick up where you left off?"); `resume` (`dev setup --resume`)
     continues it, or says there is nothing to continue. An agent's run asks nothing: every question takes its
-    default, and the settings already saved stay."""
+    default, and the settings already saved stay. Whenever nothing is asked, a notice says why and how to choose
+    instead; with an agent detected and a terminal attached, Enter during its countdown asks the questions after all."""
     from . import setup
     agent = not core.set_by_developer(terminal=True)  # an agent among the callers: no person answers
     assume_yes = assume_yes or agent
-    if not assume_yes and tui.available():
-        rc = interactive(tui.Terminal(), skip_packages, resume)
-    else:
-        try:
-            rc = _run_lines(assume_yes, skip_packages, resume, unattended=agent)
-        except _Quit:  # Ctrl+D in the line questions: nothing has changed yet
-            print(f"  {ui.WARN} Nothing changed. Run {again_command()} when you are ready.")
-            return 1
+    try:
+        if not assume_yes and tui.available():
+            rc = interactive(tui.Terminal(), skip_packages, resume)
+        else:
+            try:
+                rc = _run_lines(assume_yes, skip_packages, resume, unattended=agent)
+            except _AskHere:  # a person pressed Enter during the notice's countdown: they answer
+                assume_yes = False
+                rc = interactive(tui.Terminal(), skip_packages, resume) if tui.available() else \
+                    _run_lines(False, skip_packages, resume)
+    except _Quit:  # Ctrl+D in the line questions: nothing has changed yet
+        print(f"  {ui.WARN} {nothing_changed()}")
+        return 1
     if rc == 0 and not assume_yes:  # its `dev install` has no terminal to ask from: the developer answers here
         setup.offer_bug_consent()
     return rc
+
+
+class _AskHere(Exception):
+    """Enter during the unattended notice's countdown: a person is here and answers the questions."""
+
+
+COUNTDOWN = 10  # seconds the unattended notice waits for a person before it goes on with the defaults
+# What names the agent that started devkit: its environment markers (core.AGENT_MARKERS), else its program
+_AGENT_ENV = (("Claude Code", ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID")),
+              ("Codex", ("CODEX_SANDBOX", "CODEX_THREAD_ID")))
+_AGENT_PROGRAMS = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI", "opencode": "opencode"}
+_AGENT_PACKAGES = {"claude-code": "Claude Code", "@openai/codex": "Codex", "@google/gemini-cli": "Gemini CLI",
+                   "opencode-ai": "opencode"}
+
+
+def agent_name(environ=None, ancestry=None) -> str:
+    """The agent that started devkit, for the unattended notice: Claude Code, Codex, Gemini CLI or opencode, from its
+    environment, else from the first of devkit's parent programs that is one (`ancestry`: their command lines,
+    nearest first; default read from the system). "" when devkit cannot tell."""
+    env = os.environ if environ is None else environ
+    for name, keys in _AGENT_ENV:
+        if any(env.get(k) for k in keys):
+            return name
+    if ancestry is None:
+        try:
+            ancestry = core._ancestry() or []
+        except Exception:  # naming the agent is a courtesy of the notice: it never stops the setup
+            ancestry = []
+    for line in ancestry:
+        words = (line or "").split()
+        for w in words[:3]:
+            if "/claude/versions/" in w:
+                return "Claude Code"
+            hit = _AGENT_PROGRAMS.get(os.path.basename(w).casefold()) or next(
+                (n for pkg, n in _AGENT_PACKAGES.items() if pkg in w), "")
+            if hit:
+                return hit
+    return ""
+
+
+def unattended_notice(reason: str, agent: str = "", countdown: bool = False, resume: bool = False,
+                      cols: int = None) -> list:
+    """The notice `dev setup` prints when it answers for the person: `reason` "agent" (an agent started it),
+    "terminal" (no terminal to answer from) or "yes" (--yes). A sentence, the reason, then the way to choose, with
+    the command on a line of its own. `countdown`: a person may be at the terminal, so Enter answers here and Ctrl+C
+    stops (the countdown line itself is _countdown's)."""
+    what = "goes on with the answers you saved" if resume else "takes the recommended answer to each"
+    first = {"agent": f"No questions this time: devkit {what}.",
+             "terminal": f"No questions: there is no terminal to answer from, so devkit {what}.",
+             "yes": f"No questions: you passed --yes, so devkit {what}"
+                    + ("." if resume else ", and keeps the settings you saved before.")}[reason]
+    lines, command = [], None
+    if reason == "agent":
+        lines.append(f"Why: devkit was started by an agent{f' ({agent})' if agent else ''}, not by you.")
+        if countdown:
+            lines += ["Press Enter to answer the questions here, or Ctrl+C to stop.",
+                      "To choose later, run this in your own terminal:"]
+        else:
+            lines.append("To choose yourself, run this in your own terminal:")
+        command = "dev setup"
+    elif reason == "terminal":
+        lines.append("To choose yourself, run this in a terminal:")
+        command = "dev setup"
+    return ui.notice(ui.spark("!"), first, lines, command, cols=cols)
+
+
+def _countdown(term, seconds: int = COUNTDOWN, clock=time.monotonic) -> str:
+    """The notice's last line, "Going on in 10 seconds.", counting down in place once a second: "ask" when Enter
+    comes (a person answers the questions here), "stop" on Ctrl+C, "go" when the time is up or the input closes.
+    Other keys are read and ignored, so they never land in a later prompt. A terminal that refuses its raw mode
+    gets no countdown: it goes on at once."""
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(term.raw())
+        except (OSError, ValueError) + ((tui.termios.error,) if tui.termios else ()):
+            return "go"
+        try:
+            for left in range(seconds, 0, -1):
+                term.write("\r\x1b[K    " + ui.quiet(f"Going on in {left} second{'' if left == 1 else 's'}."))
+                deadline, wait = clock() + 1.0, 1.0
+                while wait > 0 and term.reader.ready(wait):
+                    key = term.reader.key()
+                    if key in ("enter", "ctrl-c"):
+                        term.write("\r\n")
+                        return "ask" if key == "enter" else "stop"
+                    wait = deadline - clock()
+        except tui.Cancelled:  # the input closed: nobody can answer
+            pass
+        except KeyboardInterrupt:  # a terminal that keeps Ctrl+C a signal
+            term.write("\r\n")
+            return "stop"
+        term.write("\r\x1b[K    " + ui.quiet("Going on.") + "\r\n")
+    return "go"
+
+
+def _no_questions(assume_yes: bool, unattended: bool) -> str:
+    """Why the line front end asks nothing: "agent", "terminal", "yes", or "" when it asks."""
+    if unattended:
+        return "agent"
+    if not sys.stdin.isatty():
+        return "terminal"
+    return "yes" if assume_yes else ""
 
 
 def interactive(term, skip_packages=False, resume=False) -> int:
@@ -304,6 +412,60 @@ def again_command() -> str:
     install.sh), never a URL; else dev setup."""
     inst = os.environ.get("DEVKIT_INSTALLER", "").strip()
     return str(core.tilde(Path(inst))) if inst else "dev setup"
+
+
+def moved_note() -> str:
+    """When install.sh moved the checkout to a newer release (DEVKIT_MOVED_FROM) and the `dev install` that pins it
+    has not run: the agents still run the version before, and the command that finishes the update. "" otherwise."""
+    moved = os.environ.get("DEVKIT_MOVED_FROM", "").strip()
+    if not moved:
+        return ""
+    from . import setup
+    try:
+        due = setup.install_due(core.source_home())
+    except Exception:  # a record that cannot be read: say it, the command is safe to run
+        due = "unknown"
+    if not due:
+        return ""
+    old = core.install_record().get("version") or moved
+    return (f"The checkout is at devkit {core.VERSION} now, but your agents still run devkit {old}. To finish the "
+            f"update, run {core.tilde(core.source_home() / 'bin' / 'dev')} install.")
+
+
+def nothing_changed() -> str:
+    """What a setup that ends before Apply says about this Mac: nothing changed, unless the installer moved the
+    checkout (moved_note)."""
+    return moved_note() or f"Nothing changed. Run {again_command()} when you are ready."
+
+
+def quit_help() -> str:
+    """The help of "Quit the setup?"."""
+    note = moved_note()
+    return f"Your answers are not saved. {note}" if note else \
+        "Nothing has changed on this Mac. Your answers are not saved."
+
+
+def pin_refusal() -> str:
+    """Why `dev install` would refuse to pin this checkout (`dev install --check-pin`, the check it makes first:
+    local changes, a commit that is neither a release nor tested), with its fix; "" when it would pin it, and when
+    this devkit has no such check (any exit code but 1: its `dev install` says it at the end)."""
+    said = []
+    rc = _exec(_dev("install", "--check-pin"), said.append, None, env=_child_env(), timeout=150)
+    if int(rc) != 1:
+        return ""
+    lines = [tui.clean(x) for x in said]
+    found = [x[2:].strip() for x in lines if x.startswith("✗ ")]
+    return found[-1] if found else next((x for x in reversed(lines) if x), "dev install --check-pin refused it")
+
+
+def refusal_lines(reason: str, width: int = 0) -> list:
+    """A checkout `dev install` would refuse: the setup did not start, why, and that nothing changed. `width` wraps
+    the reason (the line front end leaves it to the terminal)."""
+    wrap = (lambda text: tui.wrap(text, width - 5)) if width else (lambda text: [text])
+    return ([f"  {tui.bad('✗')} dev install would refuse this checkout, so the setup did not start."]
+            + ["    " + x for x in wrap(reason)]
+            + ["    " + x for x in wrap(nothing_changed().replace("Nothing changed.", "Nothing has changed on this "
+                                                                                       "Mac.", 1))])
 
 
 def local_installer() -> str:
@@ -430,17 +592,33 @@ def _run_lines(assume_yes=False, skip_packages=False, resume=False, *, unattende
     if resume and not unfinished and not unfinished_config():  # saved choices with no finished install: go on
         print("\n".join(nothing_to_continue(saved)))
         return 0
+    reason = _no_questions(assume_yes, unattended)
+    if reason:  # nothing is asked: say so, why, and how to choose; a person at a terminal may still answer here
+        count = reason == "agent" and tui.available()
+        print(ui.banner("setup", form="mark"))
+        print("\n".join(unattended_notice(reason, agent_name() if reason == "agent" else "", countdown=count,
+                                          resume=unfinished)))
+        if count:
+            pick = _countdown(tui.Terminal())
+            if pick == "ask":
+                raise _AskHere()
+            if pick == "stop":
+                print("\n  Nothing changed. Run dev setup in your own terminal to choose.\n")
+                return 2
     if unfinished:
+        if reason:
+            print()
         return _resume_lines(saved, assume_yes, unattended=unattended)
-    print(ui.banner("setup"))
-    name = core.gh_user().get("name", "")
-    print(f"  {ui.bold(ui.greeting(name))} This wizard sets up devkit on this Mac. Press Enter to keep the value in "
-          f"[brackets]; nothing changes until you confirm.")
+    if not reason:
+        print(ui.banner("setup"))
+        name = core.gh_user().get("name", "")
+        print(f"  {ui.bold(ui.greeting(name))} This wizard sets up devkit on this Mac. Press Enter to keep the value "
+              f"in [brackets]; nothing changes until you confirm.")
     d = detect()
+    if d.get("pin"):  # dev install would refuse the checkout: stop before the questions, not after the whole setup
+        print("\n" + "\n".join(refusal_lines(d["pin"])))
+        return 1
     p = Prompter(assume_yes)
-    if p.yes and not assume_yes:
-        print(f"  {ui.WARN} No terminal to answer from, so every question takes its default (as with --yes). "
-              f"To choose, run {ui.bold('dev setup')} in a terminal.")
     cfg = core.deep_merge(core.DEFAULTS, d["config"] or {})
 
     p.section("This machine")
@@ -537,7 +715,7 @@ def _run_lines(assume_yes=False, skip_packages=False, resume=False, *, unattende
         changed = sorted(k for k in set(new) | set(d["config"]) if new.get(k) != d["config"].get(k))
         print(f"     {ui.dim('changes'.ljust(12))} {', '.join(changed)}")
     if not p.yesno("Apply this plan?", True):
-        print(f"  {ui.WARN} Nothing changed. Run {again_command()} when you are ready.")
+        print(f"  {ui.WARN} {nothing_changed()}")
         return 1
     w = _Wizard(tui.Terminal(), skip_packages, lines=True, unattended=unattended, yes=assume_yes)
     w.d, w.a, w.run_state = d, a, SetupRun.start(a, skip_packages)
@@ -548,6 +726,9 @@ def _resume_lines(run, assume_yes=False, *, unattended=False) -> int:
     """`dev setup --resume` (or `dev setup` with an unfinished setup) in the line prompts: the saved answers, and
     every step that is not done, after a quick check of the ones that are."""
     d = detect()
+    if d.get("pin"):
+        print("\n" + "\n".join(refusal_lines(d["pin"])))
+        return 1
     if not d["gh"].get("login"):
         print(f"\n  {ui.FAIL} devkit needs your GitHub account, and you are not signed in. Run "
               f"{' '.join(GH_LOGIN)}, then dev setup --resume.")
@@ -884,7 +1065,7 @@ def survey() -> dict:
     from . import providers, toolchain
     r = _parallel({"hw": _hw, "gh": lambda: core.gh_user() if core.have("gh") else {},
                    "providers": lambda: providers.status(include_account=False), "seen": toolchain.detect,
-                   "stacks": detect_stacks, "docker": detect_docker})
+                   "stacks": detect_stacks, "docker": detect_docker, "pin": pin_refusal})
 
     def get(k, fallback):
         v = r.get(k)
@@ -896,7 +1077,7 @@ def survey() -> dict:
             "config": core.read_json(CONFIG_FILE, None),
             "seen": get("seen", {"hosts": ["github"], "clouds": [], "evidence": {}}),
             "stacks_found": get("stacks", {"counts": {}, "repos": 0}),
-            "docker": get("docker", {"colima": core.have("colima"), "running": False})}
+            "docker": get("docker", {"colima": core.have("colima"), "running": False}), "pin": get("pin", "")}
 
 
 def tui_defaults(d, detected=True) -> Answers:
@@ -1335,6 +1516,8 @@ _NOISE = [re.compile(p) for p in (
     r"^\s*[#=\-.]{4,}\s*\d*%?\s*$",                      # a text progress bar
     r"^\s*\d{1,3}(\.\d+)?%\s*$",                         # a percentage alone
     r"Every repo in its place",                         # the tagline
+    r"^(✦ |\* )?devkit +v?\d+\.\d+\.\d+",                     # the banner's meta line, plain or compact
+    r"^(✦|\*) devkit  ",                                  # a screen header
 )]
 
 
@@ -1564,7 +1747,11 @@ class _Wizard:
         except (_Quit, tui.Cancelled, KeyboardInterrupt):
             outcome = "quit"
         if outcome == "quit":
-            self.term.write(f"\n  Nothing changed. Run {tui.bold(again_command())} when you are ready.\n\n")
+            self.term.write("\n" + "\n".join("  " + x for x in tui.wrap(nothing_changed(), self.term.size()[0] - 3))
+                            + "\n\n")
+            return 1
+        if outcome == "refused":
+            self.term.write("\n" + "\n".join(refusal_lines(self.d["pin"], self.term.size()[0])) + "\n\n")
             return 1
         if outcome == "later":
             self.term.write(f"\n  Your setup is saved as it is. To continue it, run {tui.bold('dev setup --resume')}."
@@ -1578,6 +1765,8 @@ class _Wizard:
 
     def _interactive(self, saved_run=None, old=False):
         self.screen.busy(self.intro, "Looking at this Mac: agents, GitHub, your repositories, Docker …", self._survey)
+        if self.d.get("pin"):  # dev install would refuse the checkout: no question is worth asking
+            return "refused"
         while not self.d["gh"].get("login"):
             pick = self.screen.ask(tui.Select("Sign in to GitHub to continue", [
                 tui.Option("login", "Sign in to GitHub", desc="Runs gh auth login here, then continues the setup."),
@@ -1652,8 +1841,7 @@ class _Wizard:
             try:
                 return self.screen.ask(prompt, static)
             except (tui.Cancelled, KeyboardInterrupt):
-                q = tui.Confirm("Quit the setup?", True, help="Nothing has changed on this Mac. Your answers are not "
-                                                              "saved.", back=False, yes="Keep going", no="Quit",
+                q = tui.Confirm("Quit the setup?", True, help=quit_help(), back=False, yes="Keep going", no="Quit",
                                 hints=["←→ switch", "enter confirm", "ctrl-c quit"])
                 try:
                     keep = self.screen.ask(q, static)
@@ -1708,37 +1896,26 @@ class _Wizard:
             self.a["lock"] = False
 
     # ---------------------------------------------------------------- frames
-    def top(self, right="esc back · ctrl-c quits") -> list:
+    def top(self, right="ctrl-c quits") -> list:
         width = self.term.size()[0]
         left, right = f"  {ui.logo_inline()}  {tui.dim('setup')}", tui.dim(right)
         gap = width - 1 - tui.vlen(left) - tui.vlen(right)
         return [left + (" " * gap + right if gap >= 2 else ""), ""]
 
-    def frame(self, n, title, answered=(), total=None, right="esc back · ctrl-c quits") -> list:
+    def frame(self, n, title, answered=(), total=None, right="ctrl-c quits") -> list:
         out = self.top(right) + tui.step_header(n, total or STEPS, title, self.term.size()[0]) + [""]
         for label, value in answered:
             out.append(f"  {tui.ok('✓')} {tui.dim(label)}  {value}")
         return out + ([""] if answered else [])
 
     def banner(self) -> list:
-        """The banner; on a small window its one-line form, split in two when even that is too wide. A version line
-        too wide for the copyright beside it puts the copyright on a line of its own, never cut."""
-        width, height = self.term.size()
-        lines = ui.banner("setup", framed=height >= 40 and width >= ui.FRAME_INNER + 6).strip("\n").split("\n")
-        meta = f"v{core.VERSION} · setup"
-        rights = ["  " + tui.dim(x) for x in _wrap_parts(core.COPYRIGHT, width - 3)]
-        if len(lines) == 1 and tui.vlen(lines[0]) > width - 1:
-            return [f"  {ui.logo_inline()}  {tui.dim(meta)}"] + rights
-        out = []
-        for line in lines:
-            if tui.vlen(line) > width - 1 and core.COPYRIGHT in tui.strip(line):
-                out += [f"  {tui.dim(meta)}"] + rights
-            else:
-                out.append(line)
-        return out
+        """The welcome's banner on the wizard's own terminal: the wordmark at 64 columns and wider, the one-line mark
+        and the tagline below; the plain words with DEVKIT_PLAIN or without UTF-8."""
+        return ui.banner("setup", tty=True, cols=self.term.size()[0]).strip("\n").split("\n")
 
     def intro(self) -> list:
-        return self.banner() + [""]
+        """The screen header alone: while this Mac is looked at, and over the resume screen."""
+        return self.top("ctrl-c quits")
 
     def found(self) -> list:
         """(mark, what, text) rows for what this Mac already has."""
@@ -1746,7 +1923,7 @@ class _Wizard:
         good, attn, none_, fail = tui.ok("✓"), tui.warn("!"), tui.dim("–"), tui.bad("✗")
         mac = " · ".join(x for x in (f"macOS {tui.clean(d['macos'])}" if d["macos"] else "", _arch(d["arch"]),
                                      f"{d['cpus']} CPUs", f"{d['ram']} GB memory") if x)
-        rows.append((good if d["brew"] else attn, "Mac", mac + (" · Homebrew" if d["brew"] else " · no Homebrew yet")))
+        rows.append((good, "Mac", mac))  # facts about the Mac only: Homebrew is a tool the setup installs
         login = tui.clean(d["gh"].get("login", ""))
         rows.append((good, "GitHub", f"signed in as {login}") if login else (fail, "GitHub", "not signed in"))
         for k in ("claude", "codex"):
@@ -1775,16 +1952,27 @@ class _Wizard:
         return rows
 
     def welcome(self) -> list:
+        """The banner, the greeting, what devkit is, what this Mac has. When that and the question would not fit the
+        window, or the installer already showed the banner (DEVKIT_INSTALLER), the screen header replaces the banner
+        and the description goes."""
+        full = self._welcome(compact=False)
+        width, height = self.term.size()
+        asked = len(self.welcome_prompt().lines(width - 1))
+        if not os.environ.get("DEVKIT_INSTALLER") and len(full) + asked <= height - 1:
+            return full
+        return self._welcome(compact=True)
+
+    def _welcome(self, compact: bool) -> list:
         d = self.d
         first = not self.set_up()
         width = self.term.size()[0]
         name = tui.clean(d["gh"].get("name") or "")
-        lines = self.banner() + [""]
+        lines = self.top("ctrl-c quits") if compact else self.banner() + [""]
         lines.append(f"  {tui.bold(ui.greeting(name))} " + ("Let's set up devkit on this Mac." if first else
                                                              "devkit is already set up here."))
-        if first:
+        if first and not compact:
             lines += ["  " + x for x in tui.wrap(
-                "devkit sets up Claude Code and Codex with shared rules and hooks, and keeps your project "
+                "devkit gives Claude Code and Codex the same rules, hooks and skills, and keeps your project "
                 "notes, tasks and plans in a private GitHub repository.", width - 5)]
         lines += ["  " + tui.dim(x) for x in tui.wrap(
             "Nothing changes until you choose Apply." if first else
@@ -2058,6 +2246,8 @@ class _Wizard:
         skills = accepted_groups(a, self.d.get("config"))
         agents = [f"Claude Code ({CLAUDE_UI[a['claude_mode']][0].lower()})"] if a["use_claude"] else []
         agents += [f"Codex ({CODEX_SHORT[a['codex_mode']]})"] if a["use_codex"] else []
+        if agents == ["Claude Code (no prompts)", "Codex (no prompts)"]:
+            agents = ["Claude Code and Codex, both without prompts"]
         starts = [x for x, on in (("starts at the end", a.get("start_docker", True)
                                    and not (self.d.get("docker") or {}).get("running")),
                                   ("starts at login", a["autostart"])) if on]
@@ -2337,7 +2527,8 @@ class _Wizard:
                 run.set(st.sid, "done", detail=tui.clean(cl.items[i].detail), **self.extra.get(st.sid, {}))
                 return "next"
             cl.finish(i, "fail", "failed", self._fail_lines(st, fail))
-            run.set(st.sid, "failed", tui.clean(fail.reason), st.fix, means=fail.means or st.means, crash=fail.crash)
+            run.set(st.sid, "failed", tui.clean(fail.reason), st.fix, means=fail.means or st.means, crash=fail.crash,
+                    **self.extra.get(st.sid, {}))
             return "next"
 
     def _fail_lines(self, st, fail) -> list:
@@ -2715,9 +2906,13 @@ class _Wizard:
         return _Fail(_reason(rc, tail, "Claude Code's installer" if k == "claude" else "brew install"))
 
     def _configure(self, cl, i, log=None):
-        """`dev install`. Its ✗ lines are problems in parts it went on from (dev doctor checks them again); an exit
-        code other than 0 means it stopped: the reason is its crash, its error line, or what it last wrote."""
-        parts, fails, after = [], [], deque(maxlen=20)
+        """`dev install`. Its ✗ lines are problems in parts it went on from (dev doctor checks them again), each under
+        its part's header: when only optional parts have them (setup.OPTIONAL_PARTS) the step ends with a warning that
+        names them; a part devkit needs (the handoff repository, an agent's settings…) makes the step fail, so the
+        summary never says ready. An exit code other than 0 and 3 means it stopped: the reason is its crash, its
+        error line, or what it last wrote."""
+        from . import setup
+        parts, fails, after, desk = [], [], deque(maxlen=20), []
         cl.start(i, "dev install")
 
         def line(s):
@@ -2731,7 +2926,10 @@ class _Wizard:
             if parts:  # what came after the first part's header: never the banner
                 after.append(s)
             if s.startswith("✗ "):
-                fails.append(s[2:])
+                fails.append((parts[-1] if parts else "", s[2:]))
+            state = {"✓ ": "ok", "! ": "warn", "✗ ": "fail"}.get(s[:2])
+            if state and parts and parts[-1] == setup.DESKTOP_STEP:  # the extension's outcome, for the summary
+                desk[:] = [state, s[2:]]
         args = (["--skip-packages"] if self.skip else []) + (["--yes"] if self.yes else [])
         rc = _exec(_dev("install", *_template_args(self.a), *args), line, log if log is not None else self.log,
                    env=_child_env())
@@ -2741,12 +2939,29 @@ class _Wizard:
                 return _Fail(reason, crash=crash)
             return _Fail(_reason(rc, list(after), "dev install"))
         if rc == INSTALL_PROBLEMS and not fails:  # it finished with problems it did not name on a line
-            fails.append("an optional part did not finish")
+            fails.append(("", "an optional part did not finish"))
+        names = list(dict.fromkeys(setup.part_name(p) for p, _ in fails if p))
+        needed = list(dict.fromkeys(setup.part_name(p) for p, _ in fails if p and p not in setup.OPTIONAL_PARTS))
+        if desk:  # the extension's outcome stands on its own: the summary shows it, also when the step fails
+            self.extra["configure"] = {"desktop": desk[1], "desktop_state": desk[0]}
+        if needed:  # devkit is not set up as it needs: the step fails, with the parts named
+            one = next(m for p, m in fails if p and setup.part_name(p) == names[0])
+            return _Fail(_parts_said(names) + (f": {one}" if len(names) == 1 else
+                                               "" if len(names) > 4 else "; dev doctor checks them"),
+                         means=f"devkit needs {' and '.join(needed[:2])}{' and more' if len(needed) > 2 else ''}; "
+                               f"the rest of devkit is set up.")
+        extra = {"desktop": desk[1], "desktop_state": desk[0]} if desk else {}
+        # a ✗ outcome is among the problems already
+        seen = [{"ok": tui.ok("✓ "), "warn": tui.warn("! ")}[desk[0]] + desk[1]] if desk and desk[0] != "fail" else []
         if fails:
-            cl.finish(i, "warn", f"{len(fails)} problem{'s' if len(fails) != 1 else ''}; dev doctor checks them",
-                      [tui.bad("✗ ") + f for f in fails[:4]])
+            extra["problems"] = True
+            said = _parts_said(names) + ("" if len(names) > 4 else "; dev doctor checks them") if names else \
+                f"{len(fails)} problem{'s' if len(fails) != 1 else ''}; dev doctor checks them"
+            cl.finish(i, "warn", said, [tui.bad("✗ ") + m for _, m in fails[:4]] + seen)
         else:
-            cl.finish(i, "ok", "rules, hooks and skills")
+            cl.finish(i, "ok", "rules, hooks and skills", seen)
+        if extra:
+            self.extra["configure"] = extra
         return None
 
     def _docker(self, cl, i):
@@ -2867,10 +3082,14 @@ def _signed(x) -> str:
 
 
 def _wrapped(line: str, width: int) -> list:
-    """A line of a prompt's footer, wrapped to the width with its indent kept."""
+    """A line of a prompt's footer, wrapped to the width with its indent kept. A line in one style (a quiet hint) is
+    wrapped by its words, then each piece gets the style back: escape codes never count toward the width."""
     if not line.strip():
         return [line]
     lead = len(line) - len(line.lstrip(" "))
+    styled = re.fullmatch(r"(\x1b\[[0-9;]*m)([^\x1b]*)\x1b\[0m", line.strip())
+    if styled:
+        return [" " * lead + styled.group(1) + x + "\x1b[0m" for x in tui.wrap(styled.group(2), width - lead)]
     return [" " * lead + x for x in tui.wrap(line.strip(), width - lead)]
 
 
@@ -2879,17 +3098,6 @@ def _wrap_words(text: str, width: int) -> list:
     if tui.vlen(text) <= width:
         return [text]
     return textwrap.wrap(text, max(10, width), break_on_hyphens=False, break_long_words=False) or [text]
-
-
-def _wrap_parts(text: str, width: int, sep=" · ") -> list:
-    """Text made of parts joined by `sep`, as few parts a line as fit; a part too wide on its own wraps at spaces."""
-    lines = []
-    for part in text.split(sep):
-        if lines and tui.vlen(lines[-1] + sep + part) <= width:
-            lines[-1] += sep + part
-        else:
-            lines += _wrap_words(part, width)
-    return lines
 
 
 def _path_lines(prefix: str, path: str, width: int) -> list:
@@ -2941,15 +3149,25 @@ def _row(mark, title, detail, width=80) -> str:
 
 
 def _rows(mark, title, detail, width, narrow, cut=False) -> list:
-    """One summary item: name and detail on one line; at narrow widths, the detail under the name."""
+    """One summary item: name and detail on one line; at narrow widths, the detail under the name. `cut`: a detail
+    too long for its line (a failure's reason) wraps under its value column, at most 3 lines, never cut mid-word."""
     if narrow:
         out = [f"  {mark} {title}"]
         if detail:
-            out += [tui.fit("      " + detail, width - 1)] if cut else \
-                ["      " + x for x in tui.wrap(detail, width - 7)]
+            pieces = tui.wrap(detail, width - 7)
+            out += ["      " + x for x in (pieces[:3] if cut else pieces)]
         return out
     line = _row(mark, title, detail)
-    return [tui.fit(line, width - 1) if cut else line]
+    if not cut or tui.vlen(line) <= width - 1:
+        return [line]
+    pieces = tui.wrap(detail, width - 1 - 35)[:3]
+    return [_row(mark, title, pieces[0])] + [" " * 35 + tui.dim(x) for x in pieces[1:]]
+
+
+def _parts_said(names) -> str:
+    """'Handoff repository, Docker on Colima did not finish': at most four parts of `dev install`, then
+    '+N more: dev doctor'."""
+    return f"{', '.join(names[:4])} did not finish" + (f" +{len(names) - 4} more: dev doctor" if len(names) > 4 else "")
 
 
 def _done_rows(run) -> list:
@@ -2967,8 +3185,12 @@ def _done_rows(run) -> list:
     inst = [k for k in ("claude", "codex") if k in done]
     if inst:
         rows.append(("Installed " + " and ".join(AGENT_NAMES[k] for k in inst), ""))
-    if "configure" in done:
-        rows.append(("Set up devkit", by["configure"].get("detail") or "rules, hooks and skills"))
+    if "configure" in done:  # with parts that did not finish, a warning (only optional parts can be left so)
+        rows.append(("Set up devkit", by["configure"].get("detail") or "rules, hooks and skills",
+                     *(["warn"] if by["configure"].get("problems") else [])))
+    if (by.get("configure") or {}).get("desktop"):  # opened for install, current, or how to install it by hand,
+        # also when Set up devkit failed in another part: the person still has to click Install
+        rows.append(("Claude Desktop extension", by["configure"]["desktop"], by["configure"].get("desktop_state")))
     chosen = [k for k in ("claude", "codex") if f"signin-{k}" in by]
     signed = [k for k in chosen if f"signin-{k}" in done]
     if signed and len(signed) == len(chosen):
@@ -2994,13 +3216,16 @@ def summary_lines(run, width, paused=False, log=None, can_sign_in=True, installe
     installer = local_installer() if installer is None else installer
     log_line = f"The full log of this setup: {log if isinstance(log, str) else core.tilde(log or STATE / 'logs' / 'setup.log')}"
     steps = run.steps
+    note = moved_note()  # install.sh moved the checkout, and its install has not run
+    moved = [f"  {x}" for x in _wrapped(note, width - 3)] if note else []
     if paused or run.outcome() == "paused":
         n = sum(1 for s in steps if s.get("state") == "done")
         out = [f"  {tui.warn('!')} {tui.bold(f'Setup paused. {n} of {len(steps)} steps are done.')}",
-               "  Your answers and progress are saved.", "",
-               "  To continue, open a new Terminal window and run:", "    dev setup --resume"]
+               "    Your answers and progress are saved."] + moved + ["",
+               "  To go on, open a new Terminal window and run:", "    dev setup --resume"]
         if installer:
-            out += ["  or run the installer again:"] + ["    " + x for x in _path_lines("", installer, width - 5)]
+            out += ["  or run the installer again:"] + [
+                "    " + x for x in _path_lines("", str(core.tilde(installer)), width - 5)]
         return out, None
     by_title = {s["title"]: s for s in steps}
     failed_required = [s for s in steps if s.get("required") and s.get("state") != "done"]
@@ -3026,13 +3251,16 @@ def summary_lines(run, width, paused=False, log=None, can_sign_in=True, installe
 
     def done_block(head=True):
         out = (["  " + tui.bold("Done")] if head else [])
-        for title, detail in done:
-            out += _rows(tui.ok("✓"), title, detail, width, narrow)
+        for title, detail, *state in done:  # a row's own state, when it has one: ok, warn or fail
+            mark = {"warn": tui.warn("!"), "fail": tui.bad("✗")}.get(state[0] if state else "", tui.ok("✓"))
+            long = bool(state) and tui.vlen(_row(mark, title, detail)) > width - 1  # under its name, never cut
+            out += _rows(mark, title, detail, width, narrow or long)
         return out
     out = []
     if failed_required:
         n = len(failed_required)
-        out += [f"  {tui.bad('✗')} {tui.bold(f'devkit is not ready yet. {n} step' + ('s' if n != 1 else '') + ' failed.')}", ""]
+        out += [f"  {tui.bad('✗')} {tui.bold(f'devkit is not ready yet. {n} step' + ('s' if n != 1 else '') + ' failed.')}"]
+        out += moved + [""]
         out += ["  " + tui.bold("Needs attention")] + [ln for s in needs for ln in item(s)]
         if done:
             out += [""] + done_block()
@@ -3049,11 +3277,13 @@ def summary_lines(run, width, paused=False, log=None, can_sign_in=True, installe
         agents = [k for k in ("claude", "codex") if f"signin-{k}" in {s["id"] for s in steps}] or ["claude", "codex"]
         out += [f"  {tui.ok('✓')} {tui.bold('devkit is ready.')}", ""] + done_block(head=False)
         out += ["", "  " + tui.bold("Start working")]
-        for n, step in enumerate(("Open a new Terminal window, so the dev command is loaded.",
-                                  f"dev new my-app, then dcd my-app, then {' or '.join(agents)}.",
-                                  "dev dashboard shows your projects and tasks in the browser."), 1):
+        for n, (step, commands) in enumerate((
+                ("Open a new Terminal window, so the dev command is loaded.", ()),
+                ("Make a project and start an agent in it:", ("dev new my-app", "dcd my-app", agents[0])),
+                ("See your projects and tasks in the browser:", ("dev dashboard",))), 1):
             parts = _wrap_words(step, width - 6)
             out += [f"  {n}. {parts[0]}"] + [f"     {x}" for x in parts[1:]]
+            out += [f"       {tui.bold(c)}" for c in commands]  # each command on a line of its own, to copy
         out += [""]
         out += [ln for ln in _wrapped("  " + log_line, width - 1)]
         return [tui.fit(x, width - 1) for x in out], None

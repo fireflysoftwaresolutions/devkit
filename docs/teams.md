@@ -423,6 +423,14 @@ commits reach the remote:
    kept at every audit level, name the file and the `git merge-file` command that brings your change back.
 6. Falls back to a merge when a rebase still cannot finish, so the push goes on.
 
+A git that was stopped while it wrote the index (a timeout, a full disk, a Mac that lost power) leaves
+`.git/index.lock` behind, and while it stays, every add, commit, and pull of the repository fails. Before each pull
+and commit, devkit removes that file once nothing can still be using it: no process has it open, no git works in the
+repository (yours included), and it has not changed for 10 seconds. It warns, and records `handoff.index-lock` in the
+audit trail. When git still refuses to stage or commit, the changes stay on this Mac as they are: the sync says so,
+records `handoff.commit`, and `dev` shows it under **Needs attention** until a push succeeds. The next `dev sync`
+tries again.
+
 A stopped rebase that devkit ended is recorded as a sync problem: a `handoff.rebase-aborted` record in the audit trail,
 kept at every audit level, with the files in conflict as its target, and the problem under "Needs attention" in
 `dev status` and the dashboard until a push succeeds.

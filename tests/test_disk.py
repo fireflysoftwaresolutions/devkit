@@ -1038,7 +1038,7 @@ class FreeTests(Sandbox):
         self.procs = ["/opt/homebrew/bin/node /opt/homebrew/bin/npm install"]
         rc, out = self.free(n)
         self.assertEqual(rc, 1)
-        self.assertIn("Not freed: npm cache is in use by a running program", out)
+        self.assertIn("Not freed: npm cache is in use by /opt/homebrew/bin/node /opt/homebrew/bin/npm install", out)
         self.assertFalse([c for c in self.calls() if c.startswith("npm")])
         self.procs = ["pnpm install --frozen-lockfile"]
         rc, out = self.free(n)

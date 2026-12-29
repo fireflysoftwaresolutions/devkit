@@ -312,7 +312,7 @@ def _waiting(root: Path) -> bool:
     return bool(_handoff_changes(root)[0]) or _ahead(root) > 0
 
 
-def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: str = "") -> bool:
+def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: str = "") -> bool | None:
     """Stage and commit every change but a file over the size limit, which is left out (unstaged when someone staged
     it) and recorded once: a critical, blocked `handoff.push` that names it. A team policy file no Mac could load is
     moved out of the repository first (work.hold_broken_policies): the repository keeps the version it last pulled,
@@ -322,7 +322,8 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: s
     writer commits it with its own message and audit record. `policies`: what work.hold_broken_policies returned
     when the caller ran it under the same lock, so a file it could not move is not recorded twice. `message`: the
     commit's message (an import's), else a sync's. Every devkit writer that commits the whole handoff commits here,
-    under work._repo_lock. -> whether it committed."""
+    under work._repo_lock. -> True when it committed, False when nothing waited, None when git refused to stage or
+    commit (said and recorded as a sync problem); a caller that asks only whether it committed reads it as a bool."""
     from . import audit, identity, work
     paths, held = _handoff_changes(root)
     policies = work.hold_broken_policies(root, paths) if policies is None else policies
@@ -339,11 +340,11 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: s
     if fresh:  # a link someone staged by hand
         core.git(root, "reset", "-q", "--", *fresh)
     if skip:
-        core.git(root, "add", "-A", "--", ".", *(f":(exclude,literal){p}" for p in skip))
+        added = core.git(root, "add", "-A", "--", ".", *(f":(exclude,literal){p}" for p in skip))
         if held:
             core.git(root, "reset", "-q", "--", *(p for p, _ in held))
     else:
-        core.git(root, "add", "-A")
+        added = core.git(root, "add", "-A")
     late = sorted(work.writing(root) - set(skip))  # written while this sync staged: its writer commits it
     if late:
         core.git(root, "reset", "-q", "--", *late)
@@ -365,14 +366,25 @@ def _commit_handoff(root: Path, st: dict, quiet: bool, policies=None, message: s
         if not quiet:
             ui.warn(f"handoff repository: {_nested_words(root, path, linked)}.")
     st["nested"] = [p for p, _ in nested]
-    if core.git(root, "diff", "--cached", "--quiet")[0] == 0:
-        return False
-    n = len(core.gitout(root, "diff", "--cached", "--name-only").splitlines())
-    # the machine id, as presence and locks name the Mac: the handoff's history is shared, and a hostname often
-    # names the person
-    core.git(root, *work.NO_AUTO_GC, "commit", "-q", "-m",
-             message or f"sync: {n} file(s) from {identity.machine().id}")
-    return True
+    rc, out, err = added
+    if rc == 0:
+        if core.git(root, "diff", "--cached", "--quiet")[0] == 0:
+            return False
+        n = len(core.gitout(root, "diff", "--cached", "--name-only").splitlines())
+        # the machine id, as presence and locks name the Mac: the handoff's history is shared, and a hostname often
+        # names the person
+        rc, out, err = core.git(root, *work.NO_AUTO_GC, "commit", "-q", "-m",
+                                message or f"sync: {n} file(s) from {identity.machine().id}")
+        if rc == 0:
+            return True
+    # git refused to stage or commit (it cannot write its index: a full disk, another git's index.lock): the changes
+    # stay on this Mac as they are, and the sync says so and records it instead of finding nothing to commit
+    problem = f"{registry.COMMIT_FAILED}: " + \
+        (((err or out).strip().splitlines() or ["git failed"])[0][:200].rstrip("."))  # the sentence below adds one
+    work.sync_problem(problem, "handoff.commit")
+    if not quiet:
+        ui.warn(f"{problem}. They stay on this Mac; the next dev sync tries again.")
+    return None
 
 
 def commit_waiting(root: Path) -> bool:
@@ -473,9 +485,11 @@ def commit_push(push: bool = True, quiet: bool = False, urgent: bool = False, re
     (work.hold_broken_policies), and named at every sync that is not quiet until the developer drops it. A rebase
     left stopped is aborted first, a pull settles every conflict in a private checkout (work.rebase_fetched), and
     every failure is recorded in handoff-push-failed.json, which `dev status` shows until a
-    push succeeds. The commit, the fetch and the push hold work._repo_lock; the rebase holds the notes lock first, so
-    it runs after that lock is released. `reason`: why it pushes (the audit record says it).
-    -> "pushed" | "committed" (no remote, or push off) | "deferred" | "nothing" | "failed"."""
+    push succeeds; a push that succeeds after this run's own commit failed keeps that record, since the changes still
+    wait uncommitted. The commit, the fetch and the push hold work._repo_lock; the rebase holds the notes lock first,
+    so it runs after that lock is released. `reason`: why it pushes (the audit record says it).
+    -> "pushed" | "committed" (no remote, or push off) | "deferred" | "nothing" | "failed" (the commit, the pull or
+    the push failed: a commit that failed is "failed" even when the push of earlier commits went through)."""
     from . import audit, work
     root = work.HANDOFF  # the repository work.pull_rebase works on, read now (tests point it elsewhere)
     if not (root / ".git").exists():
@@ -499,7 +513,7 @@ def commit_push(push: bool = True, quiet: bool = False, urgent: bool = False, re
         committed = _commit_handoff(root, st, quiet, policies)
         _save_push_state(st)
         if not remote:
-            return "committed" if committed else "nothing"
+            return "failed" if committed is None else "committed" if committed else "nothing"
         core.git(root, *work.NO_AUTO_GC, "fetch", "-q", "origin", timeout=60)
     ok, err = work.rebase_fetched()
     ahead = core.gitout(root, "rev-list", "--count", "@{u}..HEAD")
@@ -512,12 +526,13 @@ def commit_push(push: bool = True, quiet: bool = False, urgent: bool = False, re
         result = "pushed" if ok else "failed"
         if ok:
             audit.record("handoff.push", core.handoff_repo(), f"{ahead} commit(s)" + (f" · {reason}" if reason else ""))
-            if failed.exists():
+            if failed.exists() and committed is not None:  # this run's failed commit keeps its record
                 failed.unlink()
         elif not _refused_again(failed, refused := work.refusal_pairs(root) if err.startswith(work.POLICY_REFUSED)
                                 else None):  # the same refusal again is only said (below)
             audit.record("handoff.push", core.handoff_repo(), err[:300], "failed")
-            failed.write_text(json.dumps({"ts": int(time.time()), "error": err[:300], "refused": refused}))
+            with contextlib.suppress(OSError):  # a full disk fails the push and this record alike: the warning stays
+                failed.write_text(json.dumps({"ts": int(time.time()), "error": err[:300], "refused": refused}))
             try:  # each live session hears of it once, with its next wake or hook
                 from . import watch
                 watch.notice_all("notice", f"push:{int(time.time())}",
@@ -529,7 +544,7 @@ def commit_push(push: bool = True, quiet: bool = False, urgent: bool = False, re
     _pushed(root)
     if not ok and not quiet:
         ui.warn(f"handoff push failed: {err}")
-    return result
+    return "failed" if committed is None else result
 
 
 def flush_handoff(at: float, quiet: bool = True, clock=time.time, sleep=time.sleep) -> str:
@@ -678,6 +693,13 @@ def cmd_home(a):
     reg = _reg(prs=True)
     ps = reg["projects"]
     p, w = registry.project_for_cwd(reg, os.getcwd())
+    if not ps and not p:  # an empty workspace: the two ways to start, not a row of zeros
+        print(ui.section("Workspace"))
+        print("  No projects yet.")
+        for cmd, does in (("dev new <name>", "starts a project"), ("dev clone <owner/repo>", "brings one in from GitHub")):
+            print(f"    {ui.bold(cmd.ljust(26))}  {ui.dim(does)}")
+        print(f"\n  {ui.dim('dev status · dev ls · dev dashboard · dev help')}\n")
+        return
     if p:
         co = w or p["main"]
         print(ui.section(p["id"].split("/")[-1] + ui.dim(f"  {p['id']}") if "/" in p["id"] else p["id"]))
@@ -1004,8 +1026,12 @@ def cmd_prompt(a):
         done = prompt.refresh(reg=_reg(prs=False))
         print(f"{ui.OK} the prompt knows {len(done)} project{'s' if len(done) != 1 else ''} on this Mac")
         return 0
+    try:
+        here = os.getcwd()
+    except FileNotFoundError:  # the shell's folder was removed: a prompt helper says nothing, and never fails
+        return 0
     m = prompt.mode()
-    seg, ask = prompt.show(os.getcwd())
+    seg, ask = prompt.show(here)
     print()
     if not m or m == "off":
         print(f"  {ui.glyph('none')} The prompt helper is off. Add it:")
@@ -1209,14 +1235,29 @@ def _names_whole(text: str, name: str, sub: bool = False) -> bool:
 
 
 def _issue_needs(reg: dict, p: dict) -> list:
+    """`dev status` Needs you for project `p`: the map's issues that name it, then the handoff repository's failed
+    commit or push (_handoff_needs), which holds back every project's notes."""
     out = []
     for kind, msg in reg.get("issues") or []:
         if kind == "layout" or "worktree outside the managed locations" in msg:
             continue  # the layout item covers them, with dev adopt
+        if kind == "handoff" and msg.startswith(_HANDOFF_FAILED):
+            continue  # _handoff_needs reads the record again
         if _names_whole(msg, p["id"]) or (p.get("path") and _names_whole(msg, tilde(p["path"]), sub=True)):
             head, cmd, _ = _attention([(kind, msg)])[0]
             out.append({"kind": kind, "text": head.replace(f"{p['id']}: ", "", 1) + ".", "command": cmd})
-    return out
+    return out + _handoff_needs()
+
+
+_HANDOFF_FAILED = (registry.COMMIT_FAILED, registry.PUSH_FAILED)  # how registry.handoff_failure_issues starts them
+
+
+def _handoff_needs() -> list:
+    """`dev status` Needs you: the handoff repository's commit or push that failed and has not worked since, read
+    from its record when the status is shown (registry.handoff_failure_issues), so the status right after the sync
+    that failed shows it. The map a sync writes is built before its push, and cannot."""
+    return [{"kind": "handoff", "text": head[:1].upper() + head[1:].rstrip(".") + ".", "command": cmd}
+            for head, cmd, _ in _attention(registry.handoff_failure_issues())]
 
 
 def _status_for(sl: dict, caller) -> dict:
@@ -1555,6 +1596,7 @@ def home_view(reg: dict, runs=None, name: str = None, roster=None, offline: bool
                     needs.append(n)
         if not p.get("canonical_ok", True):
             needs.append(_layout_need(p, alias, False))
+    needs += _handoff_needs()
     working = sum(1 for s in reg.get("sessions") or [] if s.get("active"))
     return {"greeting": ui.greeting(name if name is not None else core.gh_user().get("name", "")),
             "local": len(here), "portfolio_only": len(away), "sessions_working": working, "needs_you": needs,
@@ -1828,8 +1870,9 @@ def cmd_adopt(a):
         import subprocess  # devkit moved itself: its paths are embedded in hooks, links and launchd — re-apply them
         print(f"  {ui.ARROW} devkit moved itself; re-applying its configuration from {tilde(dest)}")
         return subprocess.call([sys.executable, "-I", "-S", str(dest / "bin" / "dev"), "install"])  # as its shebang
-    return cmd_sync(argparse.Namespace(session=None, finish=False, offline=True, scheduled=False, no_push=False,
-                                       quiet=True))
+    for undone in sorted(_sync_after(quiet=True) & set(_UNSYNCED)):  # the move is done: the sync only reports
+        print(f"  {ui.WARN} {_UNSYNCED[undone]}: `dev sync` says why and tries again")
+    return 0
 
 
 def cmd_open(a):
@@ -2001,8 +2044,8 @@ def cmd_wt(a):
                         core.git(p["path"], "worktree", "prune")
                         print(f"{ui.OK} pruned missing worktree {tilde(w['path'])}")
                         return 0
-                    ok, msg = gc.remove_worktree(p["path"], w["path"], w.get("branch"), p.get("github"),
-                                                 merged=_wt_merged(p, w.get("branch")))
+                    ok, msg = gc.remove_worktree_locked(p["path"], w["path"], w.get("branch"), p.get("github"),
+                                                        merged=_wt_merged(p, w.get("branch")))
                     print(f"{ui.OK if ok else ui.FAIL} {msg}")
                     return 0 if ok else 1
         ui.err(f"no worktree matches “{target}” — `dev wt ls --all`")
@@ -2023,11 +2066,46 @@ def _sync_map(a) -> dict:
 
 
 def cmd_sync(a):
+    """`dev sync`: _sync, and its exit code. A sync a person runs exits 1 when it left work undone (another sync held
+    the lock, the handoff repository's commit or push failed, folders in it are not backed up); a hook's, a queued and
+    the scheduled sync exit 0."""
+    return 1 if _sync(a) and _by_hand(a) else 0
+
+
+# What a sync's handoff commit_push left undone, as its last line and dev adopt say it
+_UNSYNCED = {"uncommitted": "the handoff changes were not committed",
+             "unpushed": "not all handoff changes reached the remote"}
+
+
+def _unsynced(result: str) -> str:
+    """What the handoff commit_push that ends a sync left undone, from its `result`: "uncommitted" when git refused the
+    commit (its failure record says so, registry.COMMIT_FAILED), "unpushed" when the pull or the push failed, "" when
+    nothing failed."""
+    if result != "failed":
+        return ""
+    from . import work
+    error = str((core.read_json(work.push_failed_file(), {}) or {}).get("error") or "")
+    return "uncommitted" if error.startswith(registry.COMMIT_FAILED) else "unpushed"
+
+
+def _sync_after(quiet: bool) -> set:
+    """The offline sync a command runs after its own work (dev adopt, dev gc --apply), for its effect: the map, the
+    notes and the handoff repository learn what the command changed. -> what the sync left undone (_sync), the
+    command's to say; never the command's exit code, which is its own work's."""
+    return _sync(argparse.Namespace(session=None, finish=False, offline=True, scheduled=False, no_push=False,
+                                    quiet=quiet, renew=None))
+
+
+def _sync(a) -> set:
+    """The sync: the projects map and its outputs, the notes, presence and the dashboard, then the handoff commit and
+    push (_sync_handoff). -> what it left undone: {"busy"} when another sync held the lock, so this one did nothing;
+    "uncommitted" or "unpushed" when the handoff commit or push failed (_unsynced); "left" when folders inside the
+    handoff repository are not backed up; empty when it did all of its work."""
     from . import hooks
     STATE.mkdir(parents=True, exist_ok=True)
     if getattr(a, "flush_at", 0):  # the detached flusher a deferred push started: push what waited, on time
         flush_handoff(a.flush_at, quiet=a.quiet)
-        return 0
+        return set()
     reasons = []
     if getattr(a, "delay", 0):  # a queued near-real-time run: let a burst of events settle, then take them all
         time.sleep(min(int(a.delay), 120))
@@ -2046,7 +2124,9 @@ def cmd_sync(a):
         if not ok:
             if not a.quiet:
                 ui.warn(f"not synced: {_sync_holder()}, so this one did nothing. When it ends, run `dev sync` again")
-            return 1 if _by_hand(a) else 0  # a hook's or a queued one leaves its work to the sync that runs
+            return {"busy"}  # a hook's or a queued one leaves its work to the sync that runs
+        from . import work
+        work.recover_rebase("dev sync")  # first: the map's reads below would recover it as "a read"
         reg = _sync_map(a)
         try:  # the calls a killed session left open end, with the audit its SessionEnd would have made
             from . import identity
@@ -2135,9 +2215,11 @@ def cmd_sync(a):
         except Exception as e:  # never let the view break the sync
             if not a.quiet:
                 ui.warn(f"dashboard: {e}")
-        _sync_handoff(a)
-        (STATE / "last-sync.json").write_text(json.dumps({"ts": time.time(), "changed": changed,
-                                                         "gc": [m for _, m in results]}))
+        unsynced = _unsynced(_sync_handoff(a))
+        if not unsynced:  # a failed commit or push keeps the last sync that worked: the home screen's "synced X ago"
+            with contextlib.suppress(OSError):  # a read-only state folder or a full disk: the sync itself is done
+                (STATE / "last-sync.json").write_text(json.dumps({"ts": time.time(), "changed": changed,
+                                                                 "gc": [m for _, m in results]}))
         if a.scheduled:
             from . import canary
             canary.prune()
@@ -2151,10 +2233,13 @@ def cmd_sync(a):
                     ui.warn(f"continuity: {e}")
         left = _nested_repositories(work.HANDOFF) if (work.HANDOFF / ".git").exists() else []
         if not a.quiet:
-            print(f"{ui.WARN if left else ui.OK} synced {len(reg['projects'])} projects · {len(changed)} file(s) changed"
-                  + (f" · gc: {len(results)} action(s)" if results else "") + f" · {tilde(HANDOFF / 'PROJECTS.md')}"
-                  + (f" · {len(left)} folder(s) not backed up" if left else ""))
-    return 1 if left and _by_hand(a) else 0
+            print(f"{ui.WARN if left or unsynced else ui.OK} synced {len(reg['projects'])} projects · "
+                  f"{len(changed)} file(s) changed" + (f" · gc: {len(results)} action(s)" if results else "")
+                  + f" · {tilde(HANDOFF / 'PROJECTS.md')}"
+                  + (f" · {len(left)} folder(s) not backed up" if left else "")
+                  + (f" · {_UNSYNCED[unsynced]} (the warning above says why); the next dev sync tries again"
+                     if unsynced else ""))
+    return {x for x in (unsynced, "left" if left else "") if x}
 
 
 def _with_fresh_prs(reg: dict) -> dict:
@@ -2245,8 +2330,8 @@ def _gc_unattended(a):
     print(ui.section("Applying"))
     for ok, msg in gc.apply(pl, only_auto=getattr(a, "auto_only", False), remote=True):
         print(f"  {ui.OK if ok else ui.WARN} {msg}")
-    return cmd_sync(argparse.Namespace(session=None, finish=False, offline=True, scheduled=False, no_push=False,
-                                       quiet=False, renew=None))
+    _sync_after(quiet=False)  # it says itself what it left undone; the cleanup is done
+    return 0
 
 
 def cmd_du(a):
@@ -2275,6 +2360,14 @@ def cmd_install(a):
     if why and not a.unverified:
         ui.err("--why goes with --unverified (the reason to install a commit that is neither a release nor tested)")
         return 2
+    if getattr(a, "check_pin", False):  # read-only: what install.sh and dev setup ask before anything else
+        if a.only or a.version or a.as_pinned:
+            ui.err("--check-pin checks the checkout dev install pins, so it goes without --only, --version and "
+                   "--as-pinned")
+            return 2
+        ok, says = setup.check_pin(unverified_why=why if a.unverified else None)
+        print(f"  {ui.OK} dev install accepts {says}" if ok else f"  {ui.FAIL} {says}")
+        return 0 if ok else 1
     only = {x.strip() for x in a.only.split(",") if x.strip()} if a.only else None
     rc = setup.run_install(only=only, unverified_why=why if a.unverified else None, version=a.version,
                            as_pinned=a.as_pinned, commit_template=getattr(a, "commit_template", None),
@@ -2304,8 +2397,9 @@ def update_checkout(home: Path):
     """Bring the devkit checkout at `home` up to date -> (exit code, message, whether to run `dev install`).
 
     Detached at a release tag (how the installer leaves it): fetch the tags and check out the newest release when it
-    is newer. On a branch: `git pull --ff-only`. Refused, with nothing changed, when tracked files have local changes
-    or HEAD is detached somewhere that is not a release."""
+    is newer. On a branch: `git pull --ff-only`, and `dev install` only when the pull moved HEAD ("Already up to
+    date." installs nothing; cmd_update still finishes an install that is due). Refused, with nothing changed, when
+    tracked files have local changes or HEAD is detached somewhere that is not a release."""
     where = tilde(home)
     rc, dirty, err = core.git(home, "status", "--porcelain", "--untracked-files=no")
     if rc != 0:
@@ -2315,8 +2409,10 @@ def update_checkout(home: Path):
                    f"(git -C {where} status)."), False
     branch = core.gitout(home, "symbolic-ref", "-q", "--short", "HEAD")
     if branch:
+        before = core.gitout(home, "rev-parse", "--verify", "-q", "HEAD")
         rc, out, err = core.git(home, "pull", "--ff-only", timeout=120)
-        return rc, f"{branch}: {out or err}", rc == 0
+        moved = rc == 0 and core.gitout(home, "rev-parse", "--verify", "-q", "HEAD") != before
+        return rc, f"{branch}: {out or err}", moved
     current = newest_release(core.gitout(home, "tag", "--points-at", "HEAD").split())
     if not current:
         at = core.gitout(home, "rev-parse", "--short", "HEAD")
@@ -2366,7 +2462,7 @@ def cmd_update(a):
     print(f"  {ui.OK if rc == 0 else ui.FAIL} {message}")
     if rc != 0:
         return rc
-    if not install:  # the checkout is at the newest release; the hooks may not be, after a rollback or a stopped install
+    if not install:  # the checkout did not move; the hooks may be behind it, after a rollback or a stopped install
         from . import setup
         due = setup.install_due(home)
         if not due:
@@ -5667,7 +5763,8 @@ def build_parser(only: str = None):
     p = add("sync", cmd_sync, "Refresh map + notes, commit and push")
     p.add_argument("--session", help=argparse.SUPPRESS)
     p.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--offline", action="store_true", help="no network (cached PR data)")
+    p.add_argument("--offline", action="store_true", help="no GitHub API calls and no branch backup (cached PR data); "
+                                                          "the handoff repository is still pulled and pushed")
     p.add_argument("--scheduled", action="store_true", help="background mode: refresh PRs and sizes, safe gc")
     p.add_argument("--no-push", action="store_true")
     p.add_argument("--quiet", action="store_true")
@@ -5779,6 +5876,9 @@ def build_parser(only: str = None):
                    help="pin HEAD although it is neither a release nor tested (`dev ci --run`); needs --why")
     p.add_argument("--why", help="the reason for --unverified, recorded in the audit")
     p.add_argument("--as-pinned", action="store_true", help=argparse.SUPPRESS)  # the second half, from the copy
+    p.add_argument("--check-pin", action="store_true",
+                   help="only say whether dev install would pin the checkout (a release, or tested, and no local "
+                        "changes), with the fix when it would not; changes nothing (exit 0 yes, 1 no)")
     p.add_argument("--skip-packages", action="store_true",
                    help="skip Homebrew/npm tool installation for this run without changing saved selections")
     p.add_argument("--yes", "-y", action="store_true",
@@ -5943,6 +6043,22 @@ def _closed_pipe() -> int:
     return 128 + signal.SIGPIPE
 
 
+_FOLDER_FREE = ("hook", "mcp", "prompt")  # run by an agent or a shell on its own: they fail open in their own way
+
+
+def _working_folder(cmd: str):
+    """Refuse a command run from a working folder that no longer exists (a scratch folder removed under the shell):
+    the commands read it (os.getcwd) to find their repository and their caller, and that raises there. A hook, `dev
+    mcp` and `dev prompt` keep their own path: they fail open, and a hook that exits 2 would block its tool call."""
+    if cmd in _FOLDER_FREE:
+        return
+    try:
+        os.getcwd()
+    except FileNotFoundError:
+        raise core.Refusal("the current folder no longer exists (it was removed)",
+                           "cd into an existing folder and run it again") from None
+
+
 def main(argv=None) -> int:
     global _ARGV
     argv = sys.argv[1:] if argv is None else argv
@@ -5959,6 +6075,11 @@ def main(argv=None) -> int:
             print_help()
         return 0
     if not a.cmd:
+        try:
+            _working_folder("")
+        except core.Refusal as e:  # the home screen reads the folder too
+            print(f"dev: {e}\n  fix: {e.fix}", file=sys.stderr)
+            return e.code
         return cmd_home(a) or 0
     if getattr(a, "args", None) and a.args[:1] == ["--"]:
         a.args = a.args[1:]
@@ -5973,6 +6094,7 @@ def main(argv=None) -> int:
         run = proofrun.recording(argv)
     run.__enter__()
     try:
+        _working_folder(a.cmd)  # before the command reads the folder
         rc = a.fn(a) or 0
         sys.stdout.flush()  # a reader that closed the pipe shows here, where it is handled, not in the flush at exit
         return rc

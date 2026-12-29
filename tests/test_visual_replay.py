@@ -3,7 +3,8 @@
 #
 # What a replay of a recipe reads and what a reviewer can do with its result (lib/devkit/visual/store.py): the sign-in
 # file of a capture and of a journey walk, the address and sign-in a journey is walked again with, an app that is
-# down, a fix that a reviewer sends back or accepts on another capture, and a capture taken into the wrong audit.
+# down, a fix that a reviewer sends back or accepts on another capture, a capture taken into the wrong audit, a
+# journey walk whose capture fails at a later step, and a finding whose screen moved to another route.
 # The app is a server of the test's own on 127.0.0.1, whose /console page shows its parcels only to a browser that
 # carries the cookie of the sign-in file. Records, store, and configuration are temporary (test_visual_store's
 # StoreCase); without node, gitleaks, or the pinned Playwright the tests that capture skip and say which is missing.
@@ -418,6 +419,180 @@ class StrayCaptureTest(base.RecordsCase):
             self.assertIn("covered", err)
         for more in ([], ["--why", "stray"], ["--audit", self.right]):
             self.assertEqual(self.dev("capture", c["id"], "--move", *more)[0], 1, more)
+
+
+class HiddenOnPhones(BaseHTTPRequestHandler):
+    # / links to /console, and hides the link under 768 px wide: a walk on a laptop reaches the console, and the
+    # capture of that step on a phone finds no link to click
+    def do_GET(self):
+        if self.path == "/console":
+            title, body = "Console", "<p>Locker 12</p>"
+        else:
+            title, body = "Home", ('<style>@media (max-width: 767px) { a { display: none; } }</style>'
+                                   '<p><a href="/console">Console</a></p>')
+        data = PAGE.format(title=title, body=body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+class FailedWalkTest(verify.VerifyCase):
+    def setUp(self):
+        super().setUp()
+        app = ThreadingHTTPServer(("127.0.0.1", 0), HiddenOnPhones)
+        threading.Thread(target=app.serve_forever, daemon=True).start()
+        self.addCleanup(app.server_close)
+        self.addCleanup(app.shutdown)
+        self.base = f"http://127.0.0.1:{app.server_address[1]}"
+
+    def test_a_walk_whose_capture_fails_at_a_later_step_records_none_of_its_captures(self):
+        from devkit.visual import walk
+        vmap.add_node(P, "home", "Home", route="/", by="sati", why="the start")
+        vmap.add_node(P, "console", "Console", route="/console", by="sati", why="declared")
+        vmap.add_edge(P, "home", "console", trigger='link "Console"', by="sati", why="declared")
+        vmap.add_journey(P, "J:open-console", actor="clerk", task="open the console", path=["home", "console"],
+                         do=["click text=Console"], budget=1, by="sati", why="the task")
+        audit = store.start(P, "journey", "Can a clerk open the console?", viewports=["1440x900", "390x844"])
+        rc, out, err = self.dev("journey", "walk", "J:open-console", "--base", self.base, "--no-check")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("found nothing in 10 s. Nothing was recorded", err)
+        self.assertEqual((store.captures_of(P, audit["id"]), walk.load(P, audit["id"])), ([], []))
+
+
+class FailedWalkAgainTest(verify.VerifyCase):
+    def test_a_walk_again_whose_capture_fails_at_a_later_step_adds_none_of_its_captures_to_the_audit(self):
+        # verify walks a journey finding's journey again; on the second walk the list's link is hidden on a phone
+        site = self.page.parent
+        link = '<p><a href="list.html">List</a></p>'
+        (site / "list.html").write_text(PAGE.format(title="List", body="<p>Locker 12</p>"))
+        (site / "index.html").write_text(PAGE.format(title="Home", body=link))
+        vmap.add_node(P, "home", "Home", route="/index.html", by="sati", why="the start")
+        vmap.add_node(P, "list", "List", route="/list.html", by="sati", why="declared")
+        vmap.add_edge(P, "home", "list", trigger='link "List"', by="sati", why="declared")
+        vmap.add_journey(P, "J:open-list", actor="clerk", task="open the list", path=["home", "list"],
+                         do=["click text=List"], by="sati", why="the task")
+        audit = store.start(P, "journey", "Can a clerk open the list?", viewports=["1440x900", "390x844"])
+        rc, out, err = self.dev("journey", "walk", "J:open-list", "--base", self.url.rsplit("/", 1)[0], "--no-check")
+        self.assertEqual(rc, 0, err)
+        walked = store.captures_of(P, audit["id"])
+        f = self.fixed(store.add_finding(P, journey="J:open-list#2", evidence_captures=[walked[0]["id"]], pass_="S1",
+                                         rules=["map:journey-steps"], severity="P2", title="The list is far",
+                                         impact="A clerk loses time.", evidence="2 steps", fix="Link it."))
+        (site / "index.html").write_text(PAGE.format(title="Home", body='<style>@media (max-width: 767px) '
+                                                                        '{ a { display: none; } }</style>' + link))
+        [out] = store.verify(P, f["id"])
+        self.assertEqual((out["result"], out["status"]), ("error", "fixed"), out["message"])
+        self.assertIn("found nothing in 10 s", out["message"])
+        self.assertEqual([c["id"] for c in store.captures_of(P, audit["id"])], [c["id"] for c in walked])
+
+
+# the route the invoice list moves to, and the selector the description writes for its Export button
+BILLING = "billing.html"
+EXPORT = '[data-testid="export"]'
+
+
+class MovedScreenCase(verify.VerifyCase):
+    def judged(self, capture):
+        return store.add_finding(P, capture["id"], element=self.element_of(capture, EXPORT)["id"],
+                                 pass_="hierarchy", rules=["nielsen:8"], severity="P2",
+                                 title="Export reads before the title", impact="The task is lost.",
+                                 evidence="Export pulls the eye first.", fix="A quieter Export.")
+
+    def moved(self, finding):
+        # the fix ships with the list at another route: the finding's own address answers 404 Not Found
+        self.fixed(finding)
+        (self.page.parent / BILLING).write_text(verify.FIXED)
+        self.page.unlink(missing_ok=True)
+        return store.capture(P, self.url.replace("invoices.html", BILLING))[0]
+
+
+class RouteGoneTest(MovedScreenCase):
+    def test_a_recipe_whose_address_answers_404_is_not_verified_and_a_reviewer_accepts_on_the_new_route(self):
+        before = self.shot()
+        for f in (self.from_signal(before, "overlap"), self.judged(before)):
+            with self.subTest(source=f["source"]):
+                new = self.moved(f)
+                [out] = store.verify(P, f["id"])
+                self.assertEqual((out["result"], out["status"]), ("error", "fixed"))
+                self.assertIn("/invoices.html answered 404", out["message"])
+                self.assertIn(f"dev visual finding move {f['id']} --to VC-", out["message"])
+                rc, said, err = self.dev("verify", f["id"], "--accept", "--on", new["id"], "--route", f"/{BILLING}",
+                                         "--why", "the list moved to billing")
+                self.assertEqual((rc, self.record(f["id"])["status"]), (0, "verified"), err)
+
+
+class FindingMoveTest(MovedScreenCase):
+    def test_a_check_finding_moved_to_a_capture_of_its_new_route_is_verified_there_by_its_check(self):
+        before = self.shot()
+        f = self.from_signal(before, "overlap")
+        new = self.moved(f)
+        rc, out, err = self.dev("finding", "move", f["id"], "--to", new["id"], "--why", "the list moved to billing")
+        self.assertEqual(rc, 0, err)
+        doc = self.record(f["id"])
+        self.assertEqual((doc["capture"], doc["anchor"]["selector"], doc["status"]), (new["id"], EXPORT, "fixed"))
+        self.assertEqual(doc["evidence_captures"], [new["id"], before["id"]])
+        last = doc["history"][-1]
+        self.assertEqual((last["by"], last["why"], last["capture"]), ("devuser", "the list moved to billing", new["id"]))
+        self.assertIn(f"from {before['id']} (/invoices.html) to {new['id']} (/{BILLING})", last["change"])
+        [out] = store.verify(P, f["id"])
+        self.assertEqual((out["result"], self.record(f["id"])["status"]), ("pass", "verified"), out["message"])
+
+    def test_a_judgment_finding_moved_to_its_new_screen_waits_there_for_a_reviewer_who_accepts_it(self):
+        before = self.shot()
+        f = self.judged(before)
+        new = self.moved(f)
+        store.move_finding(P, f["id"], new["id"], "the list moved to billing")
+        [out] = store.verify(P, f["id"])
+        self.assertEqual((out["result"], out["status"]), ("none", "fixed"), out["message"])
+        store.verify(P, f["id"], accept=True, why="Export is quieter on billing")
+        self.assertEqual(self.record(f["id"])["status"], "verified")
+
+    def test_a_verified_finding_that_moves_is_fixed_again_without_the_verification_of_its_old_recipe(self):
+        before = self.shot()
+        f = self.from_signal(before, "overlap")
+        self.fixed(f)
+        self.page.write_text(verify.FIXED)
+        [out] = store.verify(P, f["id"])
+        self.assertEqual(out["result"], "pass")
+        proof = self.record(f["id"])["verification"]["capture"]
+        new = store.capture(P, self.url)[0]
+        store.move_finding(P, f["id"], new["id"], "the list has a new recipe")
+        doc = self.record(f["id"])
+        self.assertEqual((doc["status"], doc["verification"], doc["history"][-1]["verification"]),
+                         ("fixed", None, proof))
+
+    def test_a_finding_is_moved_only_to_a_capture_of_its_audit_with_a_recipe_where_its_element_is_found(self):
+        before = self.shot()
+        f = self.from_signal(before, "overlap")
+        new = self.moved(f)
+        experiment = store.capture(P, self.url.replace("invoices.html", BILLING), css="h1 { color: red; }")[0]
+        picture = self.tmp / "shot.png"
+        picture.write_bytes(base.png(40, 30))
+        image = store.capture(P, str(picture))[0]
+        (self.page.parent / "about.html").write_text(PAGE.format(title="About", body="<p>Nothing to see</p>"))
+        about = store.capture(P, self.url.replace("invoices.html", "about.html"))[0]
+        elsewhere = store.capture(P, self.url.replace("invoices.html", BILLING),
+                                  audit=store.start(P, "screen", "Another question")["id"])[0]
+        for to, says in ((before["id"], f"is on {before['id']} already"), (experiment["id"], "experiment"),
+                         (image["id"], "external picture"), (about["id"], "--element E<n>"),
+                         (elsewhere["id"], f"--audit {f['audit']}")):
+            with self.subTest(says=says):
+                rc, out, err = self.dev("finding", "move", f["id"], "--to", to, "--why", "moved")
+                self.assertEqual((rc, self.record(f["id"])["capture"]), (1, before["id"]))
+                self.assertIn(says, err)
+        heading = next(e for e in self.description(about)["elements"] if e["role"] == "heading")
+        rc, out, err = self.dev("finding", "move", f["id"], "--to", about["id"], "--element", heading["id"], "--why",
+                                "the heading took its place")
+        self.assertEqual((rc, self.record(f["id"])["anchor"]["element"]), (0, heading["id"]), err)
+        store.close_finding(P, f["id"], "not-a-problem", "the design changed")
+        with self.assertRaises(store.VisualError) as e:
+            store.move_finding(P, f["id"], new["id"], "moved")
+        self.assertIn("not-a-problem", str(e.exception))
 
 
 if __name__ == "__main__":

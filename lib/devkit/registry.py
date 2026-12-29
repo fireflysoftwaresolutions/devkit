@@ -1019,14 +1019,32 @@ def _sized(p: dict, sz: dict) -> None:
         w["size_kb"] = sz.get(w["path"])
 
 
-def _handoff_issues() -> list:
-    """The handoff repository's issues: a push that keeps failing, and the notes a sync conflict set aside."""
-    out = []
+# How the failure record of a commit git refused in the handoff repository starts (cli._commit_handoff writes it): it
+# tells a commit that failed from a pull or a push that failed
+COMMIT_FAILED = "the handoff repository's changes could not be committed"
+PUSH_FAILED = "the handoff repository could not be pushed"  # how its issue says a failed pull or push
+
+
+def handoff_failure_issues() -> list:
+    """The handoff repository's commit, pull or push that failed and has not worked since, read from its record
+    (handoff-push-failed.json) at each call, so a view that calls it when it is shown sees the sync that just ended.
+    A commit git refused is said to be not committed, the rest not pushed; git's message on one line, with the home
+    folder as ~. -> one ("handoff", text) issue, or [] when nothing is recorded."""
     pf = read_json(STATE / "handoff-push-failed.json", None)
-    if pf:
-        out.append(("handoff", f"the handoff repository could not be pushed since {fmt_ts(pf.get('ts'))}: "
-                               f"{(pf.get('error') or '')[:120]} → `dev sync`"))
-    return out + handoff_conflict_issues()
+    if not pf or not isinstance(pf, dict):
+        return []
+    error = " ".join(str(pf.get("error") or "").split()).replace(str(core.HOME) + "/", "~/")
+    since = fmt_ts(pf.get("ts"))
+    if error.startswith(COMMIT_FAILED):
+        return [("handoff", f"{COMMIT_FAILED} since {since}: {error[len(COMMIT_FAILED):].lstrip(': ')[:120]} "
+                            f"→ `dev sync`")]
+    return [("handoff", f"{PUSH_FAILED} since {since}: {error[:120]} → `dev sync`")]
+
+
+def _handoff_issues() -> list:
+    """The handoff repository's issues: a commit or push that keeps failing (handoff_failure_issues), and the notes a
+    sync conflict set aside."""
+    return handoff_failure_issues() + handoff_conflict_issues()
 
 
 def project_issues(p: dict) -> list:
@@ -2020,21 +2038,32 @@ def _exclude_locally(root: Path) -> None:
 
 def write_outputs(reg: dict) -> list:
     """Write the notes, the initiatives' task blocks and the generated maps of the handoff repository. -> the files
-    that changed. Holds the notes lock (a caller may hold it already); [] while another process keeps it."""
+    that changed. Holds the notes lock (a caller may hold it already); [] while another process keeps it. A file that
+    cannot be written (a read-only folder, a full disk) is left as it is and named once on stderr; every other file
+    is still written, and the sync goes on to commit and push what this Mac has."""
     with notes_lock(_note_wait()) as got:
         return _write_outputs(reg) if got else []
 
 
 def _write_outputs(reg: dict) -> list:
-    changed = []
-    HANDOFF.mkdir(parents=True, exist_ok=True)
-    if (HANDOFF / ".git").exists() and ensure_handoff_ignore(HANDOFF):
-        changed.append(".gitignore")
+    changed, unwritten = [], []
+
+    def write(name: str, writer) -> None:  # one file: written, unchanged, or named in the warning
+        try:
+            if writer():
+                changed.append(name)
+        except OSError as e:
+            unwritten.append((name, e))
+    try:
+        HANDOFF.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        unwritten.append((tilde(HANDOFF), e))
+    if (HANDOFF / ".git").exists():
+        write(".gitignore", lambda: ensure_handoff_ignore(HANDOFF))
     for p in reg["projects"]:
-        if update_note(p):
-            changed.append(p["note"])
-    write_generated(HANDOFF / "TASKS.md", render_tasks(reg) + "\n") and changed.append("TASKS.md")
-    write_generated(HANDOFF / "ACTIVITY.md", render_activity(reg) + "\n") and changed.append("ACTIVITY.md")
+        write(p["note"], lambda p=p: update_note(p))
+    write("TASKS.md", lambda: write_generated(HANDOFF / "TASKS.md", render_tasks(reg) + "\n"))
+    write("ACTIVITY.md", lambda: write_generated(HANDOFF / "ACTIVITY.md", render_activity(reg) + "\n"))
     for i in reg.get("initiatives") or []:  # initiatives get the same generated task block as projects
         f = HANDOFF / i["note"]
         try:
@@ -2049,15 +2078,30 @@ def _write_outputs(reg: dict) -> list:
             new_txt = _with_tasks_block(txt, block)
             if new_txt is None:
                 continue
-        if write_generated(f, new_txt):
-            changed.append(i["note"])
+        write(i["note"], lambda f=f, new_txt=new_txt: write_generated(f, new_txt))
     cache = core.registry_cache()
     old = read_json(cache, {}) or {}  # this Mac's own map only: never the handoff copy an older devkit wrote
     strip = lambda r: {k: v for k, v in r.items() if k != "generated"}  # noqa: E731
     if strip(old) != strip(json.loads(json.dumps(reg))):
         # the cache, in devkit's state folder, keeps every change (its readers want this Mac's latest map); the shared
         # view only a real one
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        write_if_changed(cache, json.dumps(reg, indent=1, sort_keys=False) + "\n")
-        write_generated(HANDOFF / "PROJECTS.md", render_map(reg) + "\n") and changed.append("PROJECTS.md")
+
+        try:  # not a file of the handoff repository: never one of the files the sync reports as changed
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            write_if_changed(cache, json.dumps(reg, indent=1, sort_keys=False) + "\n")
+        except OSError as e:
+            unwritten.append((tilde(cache), e))
+        write("PROJECTS.md", lambda: write_generated(HANDOFF / "PROJECTS.md", render_map(reg) + "\n"))
+    if unwritten:
+        _say_unwritten(unwritten)
     return changed
+
+
+def _say_unwritten(unwritten: list) -> None:
+    """Name the files write_outputs could not write, once: how many, the first and its reason, and the repair."""
+    from . import ui
+    name, e = unwritten[0]
+    more = f" and {len(unwritten) - 1} more" if len(unwritten) > 1 else ""
+    ui.warn(f"handoff repository: {len(unwritten)} file(s) could not be written ({name}{more}: "
+            f"{getattr(e, 'strerror', None) or e}), so they keep their last version. Make {tilde(HANDOFF)} and "
+            f"{tilde(STATE)} writable and free space on their disk; the next dev sync writes them.")

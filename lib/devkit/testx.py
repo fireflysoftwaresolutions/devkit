@@ -1464,17 +1464,29 @@ def _named_in(repo, name, among) -> set:
 
 
 def _uncommented(text, lang) -> str:
-    """Source without its comments; Python that does not tokenize keeps them."""
+    """Source without its comments, and Python without its docstrings and any other string that stands alone as a
+    statement: both are prose for a reader, and no code reads what they name. Python that does not parse keeps them,
+    and so does Python with a carriage return that ends no line, where the parser and the tokenizer count other
+    lines."""
     if lang != "py":
         return _js_code(text)  # the comments of JavaScript, Java, Kotlin, Go and PHP read alike
+    if _UNSEEN_BREAK.search(text):
+        return text
     try:
         gone = [(t.start, t.end) for t in tokenize.generate_tokens(io.StringIO(text).readline)
                 if t.type == tokenize.COMMENT]
+        tree = ast.parse(text)
     except (tokenize.TokenError, SyntaxError, ValueError):
         return text
     lines = io.StringIO(text).readlines()  # the lines the tokenizer counted
-    for (row, a), (_, b) in gone:
-        lines[row - 1] = lines[row - 1][:a] + lines[row - 1][b:]
+
+    def column(row, offset):  # the parser counts a column in bytes of UTF-8, the tokenizer in characters
+        return len(lines[row - 1].encode("utf-8")[:offset].decode("utf-8", "ignore"))
+    gone += [((n.lineno, column(n.lineno, n.col_offset)), (n.end_lineno, column(n.end_lineno, n.end_col_offset)))
+             for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) and
+             isinstance(n.value.value, str)]
+    for (row, a), (end, b) in sorted(gone, reverse=True):  # from the end: a removal moves no span before it
+        lines[row - 1:end] = [lines[row - 1][:a] + "\n" * (end - row) + lines[end - 1][b:]]
     return "".join(lines)
 
 
@@ -2205,7 +2217,8 @@ def parse_junit(text, top, base, runner) -> list:
         line = None
         module = _pytest_file(name.split("."), base, top, home) if runner == "pytest" and not cls and bad is not None \
             and name else None
-        if module and module[1] == len(name.split(".")):
+        unloaded = bool(module and module[1] == len(name.split(".")))
+        if unloaded:
             # a module pytest could not collect: no class, named by its dotted module; the error is in the body
             file = _relto(top, os.path.join(base, module[0]))
             id_ = file
@@ -2242,6 +2255,8 @@ def parse_junit(text, top, base, runner) -> list:
         if bad is not None and not msg:
             msg = _first_line(body)
         out.append(_case(id_, file, line, status, msg, tc.get("time") or 0, name))
+        if unloaded:
+            out[-1]["unloaded"] = True  # the file did not load, so none of its tests ran (_load_failures)
         if bad is not None:
             out[-1]["failure"] = _failure_of(msg, error=bad.tag == "error")
             if runner in ("maven", "gradle") and re.search(r"(?:Assertion\w*Error|MultipleFailuresError|ComparisonFailure)$",
@@ -2416,9 +2431,13 @@ def parse_jest_json(text, top) -> list:
         file = _relto(top, fabs)
         ars = tr.get("assertionResults") or []
         if not ars and tr.get("status") == "failed":
-            out.append(_case(file, file, None, "failed", _first_line(tr.get("message") or tr.get("failureMessage")),
-                             0, file))
+            # the file failed before any of its tests ran (an import or a syntax error): Jest puts a heading of its
+            # own above the error, which says nothing about it
+            said = tr.get("message") or tr.get("failureMessage")
+            out.append(_case(file, file, None, "failed", _first_line(said, skip=("● Test suite failed to run",)), 0,
+                             file))
             out[-1]["failure"] = _failure_of(out[-1]["message"])
+            out[-1]["unloaded"] = True
         for ar in ars:
             full = ar.get("fullName") or " ".join((ar.get("ancestorTitles") or []) + [ar.get("title") or ""])
             msgs = "\n".join(ar.get("failureMessages") or [])
@@ -2443,6 +2462,7 @@ _UT_NEXT = re.compile(r"^([A-Za-z_]\w*) \(([\w.]+)\) \.\.\. (.*)$")
 _UT_STATUS = re.compile(r"(ok|FAIL|ERROR|expected failure|unexpected success|skipped(?: '.*'| \".*\")?)\s*$")
 _UT_STOP = re.compile(r"^(?:[=-]{20,}\s*$|Ran \d+ tests? in )")
 _UT_FRAME = re.compile(r'^\s*File "(.+?)", line (\d+), in ')
+_UT_AT = re.compile(r'^\s*File "(.+?)", line (\d+)\s*$')  # where a syntax error is, in its traceback
 _UT_AROUND = re.compile(r", in (?:async)?(?:setUp|SetUp|tearDown|TearDown)\s*$")
 _UT_LOADER = ("unittest.loader._FailedTest", "unittest.loader.ModuleImportFailure")
 
@@ -2579,6 +2599,9 @@ def parse_unittest(text, top, runner, names=()) -> list:
         cases[id_]["test_file"] = _ut_file(top, runner, id_)
         if m.group(3).startswith(_UT_LOADER):
             cases[id_]["load_failed"] = True  # the test never ran: its module could not be imported or found
+            at = [s for s in (_UT_AT.match(b) for b in body) if s and not _relto(top, s.group(1)).startswith(("/", ".."))]
+            if at and not mine:  # a syntax error in the module names its place, without a function
+                cases[id_]["file"], cases[id_]["line"] = _relto(top, at[-1].group(1)), int(at[-1].group(2))
             if _ut_not_found(id_, msg):
                 cases[id_]["not_found"] = True
         i = j
@@ -2663,7 +2686,20 @@ def _unattributed_unittest_skips(text, cases) -> int:
 
 _UNITTEST_OBSERVER = '''import json, os, sys, unittest
 
-def run_observed_unittest(completion):
+class EachNameLoader(unittest.TestLoader):
+    """unittest fails a name alone when its module raises an ImportError, but any other error while the module imports
+    (a syntax error, a NameError) ends the run before any test: this fails that name alone too, as discovery does."""
+    def loadTestsFromName(self, name, module=None):
+        try:
+            return super().loadTestsFromName(name, module)
+        except unittest.SkipTest as e:
+            return unittest.loader._make_skipped_test(name, e, self.suiteClass)
+        except Exception:
+            case, message = unittest.loader._make_failed_import_test(name, self.suiteClass)
+            self.errors.append(message)
+            return case
+
+def run_observed_unittest(completion, each_name=False):
     class ObservedProgram(unittest.TestProgram):
         def runTests(self):
             try:
@@ -2675,7 +2711,7 @@ def run_observed_unittest(completion):
                         json.dump({"version": 1, "token": completion["token"],
                                    "tests": result.testsRun, "skipped": len(result.skipped),
                                    "successful": result.wasSuccessful(), "stopped": result.shouldStop}, output)
-    ObservedProgram(module=None)
+    ObservedProgram(module=None, testLoader=EachNameLoader() if each_name else unittest.defaultTestLoader)
 '''
 
 
@@ -2684,16 +2720,17 @@ def unittest_completion(work):
     return {"path": str(Path(work) / "unittest-completion.json"), "token": os.urandom(16).hex()}
 
 
-def observe_unittest(argv, work, completion):
-    """Keep the interpreter, wrappers and unittest arguments; observe only this launcher's TestProgram."""
+def observe_unittest(argv, work, completion, each_name=False):
+    """Keep the interpreter, wrappers and unittest arguments; observe only this launcher's TestProgram. `each_name`:
+    a named module that raises while it imports fails its own names, and the others still run (EachNameLoader)."""
     argv = list(argv)
     module = next(i for i in range(len(argv) - 1) if argv[i:i + 2] == ["-m", "unittest"])
     script = Path(work) / "observed_unittest.py"
-    script.write_text(_UNITTEST_OBSERVER + '''
+    script.write_text(_UNITTEST_OBSERVER + f'''
 completion = json.loads(sys.argv.pop(1))
 sys.path[0] = os.getcwd()
 sys.argv[0] = "python -m unittest"
-run_observed_unittest(completion)
+run_observed_unittest(completion, {bool(each_name)!r})
 ''')
     return argv[:module] + [str(script), json.dumps(completion)] + argv[module + 2:]
 
@@ -2762,7 +2799,7 @@ sys.path[:] = roots + [p for p in startup if allowed(p)]
 sys.dont_write_bytecode = True
 sys.argv[:] = ["unittest"] + config["args"]
 try:
-    run_observed_unittest(config["completion"])
+    run_observed_unittest(config["completion"], True)
 finally:
     if len(sys.path) > 64 or not all(allowed(p) for p in sys.path):
         eligible[0] = False
@@ -2884,6 +2921,10 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
         log}"""
     top = str(top)
     files, ids, related = list(files), list(ids), list(related)
+    if runner["name"] == "pytest" and "--continue-on-collection-errors" not in (runner.get("exec") or ()):
+        # pytest stops the whole session at a test file it cannot collect (an import or a syntax error): with this
+        # it reports that file, and the other tests still run
+        runner = dict(runner, exec=list(runner["exec"]) + ["--continue-on-collection-errors"])
     if runner["name"] == "node" and not all_:
         # Node before 24 names no file in its JUnit cases, so a case of a run over several files belongs to none of
         # them: run node once per test file, each case then belongs to its run's file
@@ -2941,7 +2982,7 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
         import_receipt = _isolate_unittest(top, runner, cmd, work, completion)
         full_env = {k: v for k, v in full_env.items() if not k.startswith("PYTHON")}
     elif completion:
-        cmd["argv"] = observe_unittest(cmd["argv"], work, completion)
+        cmd["argv"] = observe_unittest(cmd["argv"], work, completion, each_name=True)
     log = Path(log) if log else work / "output.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     out, t0, late = [], time.time(), []  # late: the run was stopped at its limit
@@ -3039,18 +3080,66 @@ def run_tests(top, runner, files=(), ids=(), related=(), all_=False, env=None, s
                               f"{_tail_line(text)}"))
     count = len(cases) + unattributed
     complete = complete and not crash
-    return {**({"imports_attested": imports_attested} if isolated_imports else {}),
-            "runner": runner["name"], "root": runner["root"], "files": files, "ids": [_id(i) for i in ids],
-            "source": runner.get("source") or "inferred", "declared_by": runner.get("declared_by") or "",
-            "related": related, "all": bool(all_), "argv": [str(x) for x in cmd["argv"]], "cwd": cmd["cwd"],
-            "rc": rc, "secs": round(secs, 2), "cases": cases, "count": count,
-            "passed": sum(c["status"] == "passed" for c in cases), "failed": len(failures),
-            "skipped": sum(c["status"] == "skipped" for c in cases) + unattributed,
-            "unattributed_skips": unattributed, "failures": failures, "zero": zero,
-            "expected_failure": sum(c["status"] == "expected_failure" for c in cases),
-            "complete": complete, "crash": crash, "not_found": not_found,
-            "timed_out": bool(late), "hung": _hung(runner, text) if late else "",
-            "log": str(log) if log.parent != work else ""}
+    res = {**({"imports_attested": imports_attested} if isolated_imports else {}),
+           "runner": runner["name"], "root": runner["root"], "files": files, "ids": [_id(i) for i in ids],
+           "source": runner.get("source") or "inferred", "declared_by": runner.get("declared_by") or "",
+           "related": related, "all": bool(all_), "argv": [str(x) for x in cmd["argv"]], "cwd": cmd["cwd"],
+           "rc": rc, "secs": round(secs, 2), "cases": cases, "count": count,
+           "passed": sum(c["status"] == "passed" for c in cases), "failed": len(failures),
+           "skipped": sum(c["status"] == "skipped" for c in cases) + unattributed,
+           "unattributed_skips": unattributed, "failures": failures, "zero": zero,
+           "expected_failure": sum(c["status"] == "expected_failure" for c in cases),
+           "complete": complete, "crash": crash, "not_found": not_found,
+           "timed_out": bool(late), "hung": _hung(runner, text) if late else "",
+           "log": str(log) if log.parent != work else ""}
+    again = _pytest_resolvable(top, runner, cmd["cwd"], files, ids, text) \
+        if runner["name"] == "pytest" and rc == 4 and ids and not late else None
+    if again:
+        second = run_tests(top, runner, again[0], again[1], env=env, stream=stream,
+                           log=f"{res['log']}.1" if res["log"] else None, timeout=timeout, own_temp=own_temp)
+        return _after_refusal(res, second, files, ids, again[2])
+    return res
+
+
+# pytest's usage error for a node id it cannot resolve, which stops the whole session before any test runs (exit 4),
+# with or without --continue-on-collection-errors: "not found" when its module has no such test (renamed or
+# deleted), "found no collectors for" when its module did not load
+_PYTEST_REFUSED = re.compile(r"(?m)^ERROR: (not found|found no collectors for):? (\S.*?)\s*$")
+
+
+def _pytest_resolvable(top, runner, cwd, files, ids, output):
+    """After pytest refused a selection for node ids it could not resolve (`output`, run in `cwd`): the part of the
+    selection that runs -> (files, ids, gone), or None when pytest refused none of `ids` or nothing is left. A test that
+    is gone leaves the selection (`gone`); the ids of a module that did not load give way to its file, which then
+    reports why it did not load."""
+    said = {}
+    for m in _PYTEST_REFUSED.finditer(ui.ANSI_RE.sub("", output or "")):
+        path, _, name = m.group(2).partition("::")
+        said[(os.path.realpath(os.path.join(cwd, path)), name)] = m.group(1)
+    gone, keep, files = [], [], list(files)
+    for i in ids:
+        path, _, name = _pytest_arg(top, runner, i).partition("::")
+        how = said.get((os.path.realpath(os.path.join(cwd, path)), name)) if name else None
+        if how == "not found":
+            gone.append(i)
+        elif how:
+            files += [f for f in [_relto(top, os.path.join(cwd, path))] if f not in files]
+        else:
+            keep.append(i)
+    return (files, keep, gone) if len(keep) < len(ids) and (files or keep) else None
+
+
+def _after_refusal(first, second, files, ids, gone) -> dict:
+    """The run pytest refused (`first`) and the run of what resolves of its selection (`second`), as one run of the
+    selection (run_tests' result): the second's results, both runs' time, commands and output."""
+    if first["log"] and second["log"]:
+        with contextlib.suppress(OSError):
+            with open(first["log"], "a") as fh:
+                fh.write(Path(second["log"]).read_text(errors="replace"))
+            os.remove(second["log"])
+    return {**second, "files": list(files), "ids": [_id(i) for i in ids], "argv": first["argv"] + [";"] + second["argv"],
+            "secs": round(first["secs"] + second["secs"], 2), "not_found": [_id(i) for i in gone] + second["not_found"],
+            "log": first["log"] or second["log"]}
 
 
 def _hung(runner, text) -> str:
@@ -3307,6 +3396,25 @@ def _show(res, top):
         print(f"      … {len(res['failures']) - 10} more")
     if (res["failures"] or res["zero"]) and res["log"]:
         print(ui.dim(f"      full log: {core.tilde(res['log'])}"))
+
+
+def _load_failures(results) -> list:
+    """The failures of runs that are a test file that did not load, so none of its tests ran: a module pytest could
+    not collect, a Jest or Vitest file that failed before its tests (both `unloaded`), a name unittest could not load
+    from a module that exists (`load_failed`)."""
+    return [c for r in results for c in r["failures"] if (c.get("unloaded") or c.get("load_failed")) and c["file"]]
+
+
+def _say_unloaded(failures) -> str:
+    """Print the files of `failures` (_load_failures) with the error each stopped at, on one line -> what to do next:
+    "fix it" or "fix them"."""
+    files = {}
+    for c in failures:
+        files.setdefault(c["file"], (f"{c['file']}:{c['line']}" if c["line"] else c["file"], c["message"]))
+    n, said = len(files), [f"{where} {msg[:160]}".rstrip() for where, msg in files.values()]
+    print(f"{ui.FAIL} {n} test file{' did' if n == 1 else 's did'} not load, so {'its' if n == 1 else 'their'} tests "
+          f"did not run: " + "; ".join(said[:3]) + (f"; and {n - 3} more" if n > 3 else ""))
+    return "fix it" if n == 1 else "fix them"
 
 
 def _summary(res) -> dict:
@@ -3655,8 +3763,11 @@ def _flow(a, top, runners):
                 record(top, live, "failed")
             if any(r["failures"] for r in live):
                 if not json_out:
-                    n = sum(r["failed"] for r in live)
-                    print(f"{ui.FAIL} {n} test(s) still fail: fix them, then `dev test` again (failures run first)")
+                    unloaded = _load_failures(live)
+                    n = sum(r["failed"] for r in live) - len(unloaded)
+                    fix = _say_unloaded(unloaded) if unloaded else ""
+                    print(f"{ui.FAIL} {n} test(s) still fail: fix them, then `dev test` again (failures run first)"
+                          if n else f"  {ui.ARROW} {fix}, then `dev test` again (failures run first)")
                 return finish(1)
             if only_failed:
                 return finish(_verdict(live, json_out, "failed"))
@@ -3724,7 +3835,11 @@ def _verdict(results, json_out, kind, advised=False) -> int:
     count = sum(r["count"] for r in results)
     if failed:
         if not json_out:
-            print(f"{ui.FAIL} {failed} of {count} test(s) failed · fix, then `dev test` (it runs these first)")
+            unloaded = _load_failures(results)
+            fix = _say_unloaded(unloaded) if unloaded else ""
+            failed, count = failed - len(unloaded), count - len(unloaded)
+            print(f"{ui.FAIL} {failed} of {count} test(s) failed · fix, then `dev test` (it runs these first)"
+                  if failed else f"  {ui.ARROW} {fix}, then `dev test` (it runs these first)")
         return 1
     if not json_out:
         tail = "" if advised or kind == "all" else " · the full suite runs once before the push: dev ci --run"
@@ -4781,6 +4896,51 @@ def _py_support(text, functions=True) -> list:
     return out
 
 
+def _py_classes(text) -> dict:
+    """The classes of a Python test module: {name: (the names of its bases in the module, {member: (first line, last
+    line)})}, for its methods and class attributes."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return {}
+    out = {}
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        own = {}
+        for i in node.body:
+            if isinstance(i, (ast.Assign, ast.AnnAssign)):
+                names = [t.id for t in (i.targets if isinstance(i, ast.Assign) else [i.target])
+                         if isinstance(t, ast.Name)]
+            else:
+                names = [i.name] if isinstance(i, (ast.FunctionDef, ast.AsyncFunctionDef)) else []
+            first = min([i.lineno] + [d.lineno for d in getattr(i, "decorator_list", [])])
+            own.update({x: (first, getattr(i, "end_lineno", i.lineno)) for x in names})
+        out[node.name] = ([b.id for b in node.bases if isinstance(b, ast.Name)], own)
+    return out
+
+
+def _heirs(classes, src, cls, name) -> set:
+    """The classes of a Python test module that run member `name` of class `cls`: `cls` and its subclasses there, at
+    any depth, that inherit it; one that defines its own runs the base's only when its own calls it (super(), or
+    Base.name). `classes`: _py_classes; `src`: the module's lines."""
+    out, todo = {cls}, [cls]
+    while todo:
+        base = todo.pop()
+        for sub, (bases, own) in classes.items():
+            if sub in out or base not in bases:
+                continue
+            if name in own:
+                body = "\n".join(src[own[name][0] - 1:own[name][1]])
+                if "super(" not in body and not re.search(rf"\b{re.escape(base)}\.{re.escape(name)}\b", body):
+                    continue
+            out.add(sub)
+            todo.append(sub)
+    return out
+
+
 def _body(lines, s, e) -> tuple:
     """Lines s..e of a file as they read: trailing spaces, blank lines and comment-only lines left out."""
     return tuple(x.rstrip() for x in lines[s - 1:e] if x.strip() and not x.strip().startswith(("#", "//")))
@@ -4801,7 +4961,9 @@ def _changed_units(top, base, f, functions=True):
     A test is changed when its own text differs from the same-named test's at `base` (so a test moved or with new
     tests inserted around it stays unchanged, whatever lines git's diff puts it next to), or when it reaches a test
     helper of the file that changed: a helper it calls, directly or through other helpers; a helper the test framework
-    calls (_framework_reach: setUp, run, a beforeEach, a module setup, a fixture) reaches every test it runs for. Only
+    calls (_framework_reach: setUp, run, a beforeEach, a module setup, a fixture), or one such a helper calls, reaches
+    every test it runs for. A member of a test class reaches only the tests of its class and of the subclasses that
+    inherit it (_heirs), never those of another class with a member of the same name. Only
     a helper the change adds that no test reaches changes no test ([]): one that was there may be reached in ways no
     name shows, so a change to it that no test names counts the whole file, as a change elsewhere (an import) does.
     `functions`: see _units."""
@@ -4831,12 +4993,14 @@ def _changed_units(top, base, f, functions=True):
 
 def _helper_callers(f, text, old_text, units, tests, lines, functions=True) -> tuple:
     """The tests of `f` a change to its support reaches (see _changed_units); `lines`: the changed lines outside
-    every test. -> (the tests, whether every line of `lines` is inside a helper the change adds)."""
-    src, lang = text.splitlines(), _lang(f)
+    every test. A member of a test class reaches the tests of the classes that run it (_heirs), a module-level helper
+    those of every class. -> (the tests, whether every line of `lines` is inside a helper the change adds)."""
+    src, lang, classes = text.splitlines(), _lang(f), {}
     if lang == "py":
         support = _py_support(text, functions)
         old = {(c, n): _body(old_text.splitlines(), s, e) for n, s, e, c in _py_support(old_text, functions)}
         members, had = _py_members(text), set(_py_members(old_text))
+        classes = _py_classes(text)
     elif lang == "js":
         support = [(n, s, e, "") for n, s, e in _js_support(text)]
         old = {(c, n): _body(old_text.splitlines(), s, e) for n, s, e, c in
@@ -4845,34 +5009,53 @@ def _helper_callers(f, text, old_text, units, tests, lines, functions=True) -> t
     else:
         return {n for n, _, _ in tests}, False  # no helpers read here: every test, as a change outside the tests was
     every, picked, changed = {n for n, _, _ in tests}, set(), set()
+    scopes = {}  # test class ('' for the module's own test functions) -> its tests
+    for n in every:
+        scopes.setdefault(n.rsplit(".", 1)[0] if lang == "py" and "." in n else "", set()).add(n)
+    families = {}
+
+    def family(cls, name) -> set:
+        """The test classes that run member `name` of class `cls`."""
+        if (cls, name) not in families:
+            families[cls, name] = _heirs(classes, src, cls, name)
+        return families[cls, name]
+
+    def named(names):
+        return re.compile(r"(?<![\w$])(?:" + "|".join(map(re.escape, sorted(names))) + r")(?![\w$])")
+
     covered = set()
     for name, s, e, cls in support:
         mine = {ln for ln in lines if s <= ln <= e}
         if not mine:
             continue
         covered |= mine
-        reach = _framework_reach(lang, src, name, s, e, cls)
-        if reach == "every":
-            picked |= every
-        elif reach == "class":
-            picked |= {n for n in every if n.startswith(cls + ".")}
+        if _framework_reach(lang, src, name, s, e, cls):  # a module-level one reaches every test, a member its class's
+            picked |= {n for c in family(cls, name) for n in scopes.get(c, ())} if cls else every
         elif name and old.get((cls, name)) != _body(src, s, e):
             # a helper the change adds is changed too: a test that calls it and did not change called another of
             # that name before (one a base class gives, or one imported)
-            changed.add(name)
+            changed.add((cls, name))
     for n, s, e in units:  # a change inside a test class outside its tests and named members: all its tests
         if n.endswith(".*") and {ln for ln in lines - covered if s <= ln <= e}:
             picked |= {t for t in every if t.startswith(n[:-1])}
-    reach, todo = set(changed), list(changed)
-    while todo:  # helpers that call a changed helper are changed too
-        rx = re.compile(r"(?<![\w$])" + re.escape(todo.pop()) + r"(?![\w$])")
-        for name, s, e, _ in support:
-            if name and name not in reach and rx.search("\n".join(src[s - 1:e])):
-                reach.add(name)
-                todo.append(name)
-    if reach:
-        rx = re.compile(r"(?<![\w$])(?:" + "|".join(map(re.escape, sorted(reach))) + r")(?![\w$])")
-        picked |= {n for n, s, e in tests if rx.search("\n".join(src[s - 1:e]))}
+    bodies = ["\n".join(src[s - 1:e]) for _, s, e, _ in support]
+    for scope, mine in scopes.items():  # by test class: the changed helpers its tests run, by name
+        reach = {name for cls, name in changed if not cls or scope in family(cls, name)}
+        if not reach:
+            continue
+        seen = [i for i, (name, _, _, cls) in enumerate(support) if name and (not cls or scope in family(cls, name))]
+        new = set(reach)
+        while new:  # helpers that call a changed helper are changed too; setUp and its kind run for every test here
+            rx, new = named(new), set()
+            for i in seen:
+                name, s, e, cls = support[i]
+                if name not in reach and rx.search(bodies[i]):
+                    new.add(name)
+                    if cls and _framework_reach(lang, src, name, s, e, cls):
+                        picked |= mine
+            reach |= new
+        rx = named(reach)
+        picked |= {n for n, s, e in tests if n in mine and rx.search("\n".join(src[s - 1:e]))}
     # the helpers the change adds, members of a class without tests too
     added = [(s, e) for name, s, e, cls in support if name and (cls, name) not in old] + \
         [span for k, span in members.items() if k not in had]
@@ -5269,6 +5452,10 @@ _HELPERS_KEPT = "cannot be proven: its module keeps a change outside its helpers
 # a test of a JavaScript or TypeScript module that changed outside its tests, which devkit does not rebuild
 # (_rebuild_helpers), that passes without the change
 _JS_KEPT = "cannot be proven: its module keeps its change: " + _JS_NOT_REBUILT
+# a test named for a test helper the change adds that it imports (test_hosts.py for hosts.py), which passes without
+# the change: the helper stays in the copy for the tests that use it (_prove), so the test ran it as it is now: + the
+# helpers
+_ADDED_HELPER_KEPT = "cannot be proven: it tests a test helper the change adds, which the run without the change keeps: "
 # a test whose run without the change undid test support it reaches (its module rebuilt, a rebuilt module or a test
 # helper file it imports) that fails there on anything but an assertion, and passes once more with that support as it
 # is now (_prove): + what it raised
@@ -5280,7 +5467,8 @@ _NOT_PROVEN = ("skipped", "expected failure", _IMPORTS_ADDED, _IMPORT_STOPPED, _
 
 
 def _not_proven(verdict: str) -> bool:
-    return verdict in _NOT_PROVEN or verdict.startswith((_CHECKOUT_IMPORT, _HELPERS_KEPT, _NOT_ASSERTION))
+    return verdict in _NOT_PROVEN or verdict.startswith((_CHECKOUT_IMPORT, _HELPERS_KEPT, _NOT_ASSERTION,
+                                                         _ADDED_HELPER_KEPT))
 
 
 # The run without the change records which files each Python process ran: this sitecustomize, first on the copy's
@@ -6118,6 +6306,9 @@ def _proof_rows(found, ran, change, runs, dest, isolated) -> list:
                    # production change was undone
                    (_JS_KEPT if lang == "js" else _HELPERS_KEPT + change.kept[rec["file"]])
                    if rec["file"] in change.kept and st == "passed" else
+                   # its subject, a test helper the change adds, stayed: it ran as it is now
+                   _ADDED_HELPER_KEPT + ", ".join(change.own_kept[rec["file"]])
+                   if rec["file"] in change.own_kept and st == "passed" else
                    # the run without the change ran the checkout's changed code: its result says nothing
                    _CHECKOUT_IMPORT + ", ".join(stayed) if stayed else
                    _NO_IMPORT_RECORD if py and py_undo and (not mine["recorded"] or mine["unrecorded"]) else
@@ -6211,6 +6402,12 @@ def _prove(a, top, runners) -> int:
     # the tests that import a file the change adds cannot reach an assertion without it
     added = [f for f in undo if not at_base[f]]
     needs_added = _dependents(repo, added) if added else set()
+    # an added helper that stays is the code its own tests check (test_hosts.py, which imports hosts.py): without the
+    # change they run it as it is now, so a pass there says nothing about the change. Test file -> those helpers.
+    own_kept = {}
+    for h in (h for h in helpers if h not in undo):
+        for t in sorted(_convention(repo, h) & _dependents(repo, [h]) & set(tests)):
+            own_kept.setdefault(t, []).append(h)
     # the test support the run without the change undoes: the rebuilt modules and the helper files restored. A test
     # that reaches it (its own module, or one it imports, as the import graph or the run's record shows) proves the
     # change by an assertion failure; any other failure there runs once more with the support as it is now, where only
@@ -6246,10 +6443,10 @@ def _prove(a, top, runners) -> int:
                        "ordinary dev test prove still reports causal outcomes for other runners")
     groups = {}
     for r, f, units, ids in plan:
-        # pytest stops the whole session at a module it cannot import (one that imports a file the change adds): the
-        # other tests of the run still run
-        g = groups.setdefault(id(r), (dict(r, exec=list(r["exec"]) + ["--continue-on-collection-errors", "-vvv"])
-                                      if r["name"] == "pytest" else r, {"files": [], "ids": []}, []))
+        # a module pytest cannot import (one that imports a file the change adds) stops no other test of the run:
+        # run_tests runs every pytest selection on past it
+        g = groups.setdefault(id(r), (dict(r, exec=list(r["exec"]) + ["-vvv"]) if r["name"] == "pytest" else r,
+                                      {"files": [], "ids": []}, []))
         (g[1]["ids"].extend(ids) if ids else g[1]["files"].append(f))
         g[2].append((f, units, ids))
     runs = max(1, int(a.runs))
@@ -6264,7 +6461,7 @@ def _prove(a, top, runners) -> int:
     env = {"PYTHONDONTWRITEBYTECODE": "1"}
     found, problem, gitless, built_stuck, ran = {}, None, "", [], None  # ran: _run_without
     change = SimpleNamespace(undo=undo, added=added, needs_added=needs_added, support=support, reaches=reaches,
-                             inner=inner, kept=kept)
+                             inner=inner, kept=kept, own_kept=own_kept)
     # Ordinary proof execution is unchanged, but its import environment is not attested for lesson suppression.
     listed = _copy_files(top)  # one list: what the copy holds is what the evidence names, on both sides
     proof_hashes = _proof_snapshot(top, listed) if isolated else {}
@@ -6417,6 +6614,9 @@ def _print_proof(rows, rc, label, since, *, prod, helpers, inner, only, gitless,
                 (_JS_KEPT, ui.WARN, "cannot be proven: their JavaScript or TypeScript module changed outside its "
                                     "tests, and devkit rebuilds only Python test modules, so the run without the "
                                     "change ran it as it is now, and they pass:"),
+                (_ADDED_HELPER_KEPT, ui.WARN, "cannot be proven: they test a test helper the change adds (named "
+                                              "below), which stays for the tests that use it, so the run without the "
+                                              "change ran it as it is now, and they pass:"),
                 (_NOT_ASSERTION, ui.WARN, "cannot be proven: without the change their test support (their module "
                                           "rebuilt, a rebuilt module or a test helper file they import) came back as "
                                           "at the base, and they fail on an error, not on an assertion, and pass "
@@ -6435,19 +6635,20 @@ def _print_proof(rows, rc, label, since, *, prod, helpers, inner, only, gitless,
                          f"where the change stays ({how}):"),) + sections
     for verdict, mark, title in sections:
         mine = [x for x in rows if x["verdict"] == verdict or
-                verdict in (_HELPERS_KEPT, _NOT_ASSERTION) and x["verdict"].startswith(verdict)]
+                verdict in (_HELPERS_KEPT, _NOT_ASSERTION, _ADDED_HELPER_KEPT) and x["verdict"].startswith(verdict)]
         if not mine:
             continue
         print(f"{mark} {title}")
         for x in mine:
             extra = f"  passed {x['with_change'].replace('/', ' of ')} runs" if verdict == "flaky" else \
-                f"  · {x['verdict'][len(verdict):]}" if verdict == _HELPERS_KEPT else \
+                f"  · {x['verdict'][len(verdict):]}" if verdict in (_HELPERS_KEPT, _ADDED_HELPER_KEPT) else \
                 f"  · {x['message'][:120]}" if x["message"] and verdict != "does not test the change" else ""
             print(f"    {x['file']}{'' if x['id'] == x['file'] else '  ' + x['id']}{extra}")
         if verdict == "proves the change" and any(x.get("imports_checked") for x in mine):
             print(ui.dim("    for JavaScript, prove checks only that no node_modules link resolves a workspace package "
                          "into the checkout: nothing records which files the run without the change imported"))
-    if not since and any(x["verdict"] in (_IMPORTS_ADDED, _IMPORT_STOPPED) for x in rows):
+    if not since and any(x["verdict"] in (_IMPORTS_ADDED, _IMPORT_STOPPED) or
+                         x["verdict"].startswith(_ADDED_HELPER_KEPT) for x in rows):
         print(f"  {ui.ARROW} the run without the change is {label}, which lacks everything this branch added. For a later "
               f"change on the branch, name the commit before it: dev test prove --since <ref> (HEAD: the uncommitted "
               f"changes), and with --only <file>… undo only the files you name")

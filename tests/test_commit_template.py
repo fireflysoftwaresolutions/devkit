@@ -353,7 +353,7 @@ class SetupOfferTests(Case):
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(a.fn(a), 0)
         self.assertEqual(self.local_template(bare), "")
-        self.assertIn("taken out of 1 repositories", out.getvalue())
+        self.assertIn("taken out of 1 repository", out.getvalue())
 
     def test_git_uses_the_template_it_set(self):
         bare = self.repository("bare")

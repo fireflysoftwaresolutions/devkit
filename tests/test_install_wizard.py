@@ -61,7 +61,8 @@ class FirstRunTests(unittest.TestCase):
     def test_line_prompts_say_they_take_the_defaults_when_no_terminal_can_answer(self):
         rc, text = line_prompts()
         self.assertEqual(rc, 0)
-        self.assertIn("No terminal to answer from, so every question takes its default (as with --yes)", text)
+        self.assertIn("! No questions: there is no terminal to answer from, so devkit takes the recommended answer "
+                      "to each.", " ".join(text.split()))
 
     def test_without_github_sign_in_it_names_the_exact_command(self):
         rc, text = line_prompts(assume_yes=True, login="")
@@ -73,7 +74,7 @@ class FirstRunTests(unittest.TestCase):
         w = wizard._Wizard(FakeTerm())
         w.d = fake_survey()
         text = " ".join(tui.strip(ln).strip() for ln in w.welcome())
-        self.assertIn("devkit sets up Claude Code and Codex with shared rules and hooks", text)
+        self.assertIn("devkit gives Claude Code and Codex the same rules, hooks and skills", text)
         self.assertIn("keeps your project notes, tasks and plans in a private GitHub repository.", text)
         self.assertIn("Nothing changes until you choose Apply.", text)
         w.d = dict(fake_survey(saved={"dev_root": "~/Development"}), installed=True)  # a rerun: dev install finished

@@ -92,7 +92,8 @@ while none is free it may read but not write.
 ## After a merge
 
 - `dev pr merge` marks the open items of the merged branch done, with the PR and the merge commit in their changelog,
-  and deletes the merged branch with its clean worktree (`--keep-branch` keeps it). Arm a watch on the merge commit:
+  and deletes the merged branch with its clean worktree (`--keep-branch` keeps both here, but a repository that
+  deletes merged branches still deletes the remote one). Arm a watch on the merge commit:
   `dev ci watch --wait --pr <n>`.
 - Merged somewhere else (GitHub's web page, another Mac)? Run `dev task reconcile` and `dev branch prune`, and apply
   what they report.
@@ -136,6 +137,10 @@ while none is free it may read but not write.
 | A wait expired while members still work | `dev watches` | run the arm-again command it prints |
 | Merged branches and their worktrees | `dev branch prune` | `dev branch prune --apply`, after the developer agrees |
 | A session older than the pinned install | the one-time notice, `dev doctor` | the developer restarts the session |
+| A launch, start, stop, or read-only member's write that met a busy hook | `dev audit --action crew` (`crew.launch-deferred`, `crew.bind-dropped`, `crew.stop-deferred`, `crew.scope-write-deferred`) | nothing: the session's next hook applies it; never relaunch the member for it |
+| The handoff repository commits nothing: `the handoff repository's changes could not be committed` under Needs attention | `dev audit --action handoff.commit` | free space on the disk; devkit removes a stopped git's `.git/index.lock` itself (`handoff.index-lock`); then `dev sync` |
+| `dev sync` says files `could not be written` | the warning names the files | make `~/Development/.handoff` and `~/.local/state/devkit` writable (after a `sudo dev` run: `sudo chown -R "$USER" ~/.local/state/devkit`); the next `dev sync` writes them |
+| A `dev sync` you ran exits `1`: `… not all handoff changes reached the remote (the warning above says why)` | the warning line before it, `dev audit --action handoff` | do what the warning says (free the disk, wait for the network); the last good sync time stays, and the next `dev sync` tries again. The hourly sync warns the same way and exits `0` |
 
 `/devkit:reconcile` runs these checks in one pass and applies the safe fixes once the developer agrees.
 

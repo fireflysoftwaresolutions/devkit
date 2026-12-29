@@ -127,11 +127,7 @@ def _open_base(path, pins, create):
         raise StateBusy("unsafe state directory: owner mismatch", code=2)
     return root, fd
 '''
-REVIEWED_STATE_WRITE = '''def _write(path: Path, doc: dict, indent, durable=False, max_bytes=None):
-    text = json.dumps(doc, indent=indent, ensure_ascii=not durable,
-                      separators=(",", ":") if durable and indent is None else None)
-    if max_bytes is not None and len(text.encode("utf-8")) > max_bytes:
-        raise StateBusy("capacity: record exceeds the storage limit", code=2)
+REVIEWED_STATE_WRITE = '''def _write_text(path: Path, text: str, durable: bool):
     if durable or "messaging-v2" in path.parts:
         with _directory(path.parent, create=True) as directory:
             _record_info(directory, path.name)

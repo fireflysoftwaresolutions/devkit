@@ -311,10 +311,10 @@ class ReplyLanguageTests(unittest.TestCase):
                               call="call_7500eabeb8e84a0daff1d6bc6ee9e8d1")
         self.assertEqual(language.wanted(prompt, str(self.transcript), AUTO), ("es", "earlier"))
 
-    def test_a_short_message_never_asks_for_a_language_it_has_no_words_of(self):
+    # a short continuation ("continúa") follows the earlier messages instead (tests/test_language_continuations.py)
+    def test_a_short_question_never_asks_for_a_language_it_has_no_words_of(self):
         claude_transcript(self.transcript, [PROMPTS["en"][0], PROMPTS["en"][1]])
         self.assertEqual(language.wanted("como vamos?", str(self.transcript), AUTO), (None, ""))
-        self.assertEqual(language.wanted("continúa", str(self.transcript), AUTO), (None, ""))
 
     def test_nothing_clear_gives_no_language(self):
         claude_transcript(self.transcript, ["ok", "sí"])
@@ -363,6 +363,115 @@ class PromptLineTests(unittest.TestCase):
         line = language.prompt_line(attack, cfg={"language": "auto"})
         self.assertEqual(line, "devkit · the developer wrote in Spanish: reply in Spanish (records, commits and docs "
                                "stay in American English)")
+
+
+# The reported message (2026-12-28), after a session of Spanish ones, got a line asking for a reply in Portuguese:
+# Spanish "dos" (two) counted for Portuguese alone, and "que", "de", "por" and "no" for both, so a Spanish sentence
+# rich in the words the two languages share read as Portuguese.
+REPORTED = ("Que por defecto tengamos dos backends elegidos de bases de datos, no significa que no debamos soportar "
+            "cualquiera...")
+# Spanish and Portuguese saying the same thing, rich in the words both languages use
+SHARED_WORDS = (
+    (REPORTED, "Que por padrão tenhamos dois backends de bancos de dados não significa que não devamos suportar "
+               "qualquer um"),
+    ("No significa que no debamos soportar las dos bases de datos que tenemos por defecto",
+     "Não significa que não devamos suportar qualquer banco de dados"),
+    ("Que tengamos dos opciones por defecto no quiere decir que no podamos soportar otras",
+     "Isso não quer dizer que a gente não possa suportar outros bancos de dados"),
+    ("Que no se nos olvide que tenemos dos entornos de pruebas por defecto",
+     "Que não se perca nenhum dado dos dois ambientes por padrão"),
+    ("Que no se pierda ningún dato de los dos entornos por defecto",
+     "Você pode ver isso depois? Não precisa ser agora"),
+    ("Tenemos dos servidores de pruebas, no tres, y por eso que no falle ninguno",
+     "Precisamos de dois servidores de testes, e a configuração dos dois está errada"),
+)
+
+
+class SharedWordsTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.transcript = Path(tmp.name) / "s.jsonl"
+
+    def test_spanish_and_portuguese_rich_in_the_words_they_share_are_told_apart(self):
+        for spanish, portuguese in SHARED_WORDS:
+            for text, lang in ((spanish, "es"), (portuguese, "pt")):
+                with self.subTest(text=text):
+                    self.assertEqual(language.detect(text), lang)
+
+    def test_the_reported_message_after_spanish_ones_gets_a_spanish_line(self):
+        claude_transcript(self.transcript, [PROMPTS["es"][0], PROMPTS["es"][1], PROMPTS["es"][3]])
+        line = language.prompt_line(REPORTED, str(self.transcript), AUTO)
+        self.assertTrue(line.startswith("devkit · the developer wrote in Spanish: reply in Spanish"), line)
+
+    # A message that only leans to one of two close languages, by the few words that tell them apart, keeps the
+    # language of the conversation when that is the other one: in this Portuguese question typed without accents
+    # only "ontem" is Portuguese alone, and every other word Spanish has too, so it only leans to Portuguese
+    def test_a_message_that_leans_between_two_close_languages_keeps_the_conversations_one(self):
+        leaning = "que falta para o release, como esta o deploy desde ontem?"
+        for earlier, want in (([PROMPTS["es"][0], PROMPTS["es"][1]], ("es", "earlier")),
+                              ([PROMPTS["pt"][0], PROMPTS["pt"][1]], ("pt", "latest")),
+                              ([PROMPTS["en"][0], PROMPTS["en"][1]], ("pt", "latest"))):
+            with self.subTest(earlier=earlier[0][:30]):
+                claude_transcript(self.transcript, earlier)
+                self.assertEqual(language.wanted(leaning, str(self.transcript), AUTO), want)
+        # with English output to work on, the two close languages are those of the developer's own words, never
+        # English: the English conversation does not take the reply
+        brought = (leaning[:-1] + ", por isso:\n\nThe build fails on main because the lockfile is out of date "
+                                  "and npm ci rejects it, so the release waits.")
+        claude_transcript(self.transcript, [PROMPTS["en"][0], PROMPTS["en"][1]])
+        self.assertEqual(language.wanted(brought, str(self.transcript), AUTO), ("pt", "latest"))
+
+
+# The reverse case (2026-12-28): Portuguese uses porque, desde, sobre, entre, todo, todos, vez and tu too, but they
+# were listed under Spanish alone and each counted a whole word for Spanish, so a Portuguese first message built on
+# them, with no earlier message to decide, read as Spanish; and it was no close call, so it did after Portuguese
+# messages as well.
+REPORTED_PT = "Por que o deploy falha desde ontem?"
+# Spanish and Portuguese first messages built on the words the two share
+SHARED_FIRST = (
+    ("¿Por qué falla el deploy desde ayer?", REPORTED_PT),
+    ("Por que falla el deploy desde ayer?", "Desde quando todos os jobs falham?"),
+    ("Todos los tests fallan desde ayer, ¿sabes por qué?", "Todos os testes falham desde ontem, sabe porque?"),
+    ("Tu sabes porque falla el pipeline sobre la rama main desde ayer?",
+     "Tu sabes porque o pipeline falha sobre a branch main desde ontem?"),
+    ("Porque el login falla entre las dos versiones?", "Porque o login falha entre as duas versões?"),
+    ("Esta vez todo el deploy falló porque faltó la variable", "Mais uma vez o build falhou, por que será?"),
+    ("Sobre lo de ayer, todo sigue igual", "Sobre o que falamos ontem, tudo continua igual"),
+)
+# Catalan uses tu, entre and sobre too, and Italian tu; "ci" (CI in lowercase) is an Italian word
+SHARED_WITH_OTHERS = (
+    ("Tu pots mirar per què falla la ci entre les dues versions?", "ca"),
+    ("Pots escriure sobre la diferència entre les dues branques al PR?", "ca"),
+    ("Tu puoi vedere perché la ci fallisce tra le due versioni?", "it"),
+)
+
+
+class PortugueseSharedWordsTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.transcript = Path(tmp.name) / "s.jsonl"
+
+    def test_spanish_and_portuguese_first_messages_built_on_the_words_they_share_are_told_apart(self):
+        for spanish, portuguese in SHARED_FIRST:
+            for text, lang in ((spanish, "es"), (portuguese, "pt")):
+                with self.subTest(text=text):
+                    self.assertEqual(language.detect(text), lang)
+
+    def test_a_shared_word_counts_for_catalan_and_italian_too(self):
+        for text, lang in SHARED_WITH_OTHERS:
+            with self.subTest(text=text):
+                self.assertEqual(language.detect(text), lang)
+
+    def test_the_reported_portuguese_first_message_gets_a_portuguese_line(self):
+        self.assertEqual(language.prompt_line(REPORTED_PT, None, AUTO),
+                         "devkit · the developer wrote in Portuguese: reply in Portuguese (records, commits and docs "
+                         "stay in American English)")
+
+    def test_the_reported_portuguese_message_after_portuguese_ones_stays_portuguese(self):
+        claude_transcript(self.transcript, [PROMPTS["pt"][0], PROMPTS["pt"][1]])
+        self.assertEqual(language.wanted(REPORTED_PT, str(self.transcript), AUTO), ("pt", "latest"))
 
 
 class SessionLineTests(unittest.TestCase):

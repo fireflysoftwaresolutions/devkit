@@ -89,6 +89,9 @@ def note(**rec):
         f.write(json.dumps(rec) + "\n")
 
 
+if args[:2] == ["install", "--check-pin"]:  # install.sh's check before the sign-in: it passes, the pin is refused later
+    note(cmd="check-pin")
+    sys.exit(0)
 if args[:1] == ["install"]:
     cfg = os.path.join(os.environ["HOME"], ".config", "devkit", "config.json")
     note(cmd="install", args=args, agents=json.load(open(cfg)).get("agents"))
@@ -387,7 +390,8 @@ class UnattendedInstallTests(unittest.TestCase):
             out += "".join(p.read_text() for p in sorted(m.state_file("crashes").glob("*")))  # a crash says where
         self.assertNotIn("Setup unchanged", out, out[-3000:])
         self.assertNotIn("devkit bug", out, out[-6000:])
-        self.assertIn("no terminal for questions: the wizard takes every default (--yes)", out)
+        self.assertIn("No questions: there is no terminal to answer from, so devkit takes the recommended answer",
+                      " ".join(out.split()))  # the wizard's own notice, under the installer's step 5
         self.assertEqual(len(installs), 1, out[-3000:])
         self.assertIn("--yes", installs[0]["args"])
         self.assertIn("devkit is", out.split("Apply this plan?")[-1])  # its own summary: ready, or what is left

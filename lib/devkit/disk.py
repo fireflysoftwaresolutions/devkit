@@ -137,9 +137,11 @@ def _merged(kind: str, info: dict, has_remote: bool) -> bool:
                                               or info.get("merged") in ("ancestor", "pr", "content"))
 
 
-def _checkout(kind: str, info: dict, kb, folders: list, has_remote: bool, held: str = "") -> dict:
+def _checkout(kind: str, info: dict, kb, folders: list, has_remote: bool, held: str = "",
+              on_remote: bool = False) -> dict:
     # unpushed: only the commits with no equivalent in origin/<default> (registry.unpushed_work); held: why
-    # gc.remove_worktree keeps a merged checkout for its ignored files (gc.ignored_hold), or ""
+    # gc.remove_worktree keeps a merged checkout for its ignored files (gc.ignored_hold), or ""; on_remote: its
+    # branch is on origin, so it stays there when the worktree goes
     pr = info.get("pr") or None
     how = info.get("merged")
     merged = _merged(kind, info, has_remote)
@@ -150,7 +152,8 @@ def _checkout(kind: str, info: dict, kb, folders: list, has_remote: bool, held: 
             "unpushed": registry.unpushed_work(info),
             "modified": info.get("modified") or 0, "untracked": info.get("untracked") or 0,
             "active": bool(info.get("active")), "locked": bool(info.get("locked")),
-            "last_activity": info.get("last_activity") or 0, "folders": folders, "held": held if merged else ""}
+            "last_activity": info.get("last_activity") or 0, "folders": folders, "held": held if merged else "",
+            "on_remote": on_remote}
 
 
 def measure_projects(reg: dict, workers: int = WORKERS):
@@ -172,15 +175,17 @@ def measure_projects(reg: dict, workers: int = WORKERS):
         kb = core.du_kb(info["path"], timeout=900, exclude="worktrees" if kind == "main" else None)
         removable = kind != "codex" and _merged(kind, info, bool(here[i].get("remote")))
         held = gc.ignored_hold(here[i]["path"], info["path"])[1] if removable else ""  # remove_worktree's own check
-        return kb, ignored_folders(info["path"], nested), held
+        on_remote = removable and bool(info.get("branch")) and core.git(
+            here[i]["path"], "rev-parse", "--verify", "-q", f"refs/remotes/origin/{info['branch']}")[0] == 0
+        return kb, ignored_folders(info["path"], nested), held, on_remote
 
     with concurrent.futures.ThreadPoolExecutor(max(1, workers)) as ex:
         results = list(ex.map(one, jobs))
     out = []
     for i, p in enumerate(here):
         has_remote = bool(p.get("remote"))
-        cos = [_checkout(kind, info, kb, folders, has_remote, held)
-               for (j, kind, info, _), (kb, folders, held) in zip(jobs, results) if j == i]
+        cos = [_checkout(kind, info, kb, folders, has_remote, held, on_remote)
+               for (j, kind, info, _), (kb, folders, held, on_remote) in zip(jobs, results) if j == i]
         order = ["main", "worktree", "claude", "codex", "temp", "copy"]
         cos.sort(key=lambda c: (order.index(c["kind"]), -c["kb"]) if c["kind"] != "main" else (0, 0))
         out.append({"id": p["id"], "alias": amap.get(p["id"], p["id"]), "name": p.get("name") or "",
@@ -188,7 +193,10 @@ def measure_projects(reg: dict, workers: int = WORKERS):
                     "canonical_ok": p.get("canonical_ok", True), "default_branch": p.get("default_branch") or "main",
                     "kb": sum(c["kb"] for c in cos), "checkouts": cos})
     out.sort(key=lambda x: -x["kb"])
-    registry.remember_sizes({c["path"]: c["kb"] for p in out for c in p["checkouts"]})
+    try:  # the sizes dev ls shows: a side product that a full disk must not cost the measurement
+        registry.remember_sizes({c["path"]: c["kb"] for p in out for c in p["checkouts"]})
+    except OSError:
+        pass
     return out, len(away)
 
 
@@ -570,12 +578,22 @@ def blocker_from(c: dict):
     return None
 
 
+def _rebuilt_what(kinds: set) -> str:
+    """The words for the folders a tool fills again, by their kinds: "Dependencies and caches", "Regenerable build
+    output"."""
+    words = [w for k, w in (("deps", "dependencies"), ("cache", "caches"), ("build", "regenerable build output"))
+             if k in kinds] or ["regenerable build output"]
+    text = words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+    return text[:1].upper() + text[1:]
+
+
 def _build_items(p: dict, c: dict) -> list:
-    """A checkout's build output as plan items. What its tool fills again (gc.tool_owned: .next, .nuxt, .svelte-kit,
-    DerivedData) is safe. Generic output names (dist, build, target, out, .output) can hold files no build step wrote,
-    so they are their own item, check first, naming each folder with its size: only its number frees it, never
-    dev free --safe."""
-    folders = [f for f in c["folders"] if f["kind"] == "build"]
+    """A checkout's build output, dependencies and caches as plan items. What a tool fills again (gc.tool_owned:
+    node_modules, .venv, __pycache__, .next, DerivedData, …) is safe. Generic output names (dist, build, target, out,
+    .output) can hold files no build step wrote, so they are their own item, check first, naming each folder with its
+    size: only its number frees it, never dev free --safe."""
+    folders = [f for f in c["folders"]
+               if f["kind"] == "build" or gc.tool_owned(os.path.join(c["path"], f["rel"]))]
     where = {"main": f"{p['alias']}'s main checkout", "copy": f"the {c['name']} copy",
              "claude": f"the Claude Code worktree {c['name']}", "codex": f"the Codex worktree {c['name']}"}.get(
         c["kind"], f"the {c['name']} worktree")
@@ -588,11 +606,13 @@ def _build_items(p: dict, c: dict) -> list:
         f" and {len(other) - 5} more" if len(other) > 5 else "")
     rust = " Cargo builds the Rust part again in a few minutes." if any(f.get("rust") for f in other) else ""
     check = f"No tool is known to fill {shown} again, and people keep files there too: look inside first."
+    kinds = {f["kind"] for f in rebuilt}
+    again = "Rebuilt by the next build." if kinds == {"build"} else \
+        "A tool fills them again when it next runs (an install or a build)."
     items = []
     for key, what, fs, safety, risk in (
             ("build", f"Build output in {where}", other, "check first", f"{check}{rust}{stay}"),
-            ("build-rebuilt", f"Regenerable build output in {where}", rebuilt, "safe",
-             f"Rebuilt by the next build.{stay}")):
+            ("build-rebuilt", f"{_rebuilt_what(kinds)} in {where}", rebuilt, "safe", f"{again}{stay}")):
         if fs:
             kb = sum(f["kb"] for f in fs)
             items.append({"key": f"{key}:{c['path']}", "kind": "build", "kb": kb, "what": what,
@@ -644,11 +664,25 @@ def _project_items(p: dict) -> list:
             risk = ("All merged into main, no changes." if len(cs) > 1 else "Merged into main, no changes.").replace(
                 "main", p["default_branch"])
             risk += (" Their chats stay, but those sessions can't continue in these folders." if kind == "claude"
-                     else " Their branches stay on the remote.")
+                     else " " + _branch_words(cs, p["default_branch"]))
         items.append({"key": f"worktrees:{kind}:{int(blocked)}:{p['path']}", "kind": "worktrees",
                       "kb": sum(c["kb"] for c in cs), "what": what, "safety": "check first" if blocked else "safe",
                       "risk": risk, "runs": None, "project": p["alias"], "targets": [_removal(p, c) for c in cs]})
     return items
+
+
+def _branch_words(cs: list, default: str) -> str:
+    """What happens to the branches of merged worktrees that go: one on origin stays there; one on no remote goes
+    with its worktree (gc.remove_worktree deletes it, since the default branch has its changes)."""
+    kept = sum(1 for c in cs if c.get("on_remote"))
+    gone = len(cs) - kept
+    if not gone:
+        return "Its branch stays on the remote." if kept == 1 else "Their branches stay on the remote."
+    goes = f"main has {'its' if gone == 1 else 'their'} changes.".replace("main", default)
+    if not kept:
+        return f"Its branch goes too: {goes}" if gone == 1 else f"Their branches go too: {goes}"
+    return (f"{kept} of their branches {'stays' if kept == 1 else 'stay'} on the remote; "
+            f"{'the other goes' if gone == 1 else f'the other {gone} go'} too: {goes}")
 
 
 def profile_returnable_kb(p: dict, colima: dict, docker: dict):
@@ -757,12 +791,39 @@ def measure(reg: dict, home=None, tmp=None, now=None) -> dict:
     return report
 
 
-def save(report: dict):
-    f = cache_file()
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_name(f".disk.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(report))
-    os.replace(tmp, f)
+def _write(path: Path, text: str) -> str:
+    """Write one of dev du's records in one step (core.replace_text) -> "" when written, else why not, such as "No
+    space left on device"."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        core.replace_text(path, text)
+        return ""
+    except OSError as e:
+        return e.strerror or str(e)
+
+
+def _forget(path: Path) -> bool:
+    """Remove a record that is older than what the person sees -> whether it is gone. Removing needs no space."""
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    return True
+
+
+def save(report: dict) -> str:
+    """Save the measurement -> "" when saved, else what to tell the person. When it cannot be saved (a full disk),
+    the one saved before goes: dev free then measures again and deletes only when that plan is still the one the
+    person saw (mark_seen), so a number never means an item of an older plan."""
+    why = _write(cache_file(), json.dumps({k: v for k, v in report.items() if k != "unsaved"}))
+    if not why:
+        return ""
+    tail = ("dev free measures again before it deletes anything." if _forget(cache_file()) else
+            "The measurement it saved before is still there; dev free acts on it only while it is the plan you saw.")
+    return (f"devkit could not save this measurement: {why}. {tail} Free a few MB by hand (empty the Trash, for "
+            "example), then measure again: dev du --refresh")
 
 
 def load():
@@ -776,11 +837,14 @@ def load():
 
 
 def measure_now(refresh_prs: bool = False) -> dict:
-    """Measure this Mac now and save it (the slow path: `--refresh`, the first run, or a stale cache)."""
+    """Measure this Mac now and save it (the slow path: `--refresh`, the first run, or a stale cache). A measurement
+    that could not be saved carries why in "unsaved", for the caller to say after the report."""
     if sys.stderr.isatty():
         print(ui.dim("  Measuring disk use on this Mac (a minute or two the first time)…"), file=sys.stderr)
     rep = measure(registry.build(with_prs=True, refresh_prs=refresh_prs, with_sizes=False))
-    save(rep)
+    why = save(rep)
+    if why:
+        rep["unsaved"] = why
     return rep
 
 
@@ -791,11 +855,18 @@ def _signature(report: dict) -> list:
     return [[i["n"], i["key"], i["kb"]] for i in report.get("plan") or []]
 
 
-def mark_seen(report: dict):
-    """Remember the plan as the developer saw it: `dev free <n>` acts only on that plan."""
-    f = seen_file()
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({"measured": report.get("measured"), "shown": time.time(), "plan": _signature(report)}))
+def mark_seen(report: dict) -> str:
+    """Remember the plan as the developer saw it: `dev free <n>` acts only on that plan. -> "" when remembered, else
+    what to tell the person: dev free then deletes nothing until a plan is remembered."""
+    why = _write(seen_file(), json.dumps({"measured": report.get("measured"), "shown": time.time(),
+                                          "plan": _signature(report)}))
+    if not why:
+        return ""
+    tail = ("dev free deletes nothing until it can." if _forget(seen_file()) else
+            "It still remembers the plan you saw before, and dev free acts on that one: give it no numbers until "
+            "devkit can remember this one.")
+    return (f"devkit could not remember the plan you saw: {why}. {tail} Free a few MB by hand (empty the Trash, for "
+            "example), then run dev du again")
 
 
 def same_plan(seen, report: dict) -> bool:
@@ -1226,6 +1297,8 @@ def cmd_du(a) -> int:
         rep = measure_now(refresh_prs=bool(a.refresh))
     if a.json:
         print(json.dumps(rep, indent=2))
+        if rep.get("unsaved"):
+            ui.warn(rep["unsaved"])
         return 0
     project = None
     if getattr(a, "query", None):
@@ -1239,7 +1312,9 @@ def cmd_du(a) -> int:
                 ui.err(f"no project on this Mac matches “{a.query}”: dev ls lists them")
             return 2
     print("\n".join(render(rep, project=project, plan_only=bool(getattr(a, "plan", False)))))
-    mark_seen(rep)
+    for why in (rep.get("unsaved"), mark_seen(rep)):
+        if why:
+            ui.warn(why)
     return 0
 
 
@@ -1286,37 +1361,64 @@ def blocker_now(path: str, name: str, merged: dict = None):
     return None
 
 
+def _names_are(rels: list, what: str) -> str:
+    """"dist is no longer there", "dist and out are no longer there"."""
+    return f"{_names(rels)} {'is' if len(rels) == 1 else 'are'} {what}"
+
+
 def _free_build(it: dict):
+    """Delete the folders of a build, dependency or cache item, each only while git still ignores it and tracks no
+    file in it. -> (ok, KB freed, message): ok only when every folder that is still there went; a folder that went
+    only in part (a file the account may not delete) counts what went and names what stayed."""
     t = it["targets"][0]
     if not os.path.isdir(t["path"]):
         return False, 0, f"{t['name']} is no longer there. Measure again: dev du --refresh"
     if _busy(t["path"]):
         return False, 0, f"a program is working in {t['name']}. Close it first."
-    freed, gone, kept = 0, [], []
+    freed, gone, kept, missing, unignored, stuck = 0, [], [], [], [], []
     for rel in t["folders"]:
         full = os.path.join(t["path"], rel)
         if os.path.islink(full) or not os.path.isdir(full):
+            missing.append(rel)
             continue
         rc, tracked, _ = core.git(t["path"], "ls-files", "--", rel)
         if rc != 0 or tracked.strip():
             kept.append(rel)  # git tracks files in it (git add -f), so it is work, whatever check-ignore says
             continue
         if core.git(t["path"], "check-ignore", "-q", rel)[0] != 0:
-            continue  # git no longer ignores it, so it may be work
+            unignored.append(rel)  # git no longer ignores it, so it may be work
+            continue
         kb = core.du_kb(full, timeout=600) or 0
-        shutil.rmtree(full, ignore_errors=True)
-        if not os.path.exists(full):
-            freed += kb
+        why = gc.remove_tree(full)
+        freed += max(0, kb - ((core.du_kb(full, timeout=600) or 0) if why else 0))
+        if why:
+            stuck.append(f"{rel} ({why})")
+        else:
             gone.append(rel)
-    held = (f"{', '.join(kept)} {'holds' if len(kept) == 1 else 'hold'} files git tracks, so "
-            f"{'it stays' if len(kept) == 1 else 'they stay'}") if kept else ""
+    notes = ([f"could not delete all of {', '.join(stuck)}"] if stuck else []) + (
+        [f"{_names(kept)} {'holds' if len(kept) == 1 else 'hold'} files git tracks, so "
+         f"{'it stays' if len(kept) == 1 else 'they stay'}"] if kept else []) + (
+        [_names_are(missing, "no longer there")] if missing else []) + (
+        [f"git no longer ignores {_names(unignored)}"] if unignored else [])
+    if stuck:
+        return False, freed, (f"in {t['name']}, {'; '.join(notes)}" + (f"; deleted {_names(gone)}" if gone else "") +
+                              f". Fix what stops it, then run dev free {it['n']} again.")
     if not gone:
-        return False, 0, (f"in {t['name']}, {held}; nothing was deleted." if kept else
-                          f"git no longer ignores the build output in {t['name']}, so nothing was deleted.")
-    return True, freed, f"deleted {', '.join(gone)} in {ui.tilde_path(t['path'])}" + (f" ({held})" if held else "")
+        return False, 0, (f"in {t['name']}, {'; '.join(notes)}; nothing was deleted." +
+                          (" Measure again: dev du --refresh" if missing or unignored else ""))
+    return True, freed, f"deleted {_names(gone)} in {ui.tilde_path(t['path'])}" + (
+        f" ({'; '.join(notes)})" if notes else "")
+
+
+def _sentence(s: str) -> str:
+    s = s.strip()
+    return s if s.endswith((".", "!", "?")) else s + "."
 
 
 def _free_worktrees(it: dict):
+    """Remove the worktrees or copy of an item with gc.remove_worktree, each checked again first. Each removal goes
+    to the activity log at once, with what went with it (its local branch), whatever happens to the others. -> (ok,
+    KB freed, message): ok only when every one went."""
     freed, done, refused = 0, [], []
     for t in it["targets"]:
         merged = merge_now(t)
@@ -1331,10 +1433,11 @@ def _free_worktrees(it: dict):
         if ok:
             freed += t.get("kb") or 0
             done.append(ui.tilde_path(t["path"]))
+            gc._log(f"free · {msg}")
         else:
             refused.append(msg)
     if refused:
-        return False, freed, " ".join(refused) + (f" Removed: {', '.join(done)}." if done else "")
+        return False, freed, " ".join(map(_sentence, refused)) + (f" Removed {', '.join(done)}." if done else "")
     return True, freed, "removed " + ", ".join(done)
 
 
@@ -1346,8 +1449,11 @@ def _free_cache(it: dict):
     probe = {"brew": r"Homebrew/brew\.rb|(^|/)brew(\s|$)", "playwright": r"ms-playwright|(^|/)playwright(\s|$)",
              "npm": r"(^|/)npm(\s|$)|npm-cli\.js", "pnpm": r"(^|/)pnpm(\s|$)|pnpm\.c?js", "uv": r"(^|/)uv(\s|$)"}
     needle = probe.get(t["key"])
-    if needle and any(re.search(needle, p) for p in _processes()):
-        return False, 0, f"{it['what']} is in use by a running program. Close it, then run dev free {it['n']} again."
+    users = [p.strip() for p in _processes() if re.search(needle, p)] if needle else []
+    if users:
+        more = f" and {_plural(len(users) - 1, 'other program')}" if len(users) > 1 else ""
+        return False, 0, (f"{it['what']} is in use by {ui.fit_cell(users[0], 80)}{more}. Close "
+                          f"{'it' if len(users) == 1 else 'them'}, then run dev free {it['n']} again.")
     before = core.du_kb(t["path"], timeout=300) or 0
     print(ui.dim(f"  Running {' '.join(cmd)}…"))
     rc, out, err = core.sh(cmd, timeout=1800)
@@ -1433,12 +1539,12 @@ def free(numbers, safe_all: bool = False, yes: bool = False, ask=None, cols: int
         rep = measure_now()
     if not numbers and not safe_all:
         print("\n".join(render(rep, cols=cols, plan_only=True)))
-        mark_seen(rep)
+        _say_unsaved(rep.get("unsaved"), mark_seen(rep))
         return 0
     seen = core.read_json(seen_file(), None)
     if not same_plan(seen, rep):
         print("\n".join(render(rep, cols=cols, plan_only=True)))
-        mark_seen(rep)
+        _say_unsaved(rep.get("unsaved"), mark_seen(rep))
         first = seen is None
         print("\n".join(ui.para(("dev free acts on the plan you saw last, and this is the first time you see it, so "
                                  if first else "The plan changed since you saw it, so ") +
@@ -1458,6 +1564,10 @@ def free(numbers, safe_all: bool = False, yes: bool = False, ask=None, cols: int
     freed = rep.setdefault("freed", {})
     if safe_all:
         wanted = sorted(set(wanted) | {i["n"] for i in rep["plan"] if i["safety"] == "safe"})
+        if not wanted:
+            print(f"  {ui.glyph('none')} No item of the plan is marked safe, so nothing was deleted. Each item says "
+                  f"what it needs first: dev du --plan")
+            return 0
     chosen = [by_n[n] for n in wanted if str(n) not in freed]
     if not chosen:
         print(f"  {ui.glyph('none')} Nothing to free: {'those items were' if len(wanted) != 1 else 'that item was'} "
@@ -1501,28 +1611,44 @@ def free(numbers, safe_all: bool = False, yes: bool = False, ask=None, cols: int
     total, failed = 0, 0
     for it, ok, kb, msg in results:
         tag = f"{it['n']}  " if len(results) > 1 and it.get("n") else ""
+        logged = it["kind"] in ("worktrees", "copy")  # each removal went to the log when it happened
         if ok:
             total += kb
             if it.get("n"):
                 freed[str(it["n"])] = {"at": time.time(), "kb": kb}
-            gc._log(f"free · {it['what']}: {msg}; freed {ui.size_text(kb)}")
+            if not logged:
+                gc._log(f"free · {it['what']}: {msg}; freed {ui.size_text(kb)}")
             print(f"  {ui.green(ui.glyph('ok'))} {tag}Freed {ui.size_text(kb)}." if it["kind"] != "trim" else
                   f"  {ui.green(ui.glyph('ok'))} {tag}macOS got back {ui.size_text(kb)}.")
         else:
             failed += 1
+            if kb:  # part of the item went: it counts, and the log has it
+                total += kb
+                if not logged:
+                    gc._log(f"free · {it['what']}, in part: {msg}; freed {ui.size_text(kb)}")
+                print(f"  {ui.green(ui.glyph('ok'))} {tag}Freed {ui.size_text(kb)} of it.")
             from . import audit
             audit.record("ops", "free", f"refused {it['what']}: {msg}", "refused")
             print("\n".join(ui.para(f"Not freed: {msg}", cols, first=f"  {ui.red(ui.glyph('fail'))} {tag}")))
     if len(results) > 1:
         print(f"  Freed {ui.size_text(total)} in all.")
-    save(rep)
+    _say_unsaved(save(rep))
     return 1 if failed or manual else 0
 
 
+def _say_unsaved(*whys):
+    for why in whys:
+        if why:
+            print("\n".join(ui.para(why, first=f"  {ui.WARN} ")), file=sys.stderr)
+
+
+LOCK_WAIT = 5  # seconds dev free waits for another dev free or the unattended cleanup to end
+
+
 def cmd_free(a) -> int:
-    with core.Lock("free", wait=5) as ok:
+    with core.Lock("free", wait=LOCK_WAIT) as ok:  # the lock gc.apply holds too: they never delete at once
         if not ok:
-            ui.err("another dev free is running; wait for it to finish")
+            ui.err(f"{gc.FREE_BUSY}; wait for it to finish, then run dev free again")
             return 1
         return free(getattr(a, "items", None) or [], safe_all=bool(getattr(a, "safe", False)),
                     yes=bool(getattr(a, "yes", False)))

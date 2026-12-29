@@ -414,6 +414,24 @@ at most). A failing job's log is cut to the failing step: its error lines first,
 checks were reported although workflows run on pull requests, changes were requested, an approving review is
 required, it conflicts with the base or is behind it, or branch protection blocks it.
 
+When GitHub never started the checks for an account limit (a billing lock or a spending limit, the class `budget`),
+no push fixes them, and a plain merge is refused as failing its checks: the refusal says so and names the way past
+it. Run what CI runs on the PR's head, then merge on that evidence, with the reason:
+
+```bash
+dev ci --run                                          # on the PR's branch, at its head
+dev pr merge 142 --on-local-evidence --why "Actions is locked for billing until the 1st; the full suite passed here"
+```
+
+It merges only when every failing check is a GitHub Actions job of the head that never ran a step and whose
+annotation names the limit, the head contains both the base GitHub reports and the base branch's tip devkit
+fetches from origin, and the fetch worked (otherwise the refusal says to run
+`dev rebase`, `dev ci --run`, and `dev push --force-with-lease`, then the merge again), and a `dev ci --run` (or its
+`--resume`) passed on the head's tree. On a base branch without protection, a push to it between this check and
+the merge still lands under the merge; only branch protection prevents that. An attestation (`--ci-passed`), `dev ci --mark-passed`, a commit status, and a
+job that ran on another commit do not count. The audit trail records the reason, the checks, and the
+evidence (`dev audit --action dev.pr.merge.local-evidence`), and the cleanup below runs as for any merge.
+
 `--auto` lets GitHub merge once the checks and reviews the base branch requires pass, which can be before every job
 ends. With checks still running, it is allowed only when GitHub's merge state is `BLOCKED`, so that something on
 GitHub holds the merge until they pass; otherwise it is refused, because GitHub could merge before they end. A
@@ -435,13 +453,16 @@ deleted only once `origin` no longer has it:
 | `remote branch not deleted yet` | An auto-merge GitHub completed at once: devkit gave GitHub a moment to delete the branch, and it is still there. `dev branch prune` lists it |
 | `remote branch kept on GitHub` | The branch is still there after the merge; a branch protection rule can keep it |
 | `remote branch not checked` | `origin` could not be read |
+| `<branch> kept here only (GitHub deletes the remote branch anyway: …)` | `--keep-branch` in a repository that deletes merged branches (`delete_branch_on_merge`, which `dev delivery apply` sets): the local branch stays, and GitHub deletes the remote one |
 | `<branch> kept: a long-lived branch the delivery policy's release_flow names` | A long-lived branch (see [Close merged branches](#close-merged-branches)): it stays here and on GitHub |
 
 When the merge test finds the branch merged, it also removes the branch's worktree if that is clean and idle, or
 switches this checkout to the default branch and fast-forwards it, and deletes the local branch; uncommitted
 changes, a commit the PR did not carry, or ignored files that no tool rebuilds keep it, and a warning line of its
 own says why. Run inside the branch's own worktree, it leaves that worktree and names `dev wt rm <branch>`.
-`--keep-branch` keeps both sides and does not wait on `origin` for an answer it would not use.
+`--keep-branch` keeps the local branch and its worktree, asks GitHub to delete nothing, and does not wait on `origin`
+for an answer it would not use. A repository that deletes merged branches deletes the remote one anyway, and the
+merge says so.
 See [Close merged branches](#close-merged-branches). `--dry-run` shows the method and the squash message.
 
 ## CI runs

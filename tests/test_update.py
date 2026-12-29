@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _hermetic  # noqa: E402,F401  (activates the run's sandbox before devkit is first imported)
 
-from devkit import cli, core  # noqa: E402
+from devkit import cli, core, setup  # noqa: E402
 
 ISOLATED = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 GIT_ENV = dict(os.environ, GIT_AUTHOR_NAME="Ada", GIT_AUTHOR_EMAIL="ada@example.com", GIT_COMMITTER_NAME="Ada",
@@ -112,6 +112,35 @@ class UpdateCheckoutTests(unittest.TestCase):
         rc, message, install = cli.update_checkout(self.home)
         self.assertEqual((rc, install), (1, False))
         self.assertIn("neither a release nor a branch, so nothing was updated", message)
+
+
+class BackToReleaseTests(unittest.TestCase):
+    """The way back to a release that `dev install` names, for a checkout detached at a commit that is not a release,
+    must be one `dev update` accepts: dev update refuses that checkout, so the advice names the tag to check out."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        remote, self.repo = Path(tmp.name) / "remote", Path(tmp.name) / "devkit"
+        remote.mkdir()
+        git(remote, "init", "-q", "-b", "main")
+        commit(remote, "26.12.0")
+        commit(remote, "26.12.1", tag=False)
+        git(remote.parent, "clone", "-q", str(remote), str(self.repo))
+        env = mock.patch.dict(core.GIT_ENV, ISOLATED)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_the_way_back_from_a_detached_commit_that_is_not_a_release_names_the_newest_release(self):
+        git(self.repo, "checkout", "-q", "--detach", "HEAD")
+        git(self.repo, "branch", "-q", "-D", "main")
+        advice = setup._back_to_release(self.repo)
+        self.assertIn(f"git -C {core.tilde(self.repo)} checkout v26.12.0", advice)
+        rc, message, _ = cli.update_checkout(self.repo)
+        self.assertEqual(rc, 1, message)  # what the advice works around: dev update refuses this checkout as it is
+        git(self.repo, "checkout", "-q", "v26.12.0")  # the advice, followed
+        rc, message, _ = cli.update_checkout(self.repo)
+        self.assertEqual(rc, 0, message)
 
 
 if __name__ == "__main__":

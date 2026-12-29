@@ -1239,6 +1239,94 @@ class FrameworkCalledHelperTests(unittest.TestCase):
         self.assertIsNone(changed(before, before.replace("        return 1\n", "        return 2\n")))
 
 
+PY_FAMILY = """
+import unittest
+
+
+def make():
+    return 5
+
+
+class Old(unittest.TestCase):
+    def setUp(self):
+        self.log = self.opened()
+
+    def opened(self):
+        return []
+
+    def closed(self):
+        return True
+
+    def test_old(self):
+        self.assertTrue(self.closed())
+
+    def test_log(self):
+        self.assertEqual(5, make() + len(self.log))
+
+
+class Child(Old):
+    def test_child(self):
+        self.assertTrue(self.closed())
+
+
+class Own(Old):
+    def closed(self):
+        return 'own'
+
+    def test_own(self):
+        self.assertTrue(self.closed())
+"""
+# a class of its own, as new tests get, with helpers named as those of the older classes
+PY_NEW_CLASS = """
+
+class New(unittest.TestCase):
+    def setUp(self):
+        self.entries = self.opened()
+
+    def opened(self):
+        return ['new']
+
+    def closed(self):
+        return 'new'
+
+    def test_new(self):
+        self.assertEqual('new', self.closed())
+
+    def test_make(self):
+        self.assertEqual(5, make() + len(self.entries) - 1)
+"""
+
+
+class ClassHelperScopeTests(unittest.TestCase):
+    # a helper method belongs to its class: a change to it reaches the tests of that class and of the subclasses that
+    # inherit it, never the tests of another class that has a helper of the same name; a module-level helper reaches
+    # every test that calls it, whatever its class
+    def test_a_class_added_with_helper_names_of_an_older_class_changes_only_its_own_tests(self):
+        self.assertEqual(["New.test_make", "New.test_new"], changed(PY_FAMILY, PY_FAMILY + PY_NEW_CLASS))
+
+    def test_a_changed_helper_reaches_its_own_class_and_a_module_helper_every_caller(self):
+        before = PY_FAMILY + PY_NEW_CLASS
+        self.assertEqual(["New.test_new"], changed(before, before.replace("return 'new'", "return 'new' * 1")))
+        self.assertEqual(["New.test_make", "Old.test_log"], changed(before, before.replace("return 5", "return 2 + 3")))
+
+    # a subclass that defines its own helper of that name runs the base's only when its own calls it
+    def test_a_changed_helper_reaches_the_subclasses_that_inherit_it(self):
+        before = PY_FAMILY + PY_NEW_CLASS
+        self.assertEqual(["Child.test_child", "Old.test_old"],
+                         changed(before, before.replace("return True", "return 1")))
+        before = before.replace("return 'own'", "return super().closed() and 'own'")
+        self.assertEqual(["Child.test_child", "Old.test_old", "Own.test_own"],
+                         changed(before, before.replace("return True", "return 1")))
+
+    # setUp runs for every test of its class and of the subclasses that inherit it, and so does a helper it calls
+    def test_a_changed_setup_or_a_helper_it_calls_reaches_every_test_that_runs_it(self):
+        before = PY_FAMILY + PY_NEW_CLASS
+        tests = ["Child.test_child", "Old.test_log", "Old.test_old", "Own.test_own"]
+        self.assertEqual(tests, changed(before, before.replace("self.log = self.opened()",
+                                                               "self.log = list(self.opened())")))
+        self.assertEqual(tests, changed(before, before.replace("return []", "return list()")))
+
+
 
 SRC_PKG = {"pyproject.toml": '[project]\nname = "pkg"\nversion = "0"\n',
            "src/pkg/__init__.py": "", "src/pkg/mod.py": "def value():\n    return 1\n",
@@ -1654,6 +1742,41 @@ class LinkedWorkspaceTests(unittest.TestCase):
             self.assertEqual(["workspace links only"], [t.get("imports_checked") for t in data["tests"]])
             rc, out, err = dev(r, "prove", "--runs", "1")
             self.assertIn("for JavaScript, prove checks only", out)
+
+
+HOSTS = "class Host:\n    def __init__(self):\n        self.events = ['start']\n\n    def close(self):\n" \
+        "        self.events.append('end')\n        return self.events\n"
+HOSTS_TEST = """
+    import sys
+    import unittest
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import hosts  # noqa: E402
+
+
+    class HostTests(unittest.TestCase):
+        def test_close_ends_the_session(self):
+            self.assertEqual(hosts.Host().close(), ['start', 'end'])
+    """
+
+
+class AddedHelperOwnTestTests(unittest.TestCase):
+    # a test helper the change adds stays in the copy, so the tests that use it run against the old production code.
+    # Its own test (test_hosts.py for hosts.py) runs it there as it is now: a pass says nothing about the change, so
+    # it cannot be proven, and the verdict names the helper
+    def test_a_test_of_a_helper_the_change_adds_cannot_be_proven_by_a_pass(self):
+        with Env() as e:
+            r = e.repo(PROVE_BASE)
+            edit(r, {"calc.py": MUL, "tests/hosts.py": HOSTS, "tests/test_hosts.py": HOSTS_TEST,
+                     "tests/test_calc.py": with_tests(TEST_MUL)})
+            rc, out, err = dev(r, "prove", "--json", "--runs", "1")
+        self.assertEqual({"test_hosts.HostTests.test_close_ends_the_session":
+                          "cannot be proven: it tests a test helper the change adds, which the run without the change "
+                          "keeps: tests/hosts.py",
+                          "test_calc.CalcTests.test_mul": "proves the change"},
+                         {t["id"]: t["verdict"] for t in json.loads(out)["tests"]}, out + err)
+        self.assertEqual(0, rc, out + err)
 
 
 if __name__ == "__main__":
