@@ -67,14 +67,18 @@ EOF
 # spark (the i's dot, the needs-you !), C_Q quiet text (never faint where the theme is unknown: faint is 3.95:1 on
 # Terminal.app's white), C_DIM rules only. A known theme goes on to the setup in DEVKIT_THEME.
 colors() {
-  local depth=16 spark="" quiet="" good=32 bad=31 bg
-  C_B="" C_DIM="" C_ACC="" C_OK="" C_WARN="" C_BAD="" C_Q="" C_OFF="" THEME=""
-  case "${DEVKIT_THEME:-}" in
-    [Dd][Aa][Rr][Kk]) THEME=dark ;;
-    [Ll][Ii][Gg][Hh][Tt]) THEME=light ;;
+  local depth=16 spark="" quiet="" good=32 bad=31 bg theme semi=";"
+  THEME=""
+  # The theme in any case, lowered with tr. Semgrep's shell parser cannot read a semicolon inside an expansion, a
+  # one-line case, or a case that follows a line of several assignments, and the security scan fails on a file it
+  # cannot parse: so the separator is a variable, and the color variables start empty after this case.
+  theme=$(printf '%s' "${DEVKIT_THEME:-}" | tr '[:upper:]' '[:lower:]')
+  case "$theme" in
+    dark) THEME=dark ;;
+    light) THEME=light ;;
     *)
       bg="${COLORFGBG:-}"
-      bg="${bg##*;}"
+      bg="${bg##*$semi}"
       case "$bg" in
         7 | 15) THEME=light ;;
         '' | *[!0-9]*) ;;
@@ -82,10 +86,13 @@ colors() {
       esac
       ;;
   esac
+  C_B="" C_DIM="" C_ACC="" C_OK="" C_WARN="" C_BAD="" C_Q="" C_OFF=""
   if [ -n "$THEME" ]; then export DEVKIT_THEME="$THEME"; fi
   if [ ! -t 1 ] || [ -n "${NO_COLOR:-}" ] || [ "${TERM:-dumb}" = dumb ]; then return 0; fi
-  case "${COLORTERM:-}" in truecolor | 24bit) depth=24 ;; esac
-  case "$depth/${TERM:-}" in 16/*256color*) depth=256 ;; esac
+  if [ "${COLORTERM:-}" = truecolor ] || [ "${COLORTERM:-}" = 24bit ]; then depth=24; fi
+  case "$depth/${TERM:-}" in
+    16/*256color*) depth=256 ;;
+  esac
   if [ "$depth" = 24 ] && [ -z "$THEME" ]; then depth=256; fi
   case "$depth/${THEME:-unknown}" in
     24/dark) spark='38;2;255;179;74' quiet='38;2;191;184;171' good='38;2;124;198;143' bad='38;2;229;103;95' ;;
@@ -96,7 +103,7 @@ colors() {
     16/dark) spark=33 quiet=2 ;;
   esac
   C_B=$'\033[1m' C_DIM=$'\033[2m' C_OFF=$'\033[0m'
-  C_ACC=$'\033[1'"${spark:+;$spark}m" C_OK=$'\033['"${good}m" C_BAD=$'\033['"${bad}m"
+  C_ACC=$'\033[1'"${spark:+$semi$spark}m" C_OK=$'\033['"${good}m" C_BAD=$'\033['"${bad}m"
   C_WARN="$C_ACC"
   if [ -n "$quiet" ]; then C_Q=$'\033['"${quiet}m"; fi
 }
@@ -1037,8 +1044,11 @@ main() {
     BREW_ARM="${DEVKIT_TEST_BREW_PATHS%%:*}" BREW_INTEL="${DEVKIT_TEST_BREW_PATHS#*:}"
   fi
   # only an absolute path stands in for sudo: a bare name would bring back the PATH lookup this avoids
-  SUDO=/usr/bin/sudo SUDO_OURS=0
-  case "${DEVKIT_TEST_SUDO:-}" in /*) SUDO="$DEVKIT_TEST_SUDO" ;; esac
+  SUDO_OURS=0
+  SUDO=/usr/bin/sudo
+  case "${DEVKIT_TEST_SUDO:-}" in
+    /*) SUDO="$DEVKIT_TEST_SUDO" ;;
+  esac
   SETUP_ARGS=() NO_SETUP=0 YES=0 STEP="start" STEP_N="" TW=79 BREW_PREFIX="" PY="" SETUP_RC=0 GITHUB=0 BUSY=0 MACHINE=""
   LOG=/dev/null LOG_MARK=0 DOWNLOAD="" DOWNLOADED=0 FIRST=1 ARGS="" READER="" MOVED_FROM=""
   # each argument quoted for the shell, so that "run it again" gives back an argument with spaces whole
